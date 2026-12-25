@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from mz_workflows import App, Live, require, wait_for
 from mz_workflows_runtime.bridge import publish
 from mz_workflows_runtime.codec import checked
+from mz_workflows_runtime.identities import account_name
 from mz_workflows_runtime.inputs import DECISION, Decision, Outcome
 
 from .desk import drive, status
@@ -868,7 +869,7 @@ async def compare(desk, model, t, old, busy):
     listed = {n: why for n, why in model.waiting.items() if n in model.requests and n not in model.unlisted}
     assert rows == listed, t
     balances = await peek("balances")
-    assert {row.key[1]: row.value for row in balances if row.key[0] == "used"} == model.used(), t
+    assert {account_name(row.key[1]): row.value for row in balances if row.key[0] == "used"} == model.used(), t
     # The mirror takes every row.
     for kind, found in ("balances", balances), ("waiting", await peek("waiting")), ("bindings", bindings):
         await publish(AsyncMock(), t, {kind: [replace(row, time=t) for row in found]})

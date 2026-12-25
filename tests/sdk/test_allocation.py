@@ -12,6 +12,7 @@ from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_runtime.deployment import load
 from mz_workflows_runtime.evidence import Policy
+from mz_workflows_runtime.identities import account_name
 from mz_workflows_runtime.inputs import Operation, StockInput
 from mz_workflows_runtime.rules import Compiled, PostingChange
 from tests.rules import policy, request as supplied
@@ -24,7 +25,9 @@ class Limit(BaseModel):
 
 def taken(compiled: Compiled | None) -> dict[str, int]:
     assert compiled
-    return {post.account: post.units for post in compiled.postings if post.change == PostingChange.RAISES()}
+    return {
+        account_name(post.account): post.units for post in compiled.postings if post.change == PostingChange.RAISES()
+    }
 
 
 def test_allocation_rules():

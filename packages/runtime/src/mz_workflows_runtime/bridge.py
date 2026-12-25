@@ -1,14 +1,17 @@
 """Closed application inputs in, append-only public answers out."""
 
-import json
 from collections import defaultdict
 from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass
 from itertools import batched
+from typing import Any
 
 from psycopg import AsyncConnection, sql
 
+from mz_workflows_contracts import dumps
+
 from .codec import Change, Tagged, Update, checked, present
+from .identities import ACCOUNT, Account, RuleFact, balance_name, fact_name
 from .inputs import (
     DECISION,
     EVIDENCE,
@@ -25,6 +28,9 @@ from .inputs import (
     WaitReason,
     source_change,
 )
+
+# What a balance measures, and whose it is.
+BALANCE = (str, ACCOUNT)
 
 
 @dataclass
@@ -87,20 +93,47 @@ def state_columns(state: Tagged) -> tuple[str | None, str | None, str | None, st
     return review.source, review.accept, review.request, status, proof
 
 
-def reason_columns(reason: Tagged) -> tuple[str, str | None, int | None]:
-    """The reason of mw.waiting_requests, with its name and quantity. A column that does not apply is None."""
+ACCOUNT_KINDS = {Account.POOL_USE: "pool", Account.UNDO_USE: "undo", Account.COUNTER_USE: "counter"}
+FACT_KINDS = {RuleFact.UNIT: "unit", RuleFact.LIVE_FIELD: "live", RuleFact.SAMPLED_COUNT: "sampled"}
+
+
+def account_parts(account: Tagged) -> tuple[str, str, str]:
+    """What kind of balance it is, the pool or counter, and the key."""
+    name, key = account.payload
+    return ACCOUNT_KINDS[Account.of(account)], name, key
+
+
+def mirror_key(*parts: str) -> str:
+    """The key of a mirror row. Different parts give different keys, whatever text they contain.
+
+    The text is canonical, because a retraction has to find the row that another runtime wrote.
+    """
+    return dumps(list(parts))
+
+
+def reason_columns(reason: Tagged) -> tuple[str, dict[str, Any]]:
+    """The key of a reason and its columns in mw.waiting_requests. A column that does not apply is None.
+
+    Balances are matched by pool and key. The name is there to be read.
+    """
+    columns: dict[str, Any] = dict.fromkeys(("name", "needs", "pool", "pool_key")) | {"undo": False}
+    identity: tuple[str, ...] = ()
     match WaitReason.of(reason):
         case WaitReason.SHORT_BALANCE:
-            short = WaitBalance(*reason.payload)
-            return "balance", short.account, short.needs
-        case WaitReason.UNMET_FIELD:
-            return "field", reason.payload, None
-        case WaitReason.MISSING_NUMBER:
-            return "missing", reason.payload, None
+            why, short = "balance", WaitBalance(*reason.payload)
+            kind, name, key = identity = account_parts(short.account)
+            columns |= {"name": balance_name(short.account), "needs": short.needs, "undo": kind == "undo"}
+            if kind != "counter":
+                columns |= {"pool": name, "pool_key": key}
+        case WaitReason.UNMET_FIELD | WaitReason.MISSING_NUMBER as unmet:
+            why, fact = "field" if unmet is WaitReason.UNMET_FIELD else "missing", reason.payload
+            identity = (FACT_KINDS[RuleFact.of(fact)], *fact.payload)
+            columns["name"] = fact_name(fact)
         case WaitReason.NO_WORKER:
-            return "worker", None, None
+            why = "worker"
         case WaitReason.IMPOSSIBLE:
-            return "never", None, None
+            why = "never"
+    return mirror_key(why, *identity), {"reason": why, **columns}
 
 
 def waiting_row(row: Update) -> tuple[str, str, str]:
@@ -111,7 +144,7 @@ def waiting_row(row: Update) -> tuple[str, str, str]:
     """
     request, why = checked(WAITING, row.key)
     waiting = WaitingRequest(*checked(WAITING_REQUEST, row.value))
-    reason, name, needs = reason_columns(why)
+    key, reason = reason_columns(why)
     action = present(waiting.action)
     named = ActionName(*action) if action is not None else None
     workflow, row_key = waiting.owner
@@ -120,17 +153,15 @@ def waiting_row(row: Update) -> tuple[str, str, str]:
         "row_key": row_key,
         "action": named and named.name,
         "action_key": named and named.key,
-        "reason": reason,
-        "name": name,
-        "needs": needs,
+        **reason,
         "place": present(waiting.place),
     }
-    return request, f"{reason}:{name or ''}", json.dumps(columns)
+    return request, key, dumps(columns)
 
 
 async def publish(db: AsyncConnection, epoch: int, changes: dict[str, list[Update]]):
     """Coalesce a replacement and its retraction into one version per key."""
-    batch = {}
+    batch: dict[tuple, Any] = {}
     for kind, rows in changes.items():
         for row in rows:
             if row.time != epoch or abs(row.diff) != 1:
@@ -139,6 +170,10 @@ async def publish(db: AsyncConnection, epoch: int, changes: dict[str, list[Updat
             if kind == "waiting":
                 request, reason, value = waiting_row(row)
                 key = kind, request, reason
+            elif kind == "balances":
+                measure, account = checked(BALANCE, row.key)
+                parts = account_parts(account)
+                key, value = (kind, measure, mirror_key(*parts)), (parts, checked(int, row.value))
             else:
                 key, value = (kind, *row.key), row.value
             if row.diff > 0:
@@ -162,7 +197,8 @@ async def publish(db: AsyncConnection, epoch: int, changes: dict[str, list[Updat
                 encoded = decided.value
                 binding = (decided.id, decided.start, decided.owner[1], *state_columns(decided.state), decided.end)
             elif kind == "balances":
-                balance = checked(int, row_value)
+                (of, name, item), balance = row_value
+                encoded = dumps({"kind": of, "name": name, "key": item})
             else:
                 encoded = row_value
         records.append((kind, workflow, key, epoch, encoded, *binding, balance))

@@ -1,10 +1,12 @@
--- What does a policy written in Python look like inside the engine?
+-- What does a policy look like inside the engine?
 --
 -- A pool such as tokens can run out. A policy says what a request takes from
--- it, and what else must be true. Python evaluates the policy for one exact
--- request and sends a list of rules. An account is a named running
--- balance, such as tokens/A for what team A has used. A fact is a number
--- some source maintains, such as plans.tokens/A for the limit.
+-- it, and what else must be true. A worker evaluates the policy for one exact
+-- request. The runtime checks the result and compiles it into the list of rules
+-- described here. An account is a running balance, such as tokens/A for what
+-- team A has used. A fact is a number some source maintains, such as
+-- plans.tokens/A for the limit. types.ddp declares both. The names here stand
+-- for their parts.
 --
 -- A rule is one of three things. An enum crosses the boundary as the position
 -- of its variant, see types.ddp.
@@ -17,16 +19,16 @@
 -- 1. What must be true?
 --
 -- The terms of condition c add up to a number that must be at most zero. A
--- term multiplies a fact or a balance. The empty name is a fact that is
--- always 1, which turns a constant into one more term.
+-- term multiplies a fact or a balance. The fact Unit is always 1, which turns
+-- a constant into one more term.
 --
---   variant     lane   payload       multiplies
---   FactValue      0   its name      a fact
---   Balance        1   its account   a balance
+--   variant     lane   payload    multiplies
+--   FactValue      0   RuleFact   a fact
+--   Balance        1   Account    a balance
 --
 -- Every term of a condition repeats what a failure does. Refuse is final and
 -- Wait keeps the request in line, see decide.ddp. An allocation that takes from
--- a pool names the pool's account under taking, so that a smaller target can
+-- a pool names that partition under taking, so that a smaller target can
 -- skip the test. It is None in every other rule.
 --
 -- 2. Which amounts have to make sense?
@@ -57,7 +59,7 @@
 --   CallEnded        0   Completion   Done or Failed, in that order
 --   ReviewEnded      1   the label    approved
 --
--- The amount is units times a price. The price is the fact under rate.
+-- The amount is units times a price. The rate names the fact with the price.
 --
 --   variant        lane   the posting
 --   Raises            0   keeps the price of the moment the request goes ahead
@@ -80,31 +82,33 @@
 -- 4. What does one policy look like?
 --
 -- Team A may use 100 tokens in any 20 milliseconds. A call that expects to
--- use 60 has these rules. The rate @usage stands for what the provider reports.
+-- use 60 has these rules. ReportedUsage stands for what the provider reports.
 --
 --   Tests  condition  operand            units   on_failure   taking
---              0      FactValue ""        -100     Wait        None
---              0      FactValue ""          60     Wait        None       used + 60 - 100 <= 0
+--              0      FactValue Unit      -100     Wait        None
+--              0      FactValue Unit        60     Wait        None       used + 60 - 100 <= 0
 --              0      Balance tokens/A       1     Wait        None
 --
---   Posts  event                    account    units   rate     change   lasts
---          WhileHeld                tokens/A     60    ""       Raises   None      while it runs
---          OnEnd (CallEnded Done)   tokens/A     60    @usage   Raises   Some 20   the reported usage
---          OnEnd (CallEnded Failed) tokens/A     60    @usage   Raises   Some 20
+--   Posts  event                    account    units   rate            change   lasts
+--          WhileHeld                tokens/A     60    PricedAt Unit   Raises   None      while it runs
+--          OnEnd (CallEnded Done)   tokens/A     60    ReportedUsage   Raises   Some 20   the reported usage
+--          OnEnd (CallEnded Failed) tokens/A     60    ReportedUsage   Raises   Some 20
 --
 -- rules.py adds the two constants up and sends -40 once. The policy also gives
 -- the place in line. It defers the arrival, and says how long to wait before
 -- holding a place. None never holds one and Some 0 holds it at once, see
 -- QueueEntry in types.ddp.
-enum Operand = FactValue Text | Balance Text;
-struct ConditionTerm = { condition: int, operand: Operand, units: int, on_failure: OnFailure, taking: Option(Text) };
-struct SizeTerm = { number: int, fact: Text, units: int, taking: Option(Text) };
+enum Operand = FactValue RuleFact | Balance Account;
+struct ConditionTerm = {
+    condition: int, operand: Operand, units: int, on_failure: OnFailure, taking: Option(Partition)
+};
+struct SizeTerm = { number: int, fact: RuleFact, units: int, taking: Option(Partition) };
 enum Completion = Done | Failed;
 enum Ending = CallEnded Completion | ReviewEnded Text;
 enum PostingEvent = OnGrant | WhileHeld | OnRefusal int | OnEnd Ending;
 enum PostingChange = Raises | Lowers | FollowsPrice;
 struct PostingRule = {
-    event: PostingEvent, account: Text, units: int, rate: Text, change: PostingChange, lasts: Option(Millis)
+    event: PostingEvent, account: Account, units: int, rate: Rate, change: PostingChange, lasts: Option(Millis)
 };
 enum Rule = Tests ConditionTerm | Sizes SizeTerm | Posts PostingRule;
 struct Policy = { defer_ms: Millis, reserve_ms: Option(Millis), terms: List(Rule) };
@@ -120,7 +124,7 @@ struct RuleInput = { resource: Text, kind: Operation, target: Json, policy: Poli
 --   negative        (request, number) of a size below zero, if every number is known
 --
 -- The rule in postings has its price multiplied in unless it follows the
--- price. The amount of a posting at the rate @usage arrives with the reply.
+-- price. The amount of a posting at ReportedUsage arrives with the reply.
 --
 -- A balance has a high side that counts every held charge and a low side that
 -- counts every held reduction. A grant or a penalty is certain and moves both
@@ -133,17 +137,19 @@ struct RuleInput = { resource: Text, kind: Operation, target: Json, policy: Poli
 --   OnRefusal 1, 3 for B       (Refused 1, B, High, 3)  (Refused 1, B, Low, 3)
 func read_rules<I> {
     input asked : (I, Rule);
-    input facts : (Text, int);
+    input facts : (RuleFact, int);
 
     let sizes = asked(i, Sizes(size)) |- (i, size);
-    output fact_terms = asked(i, Tests(ConditionTerm { condition, operand = FactValue(name), units, on_failure, .. }))
-        |- (i, (condition, on_failure, name, units));
-    output account_terms = asked(i, Tests(ConditionTerm { condition, operand = Balance(name), units, on_failure, .. }))
-        |- (i, (condition, on_failure, name, units));
+    output fact_terms = asked(i, Tests(ConditionTerm { condition, operand = FactValue(fact), units, on_failure, .. }))
+        |- (i, (condition, on_failure, fact, units));
+    output account_terms = asked(i, Tests(ConditionTerm { condition, operand = Balance(account), units, on_failure, .. }))
+        |- (i, (condition, on_failure, account, units));
 
     let posts = asked(i, Posts(p)) |- (i, p);
-    let metered = posts | filter((_, p : PostingRule) -> (p.rate, "@usage") eq);
-    let rated = posts - metered | map((i, p : PostingRule) -> (p.rate, (i, p)));
+    let metered = posts | filter((_, p : PostingRule) -> (p.rate, () inject ReportedUsage) eq);
+    let rated = posts - metered
+        | map((i, p : PostingRule) ->
+            (p.rate match (PricedAt (fact -> fact), ReportedUsage (_ -> () inject Unit)), (i, p)));
     let priced = rated | join(facts, (_, ((i, p : PostingRule), v)) ->
         let room = (2000000000000000, ((v, v neg) max, 1) max) div in
         (i, (p, (((p.units, room neg) max, room) min, v) mul)));
@@ -151,7 +157,7 @@ func read_rules<I> {
     let fixed = priced - live
         | map((i, (PostingRule { event, account, change, lasts, .. }, n)) -> ((i, event, account, change, lasts), n)) | sum
         | map(((i, event, account, change, lasts), n) ->
-            (i, (PostingRule { event, account, units = n, rate = "", change, lasts }, n)));
+            (i, (PostingRule { event, account, units = n, rate = () inject Unit inject PricedAt, change, lasts }, n)));
     output postings = (metered | map((i, p) -> (i, (p, 0)))) + live + fixed;
 
     let granted = postings(i, (PostingRule { event = OnGrant(), account, .. }, n)) |- (i, (account, n));
@@ -167,8 +173,8 @@ func read_rules<I> {
 
     -- A missing number blocks the request that needs it. Part of a size says
     -- nothing about its sign, so test only the requests with every number.
-    let cited = (rated | map((rate, (i, _)) -> (rate, i))) + (sizes | map((i, size : SizeTerm) -> (size.fact, i)));
-    let unknown = cited(name, i) * !facts(name, _) |- (i, ()) | distinct;
+    let cited = (rated | map((fact, (i, _)) -> (fact, i))) + (sizes | map((i, size : SizeTerm) -> (size.fact, i)));
+    let unknown = cited(fact, i) * !facts(fact, _) |- (i, ()) | distinct;
     let measured = sizes(i, v) * !unknown(i, _) |- (i, v);
     output negative = measured | map((i, size : SizeTerm) -> (size.fact, ((i, size.number), size.units)))
         | join(facts, (_, ((k, n), v)) ->

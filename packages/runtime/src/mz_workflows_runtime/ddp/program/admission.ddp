@@ -333,8 +333,8 @@ let overdue = parts(b, Deadline(at)) |- (b, at) | delay((_, at) -> (at)) | map((
 let decision_rules = (policies_asked(b, policy) * possible(b, _) * !overdue(b, _) |- (b, policy)
         | flatmap((b, p : Policy) -> (b, p.terms) cap_list) | map((b, rule) -> (b inject Proposed, rule)))
     + (possible(b, _) * overdue(b, _) |- (b, ()) | map((b, _) -> (b inject Proposed,
-        ConditionTerm { condition = 0, operand = "" inject FactValue, units = 1, on_failure = () inject Refuse,
-            taking = ("", 0) branch Option map_variant None (_ -> ()) } inject Tests)));
+        ConditionTerm { condition = 0, operand = () inject Unit inject FactValue, units = 1, on_failure = () inject Refuse,
+            taking = (Partition { pool = "", key = "" }, 0) branch Option map_variant None (_ -> ()) } inject Tests)));
 let possible_line = bid_line(b, v) * possible(b, _) |- (b, v);
 let decision_line = possible_line | map((b, q : QueueEntry) -> (b inject Proposed, (q.arrival, q.defer_ms) add));
 let bids_due = possible_line(b, QueueEntry { arrival, reserve_ms = Some(after), .. }) |- (b, (arrival, after))
@@ -369,10 +369,12 @@ let pending_entries = paid_entries(b, Entry { id, success, review = Some(review)
 let pending_ids = pending_entries | map((b, (id, _, _)) -> (b inject Proposed, id inject Review));
 let happened = (paying | map((b, _) -> ((b inject Proposed, () inject Granted), ())))
     + (ruling::failed | map((p, c) -> ((p, c inject Refused), ())));
-let decision_posts = (terms::postings(p, (PostingRule { event = OnGrant(), account, units, rate, lasts, .. }, _))
-        |- ((p, () inject Granted), (PostingKey { account, rate }, (units, lasts))))
-    + (terms::postings(p, (PostingRule { event = OnRefusal(c), account, units, rate, lasts, .. }, _))
-        |- ((p, c inject Refused), (PostingKey { account, rate }, (units, lasts))))
+let decision_posts = (terms::postings(p, (PostingRule {
+            event = OnGrant(), account, units, rate = PricedAt(price), lasts, .. }, _))
+        |- ((p, () inject Granted), (PostingKey { account, price }, (units, lasts))))
+    + (terms::postings(p, (PostingRule {
+            event = OnRefusal(c), account, units, rate = PricedAt(price), lasts, .. }, _))
+        |- ((p, c inject Refused), (PostingKey { account, price }, (units, lasts))))
     | join(happened, (_, (post, _)) -> post);
 let decision_holds = terms::postings(p, (PostingRule { event = WhileHeld(), account, .. }, n)) * pending_ids(p, h)
     |- (h, (account, n));

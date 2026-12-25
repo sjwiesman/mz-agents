@@ -11,8 +11,9 @@ from pydantic import BaseModel
 from mz_workflows import App, Live, require, wait_for
 from mz_workflows_runtime.bridge import publish
 from mz_workflows_runtime.codec import NONE, Update, present, some
+from mz_workflows_runtime.identities import Account, RuleFact, account_name, fact_name
 from mz_workflows_runtime.inputs import WaitReason
-from mz_workflows_runtime.rules import Ending, Operand, PostingChange, PostingEvent, Rule
+from mz_workflows_runtime.rules import Ending, Operand, PostingChange, PostingEvent, Rule, live
 from mz_workflows_runtime.sizes import policy_size
 from tests.ddir.desk import drive
 from tests.rules import allocation_policy, call_policy, decision_policy
@@ -37,19 +38,35 @@ def test_equal_policies_have_one_order():
     one = decision_policy([require(first + second * 2 <= 7), *moves, log.add("a", when="no")], **line)
     two = decision_policy([log.add("a", when="no"), *reversed(moves), require(second * 2 + first <= 7)], **line)
     assert one and one == two
-    assert [test.operand.payload for test in one.conditions] == ["", f"v.units/{low}", f"v.units/{high}"]
-    held = [(post.account, post.units) for post in one.postings if post.event == PostingEvent.WHILE_HELD()]
+    assert [test.operand.payload for test in one.conditions] == [
+        RuleFact.UNIT(),
+        live("v", "units", low),
+        live("v", "units", high),
+    ]
+    held = [
+        (account_name(post.account), post.units) for post in one.postings if post.event == PostingEvent.WHILE_HELD()
+    ]
     # Equal moves add up to 4, which comes before 10 as a number.
     assert held == [("log/a", 4), ("log/a", 10), (f"log/{low}", 1), (f"log/{high}", 1)]
-    assert [present(post.lasts) for post in one.postings if post.account == "log/a"] == [None, None, 5, 5, 5]
+    assert [present(post.lasts) for post in one.postings if post.account.payload == ("log", "a")] == [
+        None,
+        None,
+        5,
+        5,
+        5,
+    ]
 
     # The checks have the first numbers in their order, then each pool key in the order of its first take.
     found = decision_policy([pool.take(high, 1), desks.take("a", 1), pool.take(low, 1), require(first <= 1)])
     assert found
-    tested = {test.condition: test.operand.payload for test in found.conditions if test.operand.lane}
+    balances = [test for test in found.conditions if Operand.of(test.operand) is Operand.BALANCE]
+    tested = {test.condition: account_name(test.operand.payload) for test in balances}
     assert tested == {1: f"room/{high}", 2: "desks/a", 3: f"room/{low}"}
     # The sizes follow, by their facts and not by when the rules mention them.
-    assert [(size.number, size.fact) for size in found.sizes] == [(4, f"v.price/{low}"), (5, f"v.price/{high}")]
+    assert [(size.number, fact_name(size.fact)) for size in found.sizes] == [
+        (4, f"v.price/{low}"),
+        (5, f"v.price/{high}"),
+    ]
 
 
 def test_a_label_is_data():
@@ -115,10 +132,14 @@ def test_a_sampled_count_is_found_wherever_a_rule_reads_it():
     assert found and not found.sampled
     [test] = found.conditions
     # A balance is never a count, whatever its name.
-    odd = found._replace(terms=(Rule.TESTS(test._replace(operand=Operand.BALANCE("@p/a"))),))
+    odd = found._replace(terms=(Rule.TESTS(test._replace(operand=Operand.BALANCE(Account.POOL_USE(("@p", "a"))))),))
     assert not odd.sampled
-    count = found._replace(terms=(Rule.TESTS(test._replace(operand=Operand.FACT_VALUE("@p/a"))),))
-    assert count.sampled == {"@p/a"}
+    # Neither is a live field, even if its name begins like that of a count.
+    field = found._replace(terms=(Rule.TESTS(test._replace(operand=Operand.FACT_VALUE(live("@p", "x", "a")))),))
+    assert not field.sampled
+    fact = RuleFact.SAMPLED_COUNT(("p", "a/b"))
+    count = found._replace(terms=(Rule.TESTS(test._replace(operand=Operand.FACT_VALUE(fact))),))
+    assert count.sampled == {("p", "a/b")}
 
 
 def test_simultaneous_failures_keep_their_order():
@@ -143,15 +164,42 @@ def waiting(reason, *, action=NONE, place=NONE, diff=1):
     return Update(("r", reason), (("w", "k"), action, place), diff, 7)
 
 
+SEATS, PRICE = Account.POOL_USE(("seats", "h")), live("v", "price", "h")
+
+
 @pytest.mark.parametrize(
     "reason, key, columns",
     [
-        (WaitReason.SHORT_BALANCE(("seats/h", 0)), "balance:seats/h", ("balance", "seats/h", 0)),
-        (WaitReason.SHORT_BALANCE(("seats/h", 3)), "balance:seats/h", ("balance", "seats/h", 3)),
-        (WaitReason.UNMET_FIELD("v.price/h"), "field:v.price/h", ("field", "v.price/h", None)),
-        (WaitReason.MISSING_NUMBER("v.price/h"), "missing:v.price/h", ("missing", "v.price/h", None)),
-        (WaitReason.NO_WORKER(), "worker:", ("worker", None, None)),
-        (WaitReason.IMPOSSIBLE(), "never:", ("never", None, None)),
+        (
+            WaitReason.SHORT_BALANCE((SEATS, 0)),
+            ["balance", "pool", "seats", "h"],
+            ("balance", "seats/h", 0, "seats", "h"),
+        ),
+        (
+            WaitReason.SHORT_BALANCE((SEATS, 3)),
+            ["balance", "pool", "seats", "h"],
+            ("balance", "seats/h", 3, "seats", "h"),
+        ),
+        (
+            WaitReason.SHORT_BALANCE((Account.UNDO_USE(("seats", "h")), 3)),
+            ["balance", "undo", "seats", "h"],
+            ("balance", "seats/h", 3, "seats", "h", True),
+        ),
+        # A counter has no limit to look up.
+        (
+            WaitReason.SHORT_BALANCE((Account.COUNTER_USE(("log", "h")), 0)),
+            ["balance", "counter", "log", "h"],
+            ("balance", "log/h", 0),
+        ),
+        (WaitReason.UNMET_FIELD(PRICE), ["field", "live", "v", "price", "h"], ("field", "v.price/h")),
+        (WaitReason.MISSING_NUMBER(PRICE), ["missing", "live", "v", "price", "h"], ("missing", "v.price/h")),
+        (
+            WaitReason.MISSING_NUMBER(RuleFact.SAMPLED_COUNT(("drives", "h"))),
+            ["missing", "sampled", "drives", "h"],
+            ("missing", "@drives/h"),
+        ),
+        (WaitReason.NO_WORKER(), ["worker"], ("worker",)),
+        (WaitReason.IMPOSSIBLE(), ["never"], ("never",)),
     ],
 )
 def test_the_mirror_has_null_only_for_what_does_not_apply(reason, key, columns):
@@ -159,9 +207,10 @@ def test_the_mirror_has_null_only_for_what_does_not_apply(reason, key, columns):
     asyncio.run(publish(db, 7, {"waiting": [waiting(reason)]}))
     asyncio.run(publish(db, 7, {"waiting": [waiting(reason, action=some(("ship", "")), place=some(0))]}))
     plain, named = (call.args[1] for call in db.execute.await_args_list)
-    assert plain[:4] == named[:4] == ["waiting", "r", key, 7]
+    assert plain[:4] == named[:4] == ["waiting", "r", json.dumps(key), 7]
     owner = {"workflow": "w", "row_key": "k"}
-    why = dict(zip(("reason", "name", "needs"), columns, strict=True))
+    absent = {"name": None, "needs": None, "pool": None, "pool_key": None, "undo": False}
+    why = absent | dict(zip(("reason", "name", "needs", "pool", "pool_key", "undo"), columns, strict=False))
     assert json.loads(plain[4]) == {**owner, "action": None, "action_key": None, **why, "place": None}
     # An empty key and a place of zero are values.
     assert json.loads(named[4]) == {**owner, "action": "ship", "action_key": "", **why, "place": 0}
@@ -170,7 +219,7 @@ def test_the_mirror_has_null_only_for_what_does_not_apply(reason, key, columns):
 @pytest.mark.parametrize("order", [1, -1])
 def test_a_new_quantity_replaces_the_row(order):
     """The quantity is part of the output key, and the mirror still keeps one version of the row."""
-    old, new = (WaitReason.SHORT_BALANCE(("seats/h", n)) for n in (2, 5))
+    old, new = (WaitReason.SHORT_BALANCE((SEATS, n)) for n in (2, 5))
     db, rows = AsyncMock(), [waiting(old, diff=-1), waiting(new)][::order]
     asyncio.run(publish(db, 7, {"waiting": rows}))
     [call] = db.execute.await_args_list
@@ -193,6 +242,6 @@ def test_only_a_call_without_rules_has_no_place():
         found = {row.value[0][1]: row for row in await desk.db.peek("waiting", 8)}
         assert {name: present(row.value[2]) for name, row in found.items()} == {"free": None, "ruled": 8, "sale": 11}
         assert {name for name, row in found.items() if row.value[1] == NONE} == {"sale"}
-        assert found["sale"].key[1] == WaitReason.SHORT_BALANCE(("seats/h", 0))
+        assert found["sale"].key[1] == WaitReason.SHORT_BALANCE((SEATS, 0))
 
     drive(scenario, workers=1)

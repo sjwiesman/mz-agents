@@ -6,6 +6,7 @@ import pytest
 
 from mz_workflows import App, require, wait_for
 from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.identities import Account
 from mz_workflows_runtime.inputs import Outcome
 
 from .desk import drive
@@ -101,7 +102,7 @@ def test_a_hold_in_doubt_is_undone_only_once_it_is_known_to_exist(happened):
         if happened is Outcome.SUCCESS:
             # The undo keeps the rules it was declared with, on a balance of its own.
             await desk.cut()
-            assert await desk.balance("release:slots/p") == 1
+            assert await desk.balance(Account.UNDO_USE(("slots", "p"))) == 1
             desk.settle("X")
             assert await desk.cut() == []
         assert await desk.cut() == [] and not desk.running

@@ -143,13 +143,14 @@ CREATE TABLE live_fields (source text, field text);
 CREATE TABLE pools (pool text, fixed_limit bigint, priced boolean);
 CREATE TABLE counters (counter text);
 
--- The balance and the decision that changed it share one mirror commit. Undoing
--- a hold draws on a balance of its own, which the engine names release:pool/key.
+-- The balance and the decision that changed it share one mirror commit. kind
+-- is pool, undo or counter. Undoing a hold draws on a balance of its own. The
+-- row_key of the mirror only tells the balances apart. The columns come from
+-- the parts of the account.
 CREATE VIEW balances AS
-SELECT workflow AS measure, row_key LIKE 'release:%' AS undo,
-       regexp_replace(split_part(row_key, '/', 1), '^release:', '') AS name,
-       substr(row_key, position('/' IN row_key) + 1) AS k, amount
-FROM mirror_heads WHERE kind = 'balances' AND amount IS NOT NULL;
+SELECT measure, body->>'kind' AS kind, body->>'name' AS name, body->>'key' AS k, amount
+FROM (SELECT workflow AS measure, encoded::jsonb AS body, amount
+      FROM mirror_heads WHERE kind = 'balances' AND amount IS NOT NULL) heads;
 
 -- used includes held, which is what reviews and running calls might still
 -- take. A pool with a price shows its value now. It has no row while that
@@ -162,17 +163,17 @@ FROM (
     SELECT name AS pool, k AS pool_key, priced,
            coalesce(fixed_limit, max(amount) FILTER (WHERE measure = 'limit'))::numeric AS pool_limit,
            max(amount) FILTER (WHERE measure = 'price') AS price,
-           coalesce(max(amount) FILTER (WHERE measure = 'used' AND NOT undo), 0)::numeric AS used,
-           coalesce(max(amount) FILTER (WHERE measure = 'held' AND NOT undo), 0)::numeric AS held,
-           coalesce(max(amount) FILTER (WHERE measure = 'used' AND undo), 0)::numeric AS undo_used
-    FROM balances JOIN pools ON pool = name GROUP BY name, k, fixed_limit, priced
+           coalesce(max(amount) FILTER (WHERE measure = 'used' AND kind = 'pool'), 0)::numeric AS used,
+           coalesce(max(amount) FILTER (WHERE measure = 'held' AND kind = 'pool'), 0)::numeric AS held,
+           coalesce(max(amount) FILTER (WHERE measure = 'used' AND kind = 'undo'), 0)::numeric AS undo_used
+    FROM balances JOIN pools ON pool = name WHERE kind IN ('pool', 'undo') GROUP BY name, k, fixed_limit, priced
 ) totals
 WHERE pool_limit IS NOT NULL AND (NOT priced OR price >= 0);
 CREATE INDEX pool_key_idx ON pool_balances (pool, pool_key);
 
 CREATE VIEW counter_values AS
 SELECT counter, k AS counter_key, amount AS n
-FROM balances JOIN counters ON counter = name WHERE measure = 'used';
+FROM balances JOIN counters ON counter = name WHERE kind = 'counter' AND measure = 'used';
 CREATE INDEX counter_key_idx ON counter_values (counter, counter_key);
 
 -- One row for each reason a request is still waiting.
@@ -195,10 +196,10 @@ SELECT request, workflow, row_key, action, action_key, undo, reason, name, needs
 FROM (
     SELECT workflow AS request, body->>'workflow' AS workflow, body->>'row_key' AS row_key,
            body->>'action' AS action, body->>'action_key' AS action_key, body->>'reason' AS reason,
-           regexp_replace(body->>'name', '^release:', '') AS name,
-           coalesce(body->>'name' LIKE 'release:%', false) AS undo,
+           body->>'name' AS name, (body->>'undo')::boolean AS undo,
+           body->>'pool' AS short_pool, body->>'pool_key' AS short_key,
            (body->>'needs')::bigint AS needs, (body->>'place')::bigint AS place
     FROM (SELECT workflow, encoded::jsonb AS body FROM mirror_heads WHERE kind = 'waiting' AND encoded IS NOT NULL) heads
 ) waits
-LEFT JOIN pool_balances ON name = pool || '/' || pool_key AND reason = 'balance';
+LEFT JOIN pool_balances ON short_pool = pool AND short_key = pool_key;
 CREATE INDEX waiting_idx ON waiting_requests (workflow, row_key);

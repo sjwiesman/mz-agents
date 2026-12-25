@@ -11,6 +11,7 @@ from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_runtime import inputs
 from mz_workflows_runtime.codec import NONE, Tagged, Update, optional, some
 from mz_workflows_runtime.engine import dispatch
+from mz_workflows_runtime.identities import Account, RuleFact
 from mz_workflows_runtime.inputs import (
     AssignmentId,
     Audience,
@@ -237,7 +238,7 @@ def test_reserved_usage(usage, charged):
             q = Question.ROOT("quote")
             request = DeclarationInput(Operation.MAINTAIN(), "hold", "Z", "42", NONE)
             rows = [
-                ("constants", Update("", 1)),
+                ("constants", Update(RuleFact.UNIT(), 1)),
                 ("bindings", Update("orders", ("quote", "@quote"))),
                 ("rows", Update(("orders", "Z"), "42")),
                 ("slots", Update(1)),
@@ -255,7 +256,7 @@ def test_reserved_usage(usage, charged):
             assert isinstance(cmd.value, tuple) and cmd.value[-1] == some(5)
             await db.advance(settle("stock", 1, ProviderReply(Outcome.SUCCESS("null"), optional(usage)), 7), 27)
             for name, amount in [("fixed", 5), ("metered", charged)]:
-                key = f"{name}/A"
+                key = Account.POOL_USE((name, "A"))
                 assert await db.peek("spent", 6, key) == [Update(key, 5)]
                 assert sum(r.value for r in await db.peek("spent", 26, key) if isinstance(r.value, int)) == amount
                 assert not await db.peek("spent", 27, key)

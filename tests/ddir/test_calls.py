@@ -7,6 +7,7 @@ from pydantic import BaseModel
 
 from mz_workflows import App, Live, require, wait_for
 from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.identities import Account
 from mz_workflows_runtime.inputs import Outcome
 
 from .desk import drive
@@ -196,8 +197,8 @@ def test_a_used_up_pool_cannot_block_an_undo():
         assert await desk.cut() == ["A"]
         await desk.cut()
         # Only the rate limit applies to the release. Its money is already spent.
-        assert await desk.balance("release:calls/p") == 1
-        assert await desk.balance("release:spend/p") == 0
+        assert await desk.balance(Account.UNDO_USE(("calls", "p"))) == 1
+        assert await desk.balance(Account.UNDO_USE(("spend", "p"))) == 0
         assert await desk.balance("spend/p") == 60
 
     drive(scenario)
@@ -354,6 +355,6 @@ def test_an_undo_that_starts_with_the_reply_keeps_its_rules():
         desk.settle("X")
         assert await desk.cut() == ["X"]
         await desk.cut()
-        assert await desk.balance("release:slots/p") == 1
+        assert await desk.balance(Account.UNDO_USE(("slots", "p"))) == 1
 
     drive(scenario)

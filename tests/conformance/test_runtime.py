@@ -20,6 +20,7 @@ from mz_workflows_contracts.schema_pb2 import Schema
 from mz_workflows_runtime.codec import NONE, Tagged, Update, some
 from mz_workflows_runtime.deployment import load, registration
 from mz_workflows_runtime.evidence import canonical
+from mz_workflows_runtime.identities import Account, Rate, RuleFact
 from mz_workflows_runtime.rules import (
     CALL_ENDS,
     Compiled,
@@ -32,6 +33,7 @@ from mz_workflows_runtime.rules import (
     PostingRule,
     Rule,
     SizeTerm,
+    live,
 )
 from tests.conformance.runtime_rows import Rows
 from tests.contracts.vectors import fixture as contract
@@ -140,13 +142,18 @@ def condition_term(operand: Tagged, *, number: int = 0, taking: Tagged = NONE) -
     return Rule.TESTS(ConditionTerm(number, operand, 1, OnFailure.WAIT(), taking))
 
 
-def posts(event: Tagged, account: str = "gpus/a", *, rate: str = "", lasts: Tagged = NONE) -> Tagged:
+GPUS = Account.POOL_USE(("gpus", "a"))
+PRICELESS = Rate.PRICED_AT(RuleFact.UNIT())
+UNITS = live("app.orders", "units", "a")
+
+
+def posts(event: Tagged, account: Tagged = GPUS, *, rate: Tagged = PRICELESS, lasts: Tagged = NONE) -> Tagged:
     return Rule.POSTS(PostingRule(event, account, 1, rate, PostingChange.RAISES(), lasts))
 
 
 FACT, BALANCE = Operand.FACT_VALUE, Operand.BALANCE
 GRANT = PostingEvent.ON_GRANT()
-TAKE = condition_term(BALANCE("gpus/a"))
+TAKE = condition_term(BALANCE(GPUS))
 
 
 @pytest.mark.parametrize(
@@ -155,22 +162,26 @@ TAKE = condition_term(BALANCE("gpus/a"))
         Tagged(3, TAKE.payload),
         Rule.SIZES(TAKE.payload),
         Rule.TESTS((*TAKE.payload, 0)),
-        condition_term(Tagged(2, "gpus/a")),
-        condition_term(BALANCE("gpus/a"), number=-1),
-        condition_term(BALANCE("other/a")),
-        condition_term(BALANCE("gpus/")),
-        condition_term(BALANCE("release:bought/a")),
-        condition_term(BALANCE("gpus/a"), taking=some("bought/a")),
-        # A name is either absent or not empty.
-        condition_term(BALANCE("gpus/a"), taking=some("")),
-        condition_term(FACT("app.orders.units/a")),
-        condition_term(FACT("@bought/a")),
-        Rule.SIZES(SizeTerm(0, "app.orders.units/a", 1, NONE)),
+        condition_term(Tagged(2, GPUS)),
+        # An identity is a variant and never a name.
+        condition_term(BALANCE("gpus/a")),
+        condition_term(FACT("")),
+        condition_term(BALANCE(GPUS), number=-1),
+        condition_term(BALANCE(Account.POOL_USE(("other", "a")))),
+        condition_term(BALANCE(Account.POOL_USE(("gpus", "")))),
+        condition_term(BALANCE(Account.UNDO_USE(("bought", "a")))),
+        condition_term(BALANCE(Account.COUNTER_USE(("gpus", "a")))),
+        condition_term(BALANCE(GPUS), taking=some(("bought", "a"))),
+        # A partition is either absent or has both parts.
+        condition_term(BALANCE(GPUS), taking=some(("", ""))),
+        condition_term(FACT(UNITS)),
+        condition_term(FACT(RuleFact.SAMPLED_COUNT(("bought", "a")))),
+        Rule.SIZES(SizeTerm(0, UNITS, 1, NONE)),
         posts(PostingEvent.ON_REFUSAL(-1)),
         posts(PostingEvent.ON_END(Ending.REVIEW_ENDED(""))),
         posts(Tagged(4)),
-        posts(GRANT, "other/a"),
-        posts(GRANT, rate="other/a"),
+        posts(GRANT, Account.POOL_USE(("other", "a"))),
+        posts(GRANT, rate=Rate.PRICED_AT(UNITS)),
         # A posting stays for good or for some time, and zero is neither.
         posts(GRANT, lasts=some(0)),
     ],
@@ -182,7 +193,7 @@ def test_a_row_outside_the_format_is_an_error(row):
 
 
 def test_a_size_has_a_number_of_its_own():
-    size = Rule.SIZES(SizeTerm(0, "", 1, NONE))
+    size = Rule.SIZES(SizeTerm(0, RuleFact.UNIT(), 1, NONE))
     with pytest.raises(ValueError, match="no place"):
         ROWS.policy(Compiled(0, NONE, (TAKE, size)))
 
@@ -212,8 +223,9 @@ def test_a_reserve_delay_is_an_option():
         ("actions", Update("charge", 2)),
         ("observables", Update("model", some("5"))),
         ("observables", Update("model", some(0))),
-        ("constants", Update("", 2)),
-        ("pools", Update("app.orders", ("limit", "credit/", "app.accounts.limit_cents/"))),
+        ("constants", Update(RuleFact.UNIT(), 2)),
+        ("constants", Update("", 1)),
+        ("pools", Update("app.orders", ("limit", "credit", "limit_cents"))),
     ],
 )
 def test_an_input_outside_the_format_is_an_error(name, update):

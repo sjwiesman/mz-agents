@@ -14,6 +14,7 @@ from mz_workflows_runtime.bridge import Cut, cuts
 from mz_workflows_runtime.codec import Update
 from mz_workflows_runtime.deployment import install, load, registration
 from mz_workflows_runtime.engine import listen
+from mz_workflows_runtime.identities import RuleFact
 from tests.reference.db import scratch
 
 
@@ -177,7 +178,10 @@ def test_closed_source_cuts():
 
     async def run():
         initial = tuple(registration(load(quotes([]).build_artifact())))
-        assert initial == (("bindings", Update("app.orders", ("quote", "@quote"))), ("constants", Update("", 1)))
+        assert initial == (
+            ("bindings", Update("app.orders", ("quote", "@quote"))),
+            ("constants", Update(RuleFact.UNIT(), 1)),
+        )
         stream = cuts(events(), initial)
         first = await anext(stream)
         assert first.time == 10
@@ -189,7 +193,7 @@ def test_closed_source_cuts():
         second = await anext(stream)
         assert second.time == 11
         assert second.rows == [
-            ("facts", Update(("limit", "x"), ("limit.units/x", 8), -1)),
+            ("facts", Update(("limit", "x"), ("units", 8), -1)),
             ("labels", Update(("votes", "x"), ("yes", "{}"), 2)),
             ("members", Update(("page", "a"), ("x", 1, 1))),
             ("blocked_sources", Update("input", (), -1)),

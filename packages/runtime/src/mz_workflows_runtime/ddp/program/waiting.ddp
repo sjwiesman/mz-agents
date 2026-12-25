@@ -29,21 +29,21 @@ let their_rules = rules_now(p, rule) * left_behind(p, _) |- (p, rule);
 -- It moves whenever anyone else is served, and each change would rewrite the
 -- row of every request in line. A condition that reads a balance is about
 -- that balance, and any other is about the fields it reads. So is an amount
--- that is below zero.
+-- that is below zero. The constant Unit is not a subject.
 --
 --   terms_failing    (request, condition) -> the Operand of one of its terms
---   short_balances   (request, account) -> ()
---   short_fields     (request, field) -> ()
+--   short_balances   (request, Account) -> ()
+--   short_fields     (request, RuleFact) -> ()
 let failing_now = (ruling::reasons | map((p, (c, _)) -> ((p, c), ()))) + (terms::negative | map((p, c) -> ((p, c), ()))) | distinct;
 let terms_by_condition = (their_rules(p, Tests(ConditionTerm { condition, operand, .. })) |- ((p, condition), operand))
     + (their_rules(p, Sizes(SizeTerm { number, fact, .. })) |- ((p, number), fact inject FactValue));
 let terms_failing = terms_by_condition(k, v) * failing_now(k, _) |- (k, v);
 let about_balances = terms_failing(k, Balance(a)) |- (k, a);
-let fields_failing = terms_failing(k, FactValue(name)) |- (k, name) | filter((_, name) -> (name len, 0) gt);
+let fields_failing = terms_failing(k, FactValue(fact)) |- (k, fact) | filter((_, fact) -> (fact, () inject Unit) ne);
 let about_something = (about_balances | map((k, _) -> (k, ()))) + (fields_failing | map((k, _) -> (k, ()))) | distinct;
 let short_balances = about_balances | map(((p, _), a) -> ((p, a), ())) | distinct;
-let short_fields = fields_failing(k, name) * !about_balances(k, _) |- (k, name)
-    | map(((p, _), name) -> ((p, name), ())) | distinct;
+let short_fields = fields_failing(k, fact) * !about_balances(k, _) |- (k, fact)
+    | map(((p, _), fact) -> ((p, fact), ())) | distinct;
 
 --   hopeless   request -> () if a condition compares nothing but constants
 --
@@ -51,7 +51,7 @@ let short_fields = fields_failing(k, name) * !about_balances(k, _) |- (k, name)
 -- what is left of the same pool. Nothing that happens later can make it pass.
 let hopeless = failing_now((p, c), _) * left_behind(p, _) * !about_something((p, c), _) |- (p, ()) | distinct;
 
---   units_wanted   (request, account) -> what it would take from that account
+--   units_wanted   (request, Account) -> what it would take from that account
 --
 -- A request that only reads a counter takes nothing from it and needs 0. The
 -- amount depends on its own rules and prices, so it stays put while others
@@ -65,12 +65,12 @@ let why_balance = units_wanted + (short_balances(k, _) * !units_wanted(k, _) |- 
 -- A rule can cite a field in a test, or as the price of something it takes.
 -- The usage of a call arrives later and is not missing.
 --
---   numbers_cited    field -> request
---   missing_number   (request, name) -> ()
-let numbers_cited = (their_rules(p, Tests(ConditionTerm { operand = FactValue(name), .. })) |- (name, p))
+--   numbers_cited    RuleFact -> request
+--   missing_number   (request, RuleFact) -> ()
+let numbers_cited = (their_rules(p, Tests(ConditionTerm { operand = FactValue(fact), .. })) |- (fact, p))
     + (their_rules(p, Sizes(SizeTerm { fact, .. })) |- (fact, p))
-    + (their_rules(p, Posts(PostingRule { rate, .. })) |- (rate, p) | filter((rate, _) -> (rate, "@usage") ne));
-let missing_number = numbers_cited(name, p) * !facts(name, _) |- ((p, name), ()) | distinct;
+    + (their_rules(p, Posts(PostingRule { rate = PricedAt(fact), .. })) |- (fact, p));
+let missing_number = numbers_cited(fact, p) * !facts(fact, _) |- ((p, fact), ()) | distinct;
 
 -- 4. Is it only waiting for a worker?
 --
@@ -113,8 +113,8 @@ let request_places = (places | map((p, at) -> (p, at inject Some)))
 --
 --   variant         lane   payload       the request
 --   ShortBalance       0   WaitBalance   lacks room in this account
---   UnmetField         1   field         has a rule that this field fails
---   MissingNumber      2   fact          needs a number that nobody supplies
+--   UnmetField         1   RuleFact      has a rule that this field fails
+--   MissingNumber      2   RuleFact      needs a number that nobody supplies
 --   NoWorker           3   ()            only lacks a worker
 --   Impossible         4   ()            has a rule that can never pass
 --
@@ -126,13 +126,14 @@ let request_places = (places | map((p, at) -> (p, at inject Some)))
 --
 -- A pool can have the same name as a live field, and one request can be short
 -- of the one and wait for the other. The reason keeps their rows apart.
--- bridge.py gives each reason its columns in waiting_requests.
-struct WaitBalance = { account: Text, needs: int };
-enum WaitReason = ShortBalance WaitBalance | UnmetField Text | MissingNumber Text | NoWorker | Impossible;
+-- bridge.py names each identity and gives each reason its columns in
+-- waiting_requests.
+struct WaitBalance = { account: Account, needs: int };
+enum WaitReason = ShortBalance WaitBalance | UnmetField RuleFact | MissingNumber RuleFact | NoWorker | Impossible;
 struct WaitingRequest = { owner: Owner, action: Option(ActionName), place: Option(Millis) };
 let why_waiting = (why_balance((p, account), needs) |- (p, WaitBalance { account, needs } inject ShortBalance))
-    + (short_fields((p, name), _) |- (p, name inject UnmetField))
-    + (missing_number((p, name), _) |- (p, name inject MissingNumber))
+    + (short_fields((p, fact), _) |- (p, fact inject UnmetField))
+    + (missing_number((p, fact), _) |- (p, fact inject MissingNumber))
     + (hopeless(p, _) |- (p, () inject Impossible))
     + (unstaffed(p, _) |- (p, () inject NoWorker));
 output "waiting" = why_waiting | join(request_names, (p, (why, who)) -> (p, (why, who)))

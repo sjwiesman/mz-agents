@@ -11,6 +11,7 @@ from pydantic import BaseModel
 
 from mz_workflows import App, Live
 from mz_workflows_runtime.codec import NONE, Tagged, Variant, checked
+from mz_workflows_runtime.identities import Account, Rate, RuleFact
 from mz_workflows_runtime.inputs import Operation, Outcome
 from mz_workflows_runtime.providers import HISTORY, History
 from mz_workflows_runtime.rules import PostingChange
@@ -124,7 +125,7 @@ def test_the_scenario_reaches_the_variants(baseline):
     assert len({tuple(row) for row in baseline["balances"]}) > 3
 
 
-@pytest.mark.parametrize("enum", [Outcome, Operation, PostingChange])
+@pytest.mark.parametrize("enum", [Outcome, Operation, PostingChange, Account, RuleFact, Rate])
 def test_a_private_enum_can_be_reordered(enum, baseline, monkeypatch):
     lanes = {member: member().lane for member in enum}
     program = harness.program

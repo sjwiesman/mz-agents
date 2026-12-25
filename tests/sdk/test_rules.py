@@ -10,7 +10,8 @@ from mz_workflows import App, Live, Place, Proposal, ReadCtx, require, wait_for
 from mz_workflows.sdk.rules import logical
 from mz_workflows_contracts.application import MAX_NUMBER
 from mz_workflows_runtime.codec import some
-from mz_workflows_runtime.rules import CALL_ENDS, RELEASE, UNIT, USAGE, OnFailure, Operand
+from mz_workflows_runtime.identities import Account, Rate, RuleFact
+from mz_workflows_runtime.rules import CALL_ENDS, OnFailure, Operand
 from tests.rules import call_policy, decision_policy, policy
 
 
@@ -76,7 +77,7 @@ def test_a_rule_refuses_an_action_and_only_delays_a_read(app):
     found = call_policy([check])
     assert found and not found.sizes and not found.postings
     assert [(test.operand, test.on_failure) for test in found.conditions] == [
-        (Operand.BALANCE("booked/L"), OnFailure.REFUSE())
+        (Operand.BALANCE(Account.COUNTER_USE(("booked", "L"))), OnFailure.REFUSE())
     ]
     with pytest.raises(ValueError, match="wait_for"):
         call_policy([check], firm=False)
@@ -101,12 +102,13 @@ def test_a_release_keeps_only_what_comes_back(app):
     ]
     release = call_policy(rules, release=True)
     assert release
+    undo = Account.UNDO_USE(("calls", "a"))
     assert {test.operand for test in release.conditions} == {
-        Operand.FACT_VALUE(UNIT),
-        Operand.BALANCE(f"{RELEASE}calls/a"),
+        Operand.FACT_VALUE(RuleFact.UNIT()),
+        Operand.BALANCE(undo),
     }
-    assert {post.account for post in release.postings} == {f"{RELEASE}calls/a"}
-    assert {post.event for post in release.postings if post.rate == USAGE} == set(CALL_ENDS)
+    assert {post.account for post in release.postings} == {undo}
+    assert {post.event for post in release.postings if post.rate == Rate.REPORTED_USAGE()} == set(CALL_ENDS)
 
 
 def test_rules_use_only_registered_names(app):

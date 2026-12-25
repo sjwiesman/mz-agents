@@ -13,6 +13,7 @@ from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_runtime.codec import Update
 from mz_workflows_runtime.deployment import load
 from mz_workflows_runtime.evidence import Policy
+from mz_workflows_runtime.identities import Account
 from mz_workflows_runtime.inputs import Outcome, UseResult
 from mz_workflows_runtime.rules import PostingEvent
 from tests.protocol.relay import PRIVATE, SHARED, Relay, receipt
@@ -156,7 +157,8 @@ def test_saga_provenance_and_refusal():
     assert relay.values("reverse") == [(4, 0)]
     # The inverse is charged for the original target, on a balance the forward actions never touch.
     held = [(t.account, t.units) for v in relay.values("rule") for t in v.policy.postings if t.event == HELD]
-    assert held == [("shared/abc", 3), ("shared/3", 1), ("release:shared/abc", 3)]
+    forward, undo = Account.POOL_USE, Account.UNDO_USE
+    assert held == [(forward(("shared", "abc")), 3), (forward(("shared", "3")), 1), (undo(("shared", "abc")), 3)]
     # The compensation carries no rules, and nothing evaluates the policy again for it.
     assert quoted == ["abc", "3"]
     request = pb.Act(operation="undo", owner=job.owner, key="a", action=inverse.name, target=inverse.target)

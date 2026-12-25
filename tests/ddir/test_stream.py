@@ -10,6 +10,7 @@ from mz_workflows import App, Ctx, Stop
 from mz_workflows_runtime.codec import NONE, Tagged, Update, optional, some
 from mz_workflows_runtime.deployment import registration
 from mz_workflows_runtime.engine import INPUTS, dispatch, program
+from mz_workflows_runtime.identities import Account, RuleFact
 from mz_workflows_runtime.inputs import (
     AssignmentId,
     CallEnd,
@@ -476,7 +477,7 @@ def test_an_estimate_bounds_the_command_until_usage_replaces_it(usage, charged):
             sends = await db.tail("send")
             await db.advance(
                 [
-                    ("constants", Update("", 1)),
+                    ("constants", Update(RuleFact.UNIT(), 1)),
                     ("bindings", Update("orders", ("quote", "@quote"))),
                     ("rows", Update(("orders", "A"), "4")),
                     ("slots", Update(1)),
@@ -502,7 +503,7 @@ def test_an_estimate_bounds_the_command_until_usage_replaces_it(usage, charged):
             reply = ProviderReply(Outcome.SUCCESS("null"), optional(usage))
             await db.advance(changes(Settlement(AssignmentId(1, 2), reply), 1, 4))
             # A balance of zero has no row.
-            key = ("used", "tokens/A")
+            key = ("used", Account.POOL_USE(("tokens", "A")))
             assert await db.peek("balances", 4, key) == ([Update(key, charged)] if charged else [])
 
     asyncio.run(run())

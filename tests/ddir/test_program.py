@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from mz_workflows.saga import Acquisition
 from mz_workflows_runtime import engine, inputs, waits
 from mz_workflows_runtime.codec import NONE, Update, some
+from mz_workflows_runtime.identities import Account, CounterKey, FieldKey, Partition
 from mz_workflows_runtime.inputs import (
     ActionName,
     AssignmentId,
@@ -105,6 +106,9 @@ def test_inputs():
         ActionName,
         WaitingRequest,
         PoolBinding,
+        Partition,
+        CounterKey,
+        FieldKey,
         History,
         ProviderReply,
         AssignmentId,
@@ -294,8 +298,8 @@ def test_requests_share_one_ticket_and_preserve_json():
         if t.event == PostingEvent.WHILE_HELD()
     ) == Counter(
         [
-            (Operation.COMMIT(), held, "cap/A", 2),
-            (Operation.COMMIT(), held, "fixed/A", 3),
-            (Operation.OBSERVE(), '["西"]', "cap/A", 2),
+            (Operation.COMMIT(), held, Account.POOL_USE(("cap", "A")), 2),
+            (Operation.COMMIT(), held, Account.POOL_USE(("fixed", "A")), 3),
+            (Operation.OBSERVE(), '["西"]', Account.POOL_USE(("cap", "A")), 2),
         ]
     )

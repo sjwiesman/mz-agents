@@ -5,7 +5,7 @@ Both count what is used. A pool shows what is left.
 
 import asyncio
 from collections import Counter as Bag, defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,11 +13,14 @@ from mz_workflows.sdk.rules import EXPIRED, Amount, Check, Move, Pool, Row, Rule
 from mz_workflows_contracts.rules import RESERVED
 from mz_workflows_runtime.codec import Change, Tagged, Update, optional, present
 from mz_workflows_runtime.programs import source
-from mz_workflows_runtime.rules import UNIT, USAGE, Ending, OnFailure, PostingEvent
+from mz_workflows_runtime.rules import Ending, OnFailure, PostingEvent
 from mz_workflows_runtime.server import pulse, server
 
 CALLERS = Path(__file__).with_name("ddp")
 LEDGER = source("types", "functions/decide", "functions/rules") + (CALLERS / "ledger.ddp").read_text()
+# This harness names its facts and balances with text. The empty name is always 1. A posting without a rate
+# waits for the usage that the settlement measures.
+UNIT, USAGE = "", None
 GRANT, HELD = PostingEvent.ON_GRANT(), PostingEvent.WHILE_HELD()
 
 
@@ -136,12 +139,14 @@ def request(
             fails = OnFailure.REFUSE() if firm else OnFailure.WAIT()
             rows.extend((channel, Update(name, (c, fails, k, n))) for k, n in terms.items() if n)
 
-    def post(balance: str, units: Bag[str], *events: Tagged, lasts: int = 0, live: bool = False):
+    def post(
+        balance: str, units: Mapping[str, int] | Mapping[None, int], *events: Tagged, lasts: int = 0, live: bool = False
+    ):
         for event in events:
             for rate, n in units.items():
                 # A hold keeps the price it was granted at and lasts until it settles.
                 kept = (0, None) if event == HELD else (int(live), lasts or None)
-                rows.append(("posts", Update(name, (event, balance, n, rate, kept[0], optional(kept[1])))))
+                rows.append(("posts", Update(name, (event, balance, n, optional(rate), kept[0], optional(kept[1])))))
 
     def change(move: Move, *events: Tagged):
         balance, units = f"{move.source.name}/{move.key}", worth(move.source, move.key, move.units)
@@ -174,7 +179,7 @@ def request(
         if metered:
             # One report covers every estimate this request made on the pool.
             settled = (ends(event) for event in outcomes if event != EXPIRED)
-            post(balance, Bag({USAGE: 1}), *settled, lasts=pool.window_ms)
+            post(balance, {USAGE: 1}, *settled, lasts=pool.window_ms)
     return rows
 
 
@@ -232,7 +237,7 @@ class Serial:
                 self.decided[name] = "expired", now
                 continue
             totals, firm = defaultdict(int), {}
-            missing = any(p[3] not in (USAGE, *self.facts) for p in posts)
+            missing = any(present(p[3]) not in (USAGE, *self.facts) for p in posts)
             for kind, c, hard, atom, n in terms:
                 value = self.facts.get(atom) if kind == "fact" else self.balance(atom, n < 0)
                 missing |= value is None
@@ -245,13 +250,13 @@ class Serial:
             if failed and not any(firm[c] for c in failed):
                 waiting[name] = failed
                 if reserve is not None and now >= self.arrived[name] + reserve and settled_by_waiting[name]:
-                    legs = [(a, n * self.facts[rate]) for e, a, n, rate, *_ in posts if e in (HELD, GRANT)]
+                    legs = [(a, n * self.facts[present(rate)]) for e, a, n, rate, *_ in posts if e in (HELD, GRANT)]
                     self.places[name] = legs
                 continue
             due = {PostingEvent.ON_REFUSAL(c) for c in failed if firm[c]} or {GRANT}
             self.decided[name] = "refused" if failed else "granted", now
-            for e, account, n, rate, live, kept_for in posts:
-                lasts = present(kept_for)
+            for e, account, n, priced, live, kept_for in posts:
+                rate, lasts = present(priced), present(kept_for)
                 fixed = n if live or rate == USAGE else n * self.facts[rate]
                 if e in due:
                     self.post(account, rate if live else UNIT, fixed, lasts, now)

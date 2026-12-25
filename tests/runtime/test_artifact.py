@@ -14,6 +14,7 @@ from mz_workflows_contracts.schema_pb2 import Schema
 from mz_workflows_runtime.codec import NONE, Tagged, Update, checked, optional, some
 from mz_workflows_runtime.deployment import install, load, registration
 from mz_workflows_runtime.evidence import Policy, final_values
+from mz_workflows_runtime.identities import Account, Rate, RuleFact
 from mz_workflows_runtime.inputs import Outcome
 from mz_workflows_runtime.install import adapter
 from mz_workflows_runtime.providers import finding
@@ -28,6 +29,7 @@ from mz_workflows_runtime.rules import (
     PostingRule,
     Rule,
     SizeTerm,
+    live,
 )
 from mz_workflows_runtime.values import from_sql
 from tests.contracts.test_contracts import named
@@ -74,13 +76,13 @@ def test_registration():
             ("actions", Update("reserve", 1)),
             ("observables", Update("available", some(30_000))),
             ("observables", Update("model", NONE)),
-            ("constants", Update("", 1)),
+            ("constants", Update(RuleFact.UNIT(), 1)),
             ("tracked", Update("app.accounts")),
             ("tracked", Update("app.batches")),
             ("tracked", Update("app.orders")),
-            ("pools", Update("app.accounts", ("limit", "credit/", "app.accounts.limit_cents/"))),
-            ("pools", Update("app.limits", ("limit", "room/", "app.limits.ceiling/"))),
-            ("pools", Update("app.limits", ("price", "room/", "app.limits.price/"))),
+            ("pools", Update("app.accounts", ("limit", "credit", "limit_cents"))),
+            ("pools", Update("app.limits", ("limit", "room", "ceiling"))),
+            ("pools", Update("app.limits", ("price", "room", "price"))),
             ("sample_sources", Update("stock", "available")),
             ("final_names", Update("admit")),
             ("final_names", Update("screen")),
@@ -194,16 +196,30 @@ FACT, BALANCE, WAIT, REFUSE = Operand.FACT_VALUE, Operand.BALANCE, OnFailure.WAI
 GRANT, HELD, (DONE, FAILED) = PostingEvent.ON_GRANT(), PostingEvent.WHILE_HELD(), CALL_ENDS
 
 
-def condition_term(number: int, operand: Tagged, units: int, on_failure: Tagged, taking: str | None = None) -> Tagged:
+def pool(name: str, key: str) -> Tagged:
+    return Account.POOL_USE((name, key))
+
+
+def counter(name: str, key: str) -> Tagged:
+    return Account.COUNTER_USE((name, key))
+
+
+def count(name: str, key: str) -> Tagged:
+    return RuleFact.SAMPLED_COUNT((name, key))
+
+
+def condition_term(
+    number: int, operand: Tagged, units: int, on_failure: Tagged, taking: tuple[str, str] | None = None
+) -> Tagged:
     return Rule.TESTS(ConditionTerm(number, operand, units, on_failure, optional(taking)))
 
 
-def size(number: int, fact: str, units: int) -> Tagged:
+def size(number: int, fact: Tagged, units: int) -> Tagged:
     return Rule.SIZES(SizeTerm(number, fact, units, NONE))
 
 
 def posts(
-    event: Tagged, account: str, units: int, rate: str, change: PostingChange, lasts: int | None = None
+    event: Tagged, account: Tagged, units: int, rate: Tagged, change: PostingChange, lasts: int | None = None
 ) -> Tagged:
     return Rule.POSTS(PostingRule(event, account, units, rate, change(), optional(lasts)))
 
@@ -220,14 +236,16 @@ def test_policy_rows():
         5,
         some(0),
         (
-            condition_term(0, FACT(""), -120, WAIT),
-            condition_term(0, FACT("app.limits.price/EUR"), 1, WAIT),
-            condition_term(1, FACT(""), -98_000, WAIT),
-            condition_term(1, BALANCE("tokens/support"), 1, WAIT),
-            posts(HELD, "tokens/support", 2_000, "", PostingChange.RAISES),
-            posts(DONE, "tokens/support", 2_000, "@usage", PostingChange.RAISES, 60_000),
-            posts(FAILED, "failures/support", 1, "", PostingChange.RAISES, 5_000),
-            posts(FAILED, "tokens/support", 2_000, "@usage", PostingChange.RAISES, 60_000),
+            condition_term(0, FACT(RuleFact.UNIT()), -120, WAIT),
+            condition_term(0, FACT(live("app.limits", "price", "EUR")), 1, WAIT),
+            condition_term(1, FACT(RuleFact.UNIT()), -98_000, WAIT),
+            condition_term(1, BALANCE(pool("tokens", "support")), 1, WAIT),
+            posts(HELD, pool("tokens", "support"), 2_000, Rate.PRICED_AT(RuleFact.UNIT()), PostingChange.RAISES),
+            posts(DONE, pool("tokens", "support"), 2_000, Rate.REPORTED_USAGE(), PostingChange.RAISES, 60_000),
+            posts(
+                FAILED, counter("failures", "support"), 1, Rate.PRICED_AT(RuleFact.UNIT()), PostingChange.RAISES, 5_000
+            ),
+            posts(FAILED, pool("tokens", "support"), 2_000, Rate.REPORTED_USAGE(), PostingChange.RAISES, 60_000),
         ),
     )
     trade = rules("a trade moves two sides of a priced pool")
@@ -235,13 +253,25 @@ def test_policy_rows():
         0,
         NONE,
         (
-            condition_term(0, FACT("app.limits.ceiling/ABC/buy"), -1, WAIT),
-            condition_term(0, FACT("app.limits.price/ABC/buy"), 20, WAIT),
-            condition_term(0, BALANCE("room/ABC/buy"), 1, WAIT),
-            size(1, "app.limits.price/ABC/buy", 1),
-            size(2, "app.limits.price/ABC/sell", 20),
-            posts(GRANT, "room/ABC/buy", 20, "app.limits.price/ABC/buy", PostingChange.FOLLOWS_PRICE),
-            posts(GRANT, "room/ABC/sell", -20, "app.limits.price/ABC/sell", PostingChange.FOLLOWS_PRICE),
+            condition_term(0, FACT(live("app.limits", "ceiling", "ABC/buy")), -1, WAIT),
+            condition_term(0, FACT(live("app.limits", "price", "ABC/buy")), 20, WAIT),
+            condition_term(0, BALANCE(pool("room", "ABC/buy")), 1, WAIT),
+            size(1, live("app.limits", "price", "ABC/buy"), 1),
+            size(2, live("app.limits", "price", "ABC/sell"), 20),
+            posts(
+                GRANT,
+                pool("room", "ABC/buy"),
+                20,
+                Rate.PRICED_AT(live("app.limits", "price", "ABC/buy")),
+                PostingChange.FOLLOWS_PRICE,
+            ),
+            posts(
+                GRANT,
+                pool("room", "ABC/sell"),
+                -20,
+                Rate.PRICED_AT(live("app.limits", "price", "ABC/sell")),
+                PostingChange.FOLLOWS_PRICE,
+            ),
         ),
     )
     bought = rules("an assignment stays within what was bought")
@@ -249,15 +279,27 @@ def test_policy_rows():
         0,
         NONE,
         (
-            condition_term(0, FACT(""), 300, REFUSE),
-            condition_term(0, BALANCE("bought/c1/original"), -1, REFUSE),
-            condition_term(0, BALANCE("placed/c1/original"), 1, REFUSE),
-            condition_term(1, FACT("app.accounts.limit_cents/ann"), -1, REFUSE),
-            condition_term(1, FACT("app.limits.price/EUR"), 300, REFUSE),
-            condition_term(1, BALANCE("credit/ann"), 1, REFUSE),
-            size(2, "app.limits.price/EUR", 300),
-            posts(GRANT, "credit/ann", 300, "app.limits.price/EUR", PostingChange.RAISES),
-            posts(PostingEvent.ON_REFUSAL(0), "credit/ann", -1, "", PostingChange.LOWERS),
+            condition_term(0, FACT(RuleFact.UNIT()), 300, REFUSE),
+            condition_term(0, BALANCE(counter("bought", "c1/original")), -1, REFUSE),
+            condition_term(0, BALANCE(pool("placed", "c1/original")), 1, REFUSE),
+            condition_term(1, FACT(live("app.accounts", "limit_cents", "ann")), -1, REFUSE),
+            condition_term(1, FACT(live("app.limits", "price", "EUR")), 300, REFUSE),
+            condition_term(1, BALANCE(pool("credit", "ann")), 1, REFUSE),
+            size(2, live("app.limits", "price", "EUR"), 300),
+            posts(
+                GRANT,
+                pool("credit", "ann"),
+                300,
+                Rate.PRICED_AT(live("app.limits", "price", "EUR")),
+                PostingChange.RAISES,
+            ),
+            posts(
+                PostingEvent.ON_REFUSAL(0),
+                pool("credit", "ann"),
+                -1,
+                Rate.PRICED_AT(RuleFact.UNIT()),
+                PostingChange.LOWERS,
+            ),
         ),
     )
     stock = rules("a take keeps a reserve")
@@ -266,12 +308,12 @@ def test_policy_rows():
         0,
         NONE,
         (
-            condition_term(0, FACT(""), 10, REFUSE),
-            condition_term(0, FACT("@stock/drive"), -1, REFUSE),
-            condition_term(0, BALANCE("stock/drive"), 1, REFUSE),
-            condition_term(1, FACT(""), limit, REFUSE, "stock/drive"),
-            condition_term(1, FACT("@stock/drive"), -1, REFUSE, "stock/drive"),
-            condition_term(1, BALANCE("stock/drive"), 1, REFUSE, "stock/drive"),
-            posts(GRANT, "stock/drive", limit, "", PostingChange.RAISES),
+            condition_term(0, FACT(RuleFact.UNIT()), 10, REFUSE),
+            condition_term(0, FACT(count("stock", "drive")), -1, REFUSE),
+            condition_term(0, BALANCE(pool("stock", "drive")), 1, REFUSE),
+            condition_term(1, FACT(RuleFact.UNIT()), limit, REFUSE, ("stock", "drive")),
+            condition_term(1, FACT(count("stock", "drive")), -1, REFUSE, ("stock", "drive")),
+            condition_term(1, BALANCE(pool("stock", "drive")), 1, REFUSE, ("stock", "drive")),
+            posts(GRANT, pool("stock", "drive"), limit, Rate.PRICED_AT(RuleFact.UNIT()), PostingChange.RAISES),
         ),
     )

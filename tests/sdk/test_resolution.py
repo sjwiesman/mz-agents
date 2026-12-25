@@ -15,6 +15,7 @@ from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_runtime.codec import NONE
 from mz_workflows_runtime.deployment import load
 from mz_workflows_runtime.evidence import final_values
+from mz_workflows_runtime.identities import Account
 from mz_workflows_runtime.rules import OnFailure, PostingEvent
 from tests.protocol.relay import terminal
 from tests.rules import policy
@@ -50,10 +51,11 @@ def test_a_page_takes_no_rules():
         assert found
         return [(post.event, post.account, post.units) for post in found.postings]
 
+    A, B = (Account.POOL_USE(("stock", key)) for key in "AB")
     # Without a review the units move at the grant. With one they are held until a label lands.
-    assert {(name, n) for event, name, n in moves() if event == GRANT} == {("stock/A", 4), ("stock/B", -5)}
+    assert {(name, n) for event, name, n in moves() if event == GRANT} == {(A, 4), (B, -5)}
     reviewed = moves("approved", ["rejected"])
-    assert {(HELD, "stock/A", 4), (HELD, "stock/B", -5)} <= set(reviewed)
+    assert {(HELD, A, 4), (HELD, B, -5)} <= set(reviewed)
     assert not any(event == GRANT for event, _, _ in reviewed)
 
     def rent(row: Item):
