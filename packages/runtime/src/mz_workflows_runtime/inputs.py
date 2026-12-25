@@ -2,27 +2,12 @@
 
 import asyncio
 from dataclasses import dataclass, field
-from enum import Enum
 from typing import Any, Literal, NamedTuple, Self
 from uuid import uuid4
 
-from .codec import Change, Items, OneOf, Tagged, Term, Update, checked, option
+from .codec import Change, Items, OneOf, Tagged, Update, Variant, checked, option
 from .rules import Compiled, fact
 from .server import pulse
-
-
-class Variant(Enum):
-    """The variants of one DDP enum. The value of a member is its lane, so the order is that of the declaration.
-
-    Calling a member builds the term. No other module knows a lane.
-    """
-
-    def __call__(self, payload: Term = ()) -> Tagged:
-        return Tagged(self.value, payload)
-
-    @classmethod
-    def of(cls, term: Tagged) -> Self:
-        return cls(term.lane)
 
 
 class Handle(Variant):
@@ -389,6 +374,35 @@ class StockInput(NamedTuple):
     pool: str
     key: str
     provider: str
+
+
+class WaitReason(Variant):
+    """Why a request is still waiting. waiting.ddp explains the reasons."""
+
+    SHORT_BALANCE, UNMET_FIELD, MISSING_NUMBER, NO_WORKER, IMPOSSIBLE = range(5)
+
+
+class WaitBalance(NamedTuple):
+    """The balance that stops a request, and what the request would take from it. That is 0 if it only reads."""
+
+    account: str
+    needs: int
+
+
+class ActionName(NamedTuple):
+    name: str
+    key: str
+
+
+class WaitingRequest(NamedTuple):
+    owner: tuple[str, str]
+    action: Tagged  # an ActionName. A decision has none
+    place: Tagged  # a call without rules is not in line
+
+
+# The lasting name of a request with one reason, and whose request it is.
+WAITING = (str, OneOf(((str, int), str, str, (), ())))
+WAITING_REQUEST = ((str, str), option((str, str)), option(int))
 
 
 class PoolBinding(NamedTuple):

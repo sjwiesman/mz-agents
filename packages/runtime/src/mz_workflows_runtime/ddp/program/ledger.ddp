@@ -32,8 +32,8 @@ let facts = constants + (sampled | map((a, n) -> (("@", a) append, n))) + (facts
 -- the provider answers.
 --
 --   held_amounts   holder -> (account, amount)
---   later          holder -> postings for the ways it can end
---   outcomes_now   holder -> (how it ended, optional usage, time)
+--   later          holder -> EndPosting for each way it can end
+--   outcomes_now   holder -> (Ending, optional usage, time)
 --   landed         PostingKey -> Posting
 --
 -- At 12 a call that held 60 reports 35. The 60 leaves and the 35 lands.
@@ -52,7 +52,7 @@ let facts = constants + (sampled | map((a, n) -> (("@", a) append, n))) + (facts
 -- A call can also end with an unknown outcome. Count it as done. A carrier that
 -- may have a booking then keeps the load from being booked twice.
 --
---   call_ends     holder -> (event of the posting, how it ended, PostingKey, Posting)
+--   call_ends     holder -> (Ending of the posting, how it ended, PostingKey, Posting)
 --   assumed       assignment -> what to post if the call turns out to have failed
 --   corrections   those amounts, once somebody finds out that it did fail
 --
@@ -67,41 +67,49 @@ let facts = constants + (sampled | map((a, n) -> (("@", a) append, n))) + (facts
 --
 -- A PostingKey is an account and the price its units are worth, which is empty
 -- for units that have none. A rule says how long a posting lasts. Once it lands
--- that becomes the time it expires, or None if it stays for good. The two are
+-- that becomes the time it expires. None stays for good in both. The two are
 -- never in one column. Section 3 gives each kind of posting a collection of its
 -- own, and only the one whose expiry is certain has a delayed copy.
 --
 --   the rule lasts   lands at 12 as      kept in
---         0          Posting (35, None)      booked, as 35
---        20          Posting (35, Some 32)   timed, as TimedPosting (35, 32)
+--       None         Posting (35, None)      booked, as 35
+--       Some 20      Posting (35, Some 32)   timed, as TimedPosting (35, 32)
+--
+-- An EndPosting is what remains of a PostingRule once its request holds
+-- something. The holder pays only if it ends that way. Its units are fixed,
+-- unless a rate still values them.
+--
+--   60 tokens for 20 if the call is done
+--       EndPosting (CallEnded Done, tokens/A, 60, @usage, Some 20)
 struct PostingKey = { account: Text, rate: Text };
 struct Posting = { units: int, expires: Option(Millis) };
 struct TimedPosting = { units: int, expires: Millis };
+struct EndPosting = { ending: Ending, account: Text, units: int, rate: Text, lasts: Option(Millis) };
 enum Holder = Review Text | Running AssignmentId;
 var held_amounts : (Holder, (Text, int));
-var later : (Holder, Rule);
-let outcomes_now = (settled_calls | map((id, v) -> (id inject Running, v)))
-    + (resolutions | map((id, r : Resolution) -> ((), (id, r.label)))
-        | join(resolution_time, (_, ((id, label), t)) -> (id inject Review, (label, (0, 0) branch Option map_variant None (_ -> ()), t))));
+var later : (Holder, EndPosting);
+let outcomes_now = (settled_calls | map((id, (how, usage, t)) -> (id inject Running, (how inject CallEnded, usage, t))))
+    + (resolutions | map((id, r : Resolution) -> ((), (id, r.label inject ReviewEnded)))
+        | join(resolution_time, (_, ((id, ending), t)) -> (id inject Review, (ending, (0, 0) branch Option map_variant None (_ -> ()), t))));
 let released = (done | map((id, _) -> (id inject Running, ()))) + (resolved | map((id, _) -> (id inject Review, ())));
 let open_amounts = held_amounts(h, v) * !released(h, _) |- (h, v);
 let open_later = later(h, v) * !released(h, _) |- (h, v);
 let call_ends = later | join(outcomes_now)
-    | map((h, (rule : Rule, (event, usage, t))) ->
-        let metered = (rule.rate, "@usage") eq in
-        let spent = (rule.units, usage) cap_sum match (None ((estimate, _) -> estimate), Some ((_, n) -> n)) in
-        let units = (metered, spent, rule.units) select in
-        let expires = ((t, rule.lasts) add, (rule.lasts, 0) gt) branch Option map_variant None (_ -> ()) in
-        (h, (rule.event, event, PostingKey { account = rule.name, rate = (metered, "", rule.rate) select },
+    | map((h, (p : EndPosting, (ending, usage, t))) ->
+        let metered = (p.rate, "@usage") eq in
+        let spent = (p.units, usage) cap_sum match (None ((estimate, _) -> estimate), Some ((_, n) -> n)) in
+        let units = (metered, spent, p.units) select in
+        let expires = (t, p.lasts) cap_sum map_variant None (_ -> ()) map_variant Some ((t, lasts) -> (t, lasts) add) in
+        (h, (p.ending, ending, PostingKey { account = p.account, rate = (metered, "", p.rate) select },
             Posting { units, expires })));
 var assumed : (AssignmentId, (PostingKey, Posting));
 let unclear_ends = call_ends(Running(id), (when, _, k, v)) * unclear(id, _) |- (id, (when, k, v));
-let if_failed = (unclear_ends | filter((_, (when, _, _)) -> (when, "failed") eq) | map((id, (_, k, v)) -> (id, (k, v))))
-    - (unclear_ends | filter((_, (when, _, _)) -> (when, "done") eq) | map((id, (_, k, v)) -> (id, (k, v))));
+let if_failed = (unclear_ends(id, (CallEnded(Failed()), k, v)) |- (id, (k, v)))
+    - (unclear_ends(id, (CallEnded(Done()), k, v)) |- (id, (k, v)));
 let mistaken = settled_doubts(id, Settlement { outcome = Refusal(_), .. }) |- (id, ());
 let corrections = assumed(id, v) * mistaken(id, _) |- (id, v) | map((_, v) -> v);
 set assumed = (assumed(id, v) * !settled_doubts(id, _) |- (id, v)) + if_failed;
-let landed = (call_ends | filter((_, (when, event, _, _)) -> (when, event) eq) | map((_, (_, _, k, v)) -> (k, v)))
+let landed = (call_ends(_, (ending, ending, k, v)) |- (k, v))
     + corrections;
 
 -- 3. What are the balances when the cut opens?
@@ -120,8 +128,8 @@ let booked_open = booked + reconcile + (landed(k, Posting { units, expires = Non
 
 --   prices     facts that can value a unit
 --   lasting    account -> balance if every hold and window were over
---   opening    (account, 0) -> high side, every held charge counted
---              (account, 1) -> low side, only held reductions counted
+--   opening    (account, High) -> every held charge counted
+--              (account, Low) -> only held reductions counted
 --
 -- A negative price would turn the units in use into room that nobody has, so
 -- it counts as missing. Without a price the balance here is too low. Nobody
@@ -139,8 +147,8 @@ let lasting = booked_open | map((k : PostingKey, n) -> (k.rate, (k.account, n)))
     | join(prices, (_, ((a, n), v)) ->
         let room = (2000000000000000, (v, 1) max) div in
         (a, (((n, room neg) max, room) min, v) mul)) | sum;
-let opening = (value_open | map((a, n) -> ((a, 0), n))) + (value_open | map((a, n) -> ((a, 1), n)))
-    + (open_amounts | map((_, (a, n)) -> ((a, (n, 0) lt), n))) | sum;
+let opening = (value_open | map((a, n) -> ((a, () inject High), n))) + (value_open | map((a, n) -> ((a, () inject Low), n)))
+    + (open_amounts | map((_, (a, n)) -> ((a, ((n, 0) lt, () inject Low, () inject High) select), n))) | sum;
 
 -- 4. Who goes ahead?
 --
@@ -167,7 +175,8 @@ let rules_now = decision_rules + resize_rules + call_rules;
 let terms = call read_rules { asked = rules_now, facts = facts };
 let ruling = call decide {
     asks = places, blocked = terms::blocked, facts = facts,
-    balances = opening + (given_back | map((a, n) -> ((a, 0), n))) + (given_back | map((a, n) -> ((a, 1), n))) | sum,
+    balances = opening + (given_back | map((a, n) -> ((a, () inject High), n)))
+        + (given_back | map((a, n) -> ((a, () inject Low), n))) | sum,
     fact_terms = terms::fact_terms, account_terms = terms::account_terms, moves = terms::moves,
     reservers = bids_due + allocations_due + calls_due, lasting = lasting + given_back | sum,
     claims = claims(k, b) * possible(b, _) |- (k, b inject Proposed),
@@ -181,14 +190,15 @@ let ruling = call decide {
 
 -- 5. What does the next cut start from?
 --
---   decision_posts      admission, PostingKey -> (units, duration)
+--   decision_posts      admission, PostingKey -> (units, optional duration)
 --   allocation_changes  allocations, PostingKey -> units
 --   decision_holds      reviews that began, call_holds calls that got a worker
 --
 -- Postings of a decision count their duration from the time of the decision.
 let stamped_posts = decision_posts | map((k, v) -> ((), (k, v)))
     | join(decision_time, (_, ((k, (units, lasts)), t)) ->
-        (k, Posting { units, expires = ((t, lasts) add, (lasts, 0) gt) branch Option map_variant None (_ -> ()) }));
+        (k, Posting { units, expires =
+            (t, lasts) cap_sum map_variant None (_ -> ()) map_variant Some ((t, lasts) -> (t, lasts) add) }));
 let booked_close = booked_open + allocation_changes
     + (stamped_posts(k, Posting { units, expires = None() }) |- (k, units)) | sum;
 let timed_close = timed_open

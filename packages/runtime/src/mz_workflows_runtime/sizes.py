@@ -10,7 +10,8 @@ new variant, field or packed name must leave every number here as it is.
 
 from collections.abc import Iterable
 
-from .rules import Compiled
+from .codec import Tagged, present
+from .rules import Compiled, Completion, Ending, OnFailure, PostingEvent
 
 # One staged fact, and everything that one assignment stages.
 MAX_FACT, MAX_STAGED = 8 << 20, 64 << 20
@@ -42,6 +43,27 @@ def text_size(texts: Iterable[str]) -> int:
     return sum(len(text.encode()) for text in texts)
 
 
+def event_text(event: Tagged) -> str:
+    """What an event counts as. These words belong to the sizes, and the rules of the engine do not contain them."""
+    match PostingEvent.of(event):
+        case PostingEvent.ON_GRANT:
+            return "grant"
+        case PostingEvent.WHILE_HELD:
+            return "held"
+        case PostingEvent.ON_REFUSAL:
+            return "refuse"
+    ending = event.payload
+    if Ending.of(ending) is Ending.REVIEW_ENDED:
+        return ending.payload
+    return "done" if Completion.of(ending.payload) is Completion.DONE else "failed"
+
+
 def policy_size(policy: Compiled) -> int:
     """The terms of a request's rules. Each has a balance or a value, an event, and a rate or an allocation's pool."""
-    return sum(RULE_TERM + text_size((term.name, term.event, term.rate)) for term in policy.terms)
+    texts: list[tuple[str, str, str]] = []
+    for term in policy.conditions:
+        event = "refuse" if OnFailure.of(term.on_failure) is OnFailure.REFUSE else ""
+        texts.append((term.operand.payload, event, present(term.taking) or ""))
+    texts.extend((term.fact, "size", present(term.taking) or "") for term in policy.sizes)
+    texts.extend((term.account, event_text(term.event), term.rate) for term in policy.postings)
+    return sum(RULE_TERM + text_size(term) for term in texts)

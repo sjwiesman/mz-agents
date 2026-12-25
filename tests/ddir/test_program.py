@@ -14,6 +14,7 @@ from mz_workflows.saga import Acquisition
 from mz_workflows_runtime import engine, inputs, waits
 from mz_workflows_runtime.codec import NONE, Update, some
 from mz_workflows_runtime.inputs import (
+    ActionName,
     AssignmentId,
     CallEnd,
     Command,
@@ -42,10 +43,12 @@ from mz_workflows_runtime.inputs import (
     UseSite,
     ValidationError,
     Variant,
+    WaitBalance,
     WaitGroup,
+    WaitingRequest,
 )
 from mz_workflows_runtime.providers import Answer, History
-from mz_workflows_runtime.rules import Compiled, Term
+from mz_workflows_runtime.rules import Compiled, ConditionTerm, PostingEvent, PostingRule, SizeTerm
 from mz_workflows_runtime.server import binary, point, pulse, server
 from tests.ddir.programs import GENERAL, GUARDS, INPUTS, Evidence, Proposal, WireIntent, evaluation, program
 
@@ -94,8 +97,13 @@ def test_inputs():
         WireIntent,
         ValidationError,
         RuleInput,
-        Term,
+        ConditionTerm,
+        SizeTerm,
+        PostingRule,
         Compiled,
+        WaitBalance,
+        ActionName,
+        WaitingRequest,
         PoolBinding,
         History,
         ProviderReply,
@@ -103,7 +111,7 @@ def test_inputs():
     ],
 )
 def test_field_order(record):
-    name = {Term: "Rule", Compiled: "Policy"}.get(record, record.__name__)
+    name = "Policy" if record is Compiled else record.__name__
     fields = engine.program(1).split(f"struct {name} = {{", 1)[1].split("}", 1)[0]
     assert tuple(re.findall(r"(\w+)\s*:", fields)) == tuple(record.__annotations__)
 
@@ -280,7 +288,10 @@ def test_requests_share_one_ticket_and_preserve_json():
     held = '{"slot":"k","value":"null"}'
     rules = [v for v in relay.values("rule") if isinstance(v, RuleInput)]
     assert Counter(
-        (v.kind, v.target, t.name, t.units) for v in rules for t in v.policy.terms if t.event == "held"
+        (v.kind, v.target, t.account, t.units)
+        for v in rules
+        for t in v.policy.postings
+        if t.event == PostingEvent.WHILE_HELD()
     ) == Counter(
         [
             (Operation.COMMIT(), held, "cap/A", 2),

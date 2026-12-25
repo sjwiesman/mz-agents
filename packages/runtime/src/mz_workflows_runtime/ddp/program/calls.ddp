@@ -160,14 +160,14 @@ let demand = (evaluations | map((owner, invocation) -> (owner inject Evaluate, i
 -- can disappear before the provider answers.
 --
 --   call_holds     holder -> (account, amount) while the call runs
---   call_endings   holder -> postings for the ways it can end
+--   call_endings   holder -> EndPosting for each way it can end
 let starting_calls = assigned(id, (_, Deliver(k))) |- (k, id);
 let started = starting_calls | map((k : Applicant, _) -> (k.resource, ())) | distinct;
 let holders = starting_calls | map((k, id) -> (k inject Calling, id inject Running));
-let call_holds = terms::postings | filter((_, (rule : Rule, _)) -> (rule.event, "held") eq)
-    | join(holders, (_, ((rule : Rule, n), h)) -> (h, (rule.name, n)));
-let call_endings = terms::postings | filter((_, (rule : Rule, _)) -> (rule.event, "held") ne)
-    | join(holders, (_, ((rule, _), h)) -> (h, rule));
+let call_holds = terms::postings(p, (PostingRule { event = WhileHeld(), account, .. }, n)) * holders(p, h)
+    |- (h, (account, n));
+let call_endings = terms::postings(p, (PostingRule { event = OnEnd(ending), account, units, rate, lasts, .. }, _))
+    * holders(p, h) |- (h, EndPosting { ending, account, units, rate, lasts });
 set call_since = call_times + (call_since(k, t) * ?refused_owners(k, _) * !asking(k, _) |- (k, t))
     - (call_times(k, t) * starting_calls(k, _) |- (k, t));
 set undo_started = (undo_started(id, v) * !concluded(id, _) |- (id, v))

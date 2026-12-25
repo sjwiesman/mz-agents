@@ -9,7 +9,8 @@ from pydantic import BaseModel, Field, create_model
 from mz_workflows import App, Live, Place, Proposal, ReadCtx, require, wait_for
 from mz_workflows.sdk.rules import logical
 from mz_workflows_contracts.application import MAX_NUMBER
-from mz_workflows_runtime.rules import REFUSE, RELEASE, SIZE, USAGE
+from mz_workflows_runtime.codec import some
+from mz_workflows_runtime.rules import CALL_ENDS, RELEASE, UNIT, USAGE, OnFailure, Operand
 from tests.rules import call_policy, decision_policy, policy
 
 
@@ -73,7 +74,10 @@ def test_a_call_waits_and_makes_one_estimate(app):
 def test_a_rule_refuses_an_action_and_only_delays_a_read(app):
     check = require(app.counter("booked").count("L") <= 0)
     found = call_policy([check])
-    assert found and [(term.name, term.event) for term in found.terms] == [("booked/L", REFUSE)]
+    assert found and not found.sizes and not found.postings
+    assert [(test.operand, test.on_failure) for test in found.conditions] == [
+        (Operand.BALANCE("booked/L"), OnFailure.REFUSE())
+    ]
     with pytest.raises(ValueError, match="wait_for"):
         call_policy([check], firm=False)
 
@@ -82,7 +86,7 @@ def test_equal_moves_add_up(app):
     failures = app.counter("failures", window=timedelta(milliseconds=10))
     twice = call_policy([failures.add("a", when="failed"), failures.add("a", when="failed")])
     assert twice
-    assert [(t.event, t.units, t.lasts) for t in twice.terms if t.event] == [("failed", 2, 10)]
+    assert [(post.event, post.units, post.lasts) for post in twice.postings] == [(CALL_ENDS[1], 2, some(10))]
 
 
 def test_a_release_keeps_only_what_comes_back(app):
@@ -97,8 +101,12 @@ def test_a_release_keeps_only_what_comes_back(app):
     ]
     release = call_policy(rules, release=True)
     assert release
-    assert {t.name for t in release.terms if t.name} == {f"{RELEASE}calls/a"}
-    assert {t.event for t in release.terms if t.rate == USAGE} == {"done", "failed"}
+    assert {test.operand for test in release.conditions} == {
+        Operand.FACT_VALUE(UNIT),
+        Operand.BALANCE(f"{RELEASE}calls/a"),
+    }
+    assert {post.account for post in release.postings} == {f"{RELEASE}calls/a"}
+    assert {post.event for post in release.postings if post.rate == USAGE} == set(CALL_ENDS)
 
 
 def test_rules_use_only_registered_names(app):
@@ -273,7 +281,7 @@ def test_a_long_sum_checks_each_price_once():
     [rule] = logical(rules).rules
     assert sorted(term.times for term in rule.check.amount.terms) == [4] * 49 + [5]
     compiled = decision_policy(rules)
-    assert compiled and sum(term.event == SIZE for term in compiled.terms) == 50
+    assert compiled and len(compiled.sizes) == 50
 
 
 def test_a_rule_reads_only_views_of_its_own_app():

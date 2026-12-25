@@ -15,8 +15,11 @@ from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_runtime.codec import NONE
 from mz_workflows_runtime.deployment import load
 from mz_workflows_runtime.evidence import final_values
+from mz_workflows_runtime.rules import OnFailure, PostingEvent
 from tests.protocol.relay import terminal
 from tests.rules import policy
+
+GRANT, HELD = PostingEvent.ON_GRANT(), PostingEvent.WHILE_HELD()
 
 
 class Item(BaseModel):
@@ -45,13 +48,13 @@ def test_a_page_takes_no_rules():
     def moves(accept="", release=()) -> list[tuple]:
         found = policy(app, fn, row, accept=accept, release=release)
         assert found
-        return sorted((t.event, t.name, t.units) for t in found.terms if t.event and t.units and "/" in t.name)
+        return [(post.event, post.account, post.units) for post in found.postings]
 
     # Without a review the units move at the grant. With one they are held until a label lands.
-    assert {(name, n) for event, name, n in moves() if event == "grant"} == {("stock/A", 4), ("stock/B", -5)}
+    assert {(name, n) for event, name, n in moves() if event == GRANT} == {("stock/A", 4), ("stock/B", -5)}
     reviewed = moves("approved", ["rejected"])
-    assert {("held", "stock/A", 4), ("held", "stock/B", -5)} <= set(reviewed)
-    assert not any(event == "grant" for event, _, _ in reviewed)
+    assert {(HELD, "stock/A", 4), (HELD, "stock/B", -5)} <= set(reviewed)
+    assert not any(event == GRANT for event, _, _ in reviewed)
 
     def rent(row: Item):
         yield drawers.take("A", 1)
@@ -187,7 +190,8 @@ def test_a_waiting_decision():
     raw = item.model_dump_json()
     found = policy(app, sale, item)
     assert found and (found.defer_ms, found.reserve_ms) == (7, NONE)
-    assert not any(term.event == "refuse" for term in found.terms)
+    assert not any(test.on_failure == OnFailure.REFUSE() for test in found.conditions)
+    assert not any(PostingEvent.of(post.event) is PostingEvent.ON_REFUSAL for post in found.postings)
 
     trace = terminal(app, pb.Invoke(owner="sale:A", fn="sale", args=raw)).final
     assert (trace.deadline_ms, trace.pending.timeout_ms) == (int(when.timestamp() * 1000) + 1, 50)

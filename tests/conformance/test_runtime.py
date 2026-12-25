@@ -17,10 +17,22 @@ from mz_workflows_contracts.application_pb2 import RuleSettings
 from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_contracts.rules_pb2 import Rules
 from mz_workflows_contracts.schema_pb2 import Schema
-from mz_workflows_runtime.codec import NONE, Update, some
+from mz_workflows_runtime.codec import NONE, Tagged, Update, some
 from mz_workflows_runtime.deployment import load, registration
 from mz_workflows_runtime.evidence import canonical
-from mz_workflows_runtime.rules import ACCOUNT, FACT, POST, Compiled, Term
+from mz_workflows_runtime.rules import (
+    CALL_ENDS,
+    Compiled,
+    ConditionTerm,
+    Ending,
+    OnFailure,
+    Operand,
+    PostingChange,
+    PostingEvent,
+    PostingRule,
+    Rule,
+    SizeTerm,
+)
 from tests.conformance.runtime_rows import Rows
 from tests.contracts.vectors import fixture as contract
 
@@ -124,30 +136,64 @@ def test_the_runtime_accepts_only_canonical_text(schema, text, valid):
         canonical(of, text, "value")
 
 
-TAKE = Term(ACCOUNT, 0, "gpus/a", 1)
+def condition_term(operand: Tagged, *, number: int = 0, taking: Tagged = NONE) -> Tagged:
+    return Rule.TESTS(ConditionTerm(number, operand, 1, OnFailure.WAIT(), taking))
+
+
+def posts(event: Tagged, account: str = "gpus/a", *, rate: str = "", lasts: Tagged = NONE) -> Tagged:
+    return Rule.POSTS(PostingRule(event, account, 1, rate, PostingChange.RAISES(), lasts))
+
+
+FACT, BALANCE = Operand.FACT_VALUE, Operand.BALANCE
+GRANT = PostingEvent.ON_GRANT()
+TAKE = condition_term(BALANCE("gpus/a"))
 
 
 @pytest.mark.parametrize(
     "row",
     [
-        Term(5, 0, "gpus/a", 1),
-        Term(ACCOUNT, 0, "other/a", 1),
-        Term(ACCOUNT, 0, "gpus/", 1),
-        Term(ACCOUNT, 0, "release:bought/a", 1),
-        Term(ACCOUNT, 0, "gpus/a", 1, "size"),
-        Term(ACCOUNT, 0, "gpus/a", 1, "done"),
-        Term(ACCOUNT, 0, "gpus/a", 1, "", "bought/a"),
-        Term(FACT, 0, "app.orders.units/a", 1),
-        Term(FACT, 0, "@bought/a", 1),
-        Term(FACT, 0, "", 1, lasts=5),
-        Term(POST, 0, "gpus/a", 1),
-        Term(POST, 1, "gpus/a", 1, "grant"),
+        Tagged(3, TAKE.payload),
+        Rule.SIZES(TAKE.payload),
+        Rule.TESTS((*TAKE.payload, 0)),
+        condition_term(Tagged(2, "gpus/a")),
+        condition_term(BALANCE("gpus/a"), number=-1),
+        condition_term(BALANCE("other/a")),
+        condition_term(BALANCE("gpus/")),
+        condition_term(BALANCE("release:bought/a")),
+        condition_term(BALANCE("gpus/a"), taking=some("bought/a")),
+        # A name is either absent or not empty.
+        condition_term(BALANCE("gpus/a"), taking=some("")),
+        condition_term(FACT("app.orders.units/a")),
+        condition_term(FACT("@bought/a")),
+        Rule.SIZES(SizeTerm(0, "app.orders.units/a", 1, NONE)),
+        posts(PostingEvent.ON_REFUSAL(-1)),
+        posts(PostingEvent.ON_END(Ending.REVIEW_ENDED(""))),
+        posts(Tagged(4)),
+        posts(GRANT, "other/a"),
+        posts(GRANT, rate="other/a"),
+        # A posting stays for good or for some time, and zero is neither.
+        posts(GRANT, lasts=some(0)),
     ],
 )
 def test_a_row_outside_the_format_is_an_error(row):
     assert ROWS.policy(Compiled(0, NONE, (TAKE,)))
     with pytest.raises(ValueError, match="no place"):
         ROWS.policy(Compiled(0, NONE, (row,)))
+
+
+def test_a_size_has_a_number_of_its_own():
+    size = Rule.SIZES(SizeTerm(0, "", 1, NONE))
+    with pytest.raises(ValueError, match="no place"):
+        ROWS.policy(Compiled(0, NONE, (TAKE, size)))
+
+
+def test_a_label_differs_from_the_end_of_a_call():
+    """The format writes both as text, and the rows keep them apart."""
+    label = PostingEvent.ON_END(Ending.REVIEW_ENDED("done"))
+    assert CALL_ENDS[0] != label
+    for event in (CALL_ENDS[0], label):
+        found = ROWS.policy(Compiled(0, NONE, (posts(event),)))
+        assert found and found["postings"][0]["when"] == {"ended": {"as": "done"}}
 
 
 def test_a_reserve_delay_is_an_option():

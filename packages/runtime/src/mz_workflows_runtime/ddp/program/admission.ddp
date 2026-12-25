@@ -333,7 +333,8 @@ let overdue = parts(b, Deadline(at)) |- (b, at) | delay((_, at) -> (at)) | map((
 let decision_rules = (policies_asked(b, policy) * possible(b, _) * !overdue(b, _) |- (b, policy)
         | flatmap((b, p : Policy) -> (b, p.terms) cap_list) | map((b, rule) -> (b inject Proposed, rule)))
     + (possible(b, _) * overdue(b, _) |- (b, ()) | map((b, _) -> (b inject Proposed,
-        Rule { part = 0, condition = 0, name = "", units = 1, event = "refuse", rate = "", lasts = 0 })));
+        ConditionTerm { condition = 0, operand = "" inject FactValue, units = 1, on_failure = () inject Refuse,
+            taking = ("", 0) branch Option map_variant None (_ -> ()) } inject Tests)));
 let possible_line = bid_line(b, v) * possible(b, _) |- (b, v);
 let decision_line = possible_line | map((b, q : QueueEntry) -> (b inject Proposed, (q.arrival, q.defer_ms) add));
 let bids_due = possible_line(b, QueueEntry { arrival, reserve_ms = Some(after), .. }) |- (b, (arrival, after))
@@ -357,27 +358,26 @@ let decision_time = decided_at - (decided_at | delay((_, (_, (t))) -> ((t, 1) ad
 --   paid_entries       winning business keys whose rules pass
 --   pending_entries    those that wait for a vote, as (admission, success, Review)
 --   pending_ids        request -> admission awaiting review
---   decision_posts     PostingKey -> (units, duration) that count now
+--   decision_posts     PostingKey -> (units, optional duration) that count now
 --   decision_holds     admission -> (account, amount) held until the vote
---   decision_endings   admission -> postings for the ways it can end
+--   decision_endings   admission -> EndPosting for each way it can end
 --
 -- A refused bid can post too. Its penalty names the condition that failed,
 -- so a request refused only for its earlier strikes adds no strike.
 let paid_entries = entries(b, proposal) * paying(b, _) |- (b, proposal);
 let pending_entries = paid_entries(b, Entry { id, success, review = Some(review), .. }) |- (b, (id, success, review));
 let pending_ids = pending_entries | map((b, (id, _, _)) -> (b inject Proposed, id inject Review));
-let happened = (paying | map((b, _) -> ((b inject Proposed, (0, 0)), ())))
-    + (ruling::failed | map((p, c) -> ((p, (2, c)), ())));
-let decision_posts = terms::postings
-    | filter((_, (rule : Rule, _)) -> ((rule.event, "grant") eq, (rule.event, "refuse") eq) any)
-    | map((p, (rule : Rule, _)) -> ((p, ((rule.event, "grant") eq, (0, 0), (2, rule.condition)) select),
-        (PostingKey { account = rule.name, rate = rule.rate }, (rule.units, rule.lasts))))
+let happened = (paying | map((b, _) -> ((b inject Proposed, () inject Granted), ())))
+    + (ruling::failed | map((p, c) -> ((p, c inject Refused), ())));
+let decision_posts = (terms::postings(p, (PostingRule { event = OnGrant(), account, units, rate, lasts, .. }, _))
+        |- ((p, () inject Granted), (PostingKey { account, rate }, (units, lasts))))
+    + (terms::postings(p, (PostingRule { event = OnRefusal(c), account, units, rate, lasts, .. }, _))
+        |- ((p, c inject Refused), (PostingKey { account, rate }, (units, lasts))))
     | join(happened, (_, (post, _)) -> post);
-let decision_holds = terms::postings | filter((_, (rule : Rule, _)) -> (rule.event, "held") eq)
-    | join(pending_ids, (_, ((rule : Rule, n), h)) -> (h, (rule.name, n)));
-let decision_endings = terms::postings
-    | filter((_, (rule : Rule, _)) -> ((rule.event, "held") ne, (rule.event, "grant") ne, (rule.event, "refuse") ne) all)
-    | join(pending_ids, (_, ((rule, _), h)) -> (h, rule));
+let decision_holds = terms::postings(p, (PostingRule { event = WhileHeld(), account, .. }, n)) * pending_ids(p, h)
+    |- (h, (account, n));
+let decision_endings = terms::postings(p, (PostingRule { event = OnEnd(ending), account, units, rate, lasts, .. }, _))
+    * pending_ids(p, h) |- (h, EndPosting { ending, account, units, rate, lasts });
 
 -- An acceptance chooses the stored success. Each release label has its
 -- own stored alternative. The releases output stream (a tail) preserves

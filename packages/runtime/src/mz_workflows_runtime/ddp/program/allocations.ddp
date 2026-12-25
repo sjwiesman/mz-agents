@@ -65,7 +65,7 @@ let undo_legs = reversing | map((r, (key, _)) -> (key, r))
 --   leg_changes   (R, seats/West, price) -> 1, (R, seats/East, price) -> 1
 --
 -- A policy may mention West twice. Add the amounts before comparing. Units
--- with a live price keep its name. Any other price is multiplied in now. If it
+-- that follow a price keep its name. Any other price is multiplied in now. If it
 -- is missing the request waits and these legs go unused, see
 -- functions/rules.ddp. A promotion changes nothing. An undo
 -- has no rules, so everything it had goes back.
@@ -74,12 +74,11 @@ let undo_legs = reversing | map((r, (key, _)) -> (key, r))
 -- nobody else.
 let moving = allocation_offers | filter((_, offer : Offer) -> (offer.request.kind, () inject Promote) ne)
     | map((k : Applicant, _) -> (k.resource, k));
-let wanted_units = allocation_rules | flatmap((k, p : Policy) -> (k, p.terms) cap_list)
-    | filter((_, rule : Rule) -> (rule.part, 1) gt);
-let fixed_units = wanted_units | filter((_, rule : Rule) -> (rule.part, 2) eq)
-    | map((r, rule : Rule) -> (rule.rate, (r, rule.name, rule.units)));
-let target_legs = (wanted_units | filter((_, rule : Rule) -> (rule.part, 3) eq)
-        | map((r, rule : Rule) -> ((r, rule.name, rule.rate), rule.units)))
+let allocation_terms = allocation_rules | flatmap((k, p : Policy) -> (k, p.terms) cap_list);
+let fixed_units = allocation_terms(k, Posts(PostingRule { account, units, rate, change = Raises(), .. }))
+    |- (rate, (k, account, units));
+let target_legs = (allocation_terms(k, Posts(PostingRule { account, units, rate, change = FollowsPrice(), .. }))
+        |- ((k, account, rate), units))
     + (fixed_units | join(facts, (_, ((r, a, n), v)) -> ((r, a, ""), (n, v) mul))) | sum;
 let prior_legs = undo_legs + (allocated | join(moving, (_, (leg, k)) -> (k, leg)));
 let leg_changes = target_legs + (prior_legs | map((r, (a, rate, n)) -> ((r, a, rate), (0, n) sub))) | sum;
@@ -114,26 +113,31 @@ let given_back = change_by_resource(r, (a, rate, n)) * releasing(r, _) |- (rate,
 -- The last line matters after the limit has fallen to 5. R can still go from
 -- two seats to one. Every other condition applies to any new target.
 --
---   growing      (resource, account) pairs that need more
---   conditions   resource -> terms of the conditions to test
+--   growing      (applicant, account) pairs that need more
+--   tested       applicant -> (account it takes from here, Tests or Sizes rule)
+--   conditions   applicant -> the rules to test
 --   credits      the same conditions, less what R already has
+--
+-- For a target of 1, West is the account of its pool condition and is not in
+-- growing, so that condition and its sizes drop out. A rule with None there
+-- applies to any new target.
 let growing = leg_changes | filter((_, n) -> (n, 0) gt) | map(((r, a, _), _) -> ((r, a), ())) | distinct;
-let all_conditions = allocation_rules | flatmap((r, p : Policy) -> (r, p.terms) cap_list)
-    | filter((_, rule : Rule) -> (rule.part, 1) le);
-let of_pools = all_conditions | filter((_, rule : Rule) -> (rule.rate len, 0) gt)
-    | map((r, rule : Rule) -> ((r, rule.rate), rule));
-let conditions = (all_conditions | filter((_, rule : Rule) -> (rule.rate len, 0) eq))
-    + (of_pools((r, a), rule) * growing((r, a), _) |- (r, rule));
-let credits = conditions | filter((_, rule : Rule) -> (rule.part, 1) eq)
-    | map((r, rule : Rule) -> ((r, rule.name), (rule.condition, rule.event, rule.units)))
-    | join(prior_legs | map((r, (a, rate, n)) -> ((r, a), (rate, n))), ((r, _), ((c, event, m), (rate, n))) ->
-        (r, Rule { part = 0, condition = c, name = rate, units = (0, (m, n) mul) sub, event, rate = "", lasts = 0 }));
+let tested = (allocation_terms(k, Tests(test)) |- (k, test) | map((k, test : ConditionTerm) -> (k, (test.taking, test inject Tests))))
+    + (allocation_terms(k, Sizes(size)) |- (k, size) | map((k, size : SizeTerm) -> (k, (size.taking, size inject Sizes))));
+let of_pools = tested(k, (Some(a), rule)) |- ((k, a), rule);
+let conditions = (tested(k, (None(), rule)) |- (k, rule)) + (of_pools((k, a), rule) * growing((k, a), _) |- (k, rule));
+let credits = conditions(k, Tests(ConditionTerm { condition, operand = Balance(a), units, on_failure, .. }))
+        |- ((k, a), (condition, on_failure, units))
+    | join(prior_legs | map((k, (a, rate, n)) -> ((k, a), (rate, n))), ((k, _), ((condition, on_failure, m), (rate, n))) ->
+        (k, ConditionTerm { condition, operand = rate inject FactValue, units = (0, (m, n) mul) sub, on_failure,
+            taking = ("", 0) branch Option map_variant None (_ -> ()) } inject Tests));
 
--- The change itself is a live posting. A smaller amount needs no price.
+-- The change itself follows its price. A smaller amount needs no price.
 let by_price = change_by_resource(r, v) * !releasing(r, _) |- (r, v) | map((r, (a, rate, n)) -> (rate, (r, a, n)));
 let returned_unpriced = by_price(p, v) * !prices(p, _) |- (p, v) | filter((_, (_, _, n)) -> (n, 0) lt);
 let change_rules = by_price - returned_unpriced | map((rate, (r, a, n)) ->
-    (r, Rule { part = 3, condition = 0, name = a, units = n, event = "grant", rate, lasts = 0 }));
+    (r, PostingRule { event = () inject OnGrant, account = a, units = n, rate, change = () inject FollowsPrice,
+        lasts = (0, 0) branch Option map_variant None (_ -> ()) } inject Posts));
 
 let resize_rules = conditions + credits + change_rules | map((k, rule) -> (k inject Allocating, rule));
 

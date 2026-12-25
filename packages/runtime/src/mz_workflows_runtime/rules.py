@@ -1,4 +1,4 @@
-"""Compile the logical rules of one request into the flat rows that the engine stores.
+"""Compile the logical rules of one request into the typed rows that the engine stores.
 
 A worker names pools, counters and live fields. The limits, prices and windows behind those names come
 from the application, so a worker cannot supply its own.
@@ -6,6 +6,7 @@ from the application, so a worker cannot supply its own.
 
 from collections import Counter as Bag, defaultdict
 from collections.abc import Iterable, Mapping
+from dataclasses import replace
 from typing import NamedTuple
 
 from mz_workflows_contracts import ContractError, check_rules, rules_pb2
@@ -14,33 +15,136 @@ from mz_workflows_contracts.application_pb2 import Application, Pool, RuleSettin
 from mz_workflows_contracts.rules import MAX_COUNTED, RESERVED
 from mz_workflows_contracts.rules_pb2 import Add, Amount, Check, Rules, Take
 
-from .codec import Tagged, optional
+from .codec import Tagged, Variant, optional, present
 
 # The unit fact makes a constant one more term in the sum.
 UNIT = ""
 # The usage a settlement reports. A posting at this rate carries the estimate.
 USAGE = "@usage"
-# A fact term of an amount that must not be negative. The engine does nothing until it is not.
-SIZE = "size"
-REFUSE = "refuse"
-CALL = ("done", "failed")
 # Releasing a hold must work even if the pool it came from is used up. The release
 # therefore tests a balance of its own with the same limit.
 RELEASE = "release:"
 
-FACT, ACCOUNT, POST, LIVE_POST, LOWER = range(5)
+
+class OnFailure(Variant):
+    """What a condition that fails does to its request."""
+
+    WAIT, REFUSE = range(2)
 
 
-class Term(NamedTuple):
-    """One flat row of a compiled policy. functions/rules.ddp explains the parts."""
+class Operand(Variant):
+    """What a term of a condition multiplies. The payload is its name."""
 
-    part: int
+    FACT_VALUE, BALANCE = range(2)
+
+
+class Completion(Variant):
+    """How a provider call ended."""
+
+    DONE, FAILED = range(2)
+
+
+class Ending(Variant):
+    """How a request that held something ended. A review ends with a label that the application chose."""
+
+    CALL_ENDED, REVIEW_ENDED = range(2)
+
+
+class PostingEvent(Variant):
+    """When a posting counts. A refusal has the number of the condition that failed."""
+
+    ON_GRANT, WHILE_HELD, ON_REFUSAL, ON_END = range(4)
+
+
+class PostingChange(Variant):
+    """The first two keep the price of the moment the request went ahead."""
+
+    RAISES, LOWERS, FOLLOWS_PRICE = range(3)
+
+
+class ConditionTerm(NamedTuple):
+    """One multiple in a sum that must be at most zero."""
+
     condition: int
-    name: str
+    operand: Tagged
     units: int
-    event: str = ""
-    rate: str = ""
-    lasts: int = 0
+    on_failure: Tagged
+    taking: Tagged  # the account of the pool that an allocation takes from here
+
+
+class SizeTerm(NamedTuple):
+    """One multiple in an amount that must not be negative. The engine does nothing until it is not."""
+
+    number: int
+    fact: str
+    units: int
+    taking: Tagged
+
+
+class PostingRule(NamedTuple):
+    event: Tagged
+    account: str
+    units: int
+    rate: str
+    change: Tagged
+    lasts: Tagged  # milliseconds, or none if the posting stays
+
+
+class Rule(Variant):
+    """One row of a compiled policy. functions/rules.ddp explains the variants."""
+
+    TESTS, SIZES, POSTS = range(3)
+
+
+# The names that a worker sends for the two ways a call can end.
+CALL = {"done": Completion.DONE(), "failed": Completion.FAILED()}
+CALL_ENDS = tuple(PostingEvent.ON_END(Ending.CALL_ENDED(how)) for how in CALL.values())
+
+
+def review_end(label: str) -> Tagged:
+    return PostingEvent.ON_END(Ending.REVIEW_ENDED(label))
+
+
+def order(rule: Tagged) -> tuple:
+    """Where a rule goes in its policy. Equal rules must give equal lists, because the engine compares them.
+
+    Conditions come first, then sizes and then postings. Within a condition the facts precede the
+    balances. Postings go by when they count: at the grant, while held, at a refusal by its
+    condition, when a call is done, when it failed and when a review ends by its label. After that
+    come the name, the number, the rate, the change and the duration, with no duration first.
+    Numbers compare as numbers and text by its UTF-8 bytes.
+
+    The ranks are written out here so that a new order of variants or fields does not change them.
+    """
+    match Rule.of(rule):
+        case Rule.TESTS:
+            test: ConditionTerm = rule.payload
+            kind = [Operand.FACT_VALUE, Operand.BALANCE].index(Operand.of(test.operand))
+            firm = OnFailure.of(test.on_failure) is OnFailure.REFUSE
+            taking = present(test.taking) or ""
+            return 0, test.condition, kind, test.operand.payload.encode(), test.units, firm, taking.encode()
+        case Rule.SIZES:
+            size: SizeTerm = rule.payload
+            return 1, size.number, size.fact.encode(), size.units, (present(size.taking) or "").encode()
+    post: PostingRule = rule.payload
+    changes = [PostingChange.RAISES, PostingChange.FOLLOWS_PRICE, PostingChange.LOWERS]
+    change, lasts = changes.index(PostingChange.of(post.change)), present(post.lasts)
+    when = event_order(post.event)
+    return 2, when, post.account.encode(), post.units, post.rate.encode(), change, -1 if lasts is None else lasts
+
+
+def event_order(event: Tagged) -> tuple[int, int, bytes]:
+    match PostingEvent.of(event):
+        case PostingEvent.ON_GRANT:
+            return 0, 0, b""
+        case PostingEvent.WHILE_HELD:
+            return 1, 0, b""
+        case PostingEvent.ON_REFUSAL:
+            return 2, event.payload, b""
+    ending = event.payload
+    if Ending.of(ending) is Ending.REVIEW_ENDED:
+        return 4, 0, ending.payload.encode()
+    return 3, [Completion.DONE, Completion.FAILED].index(Completion.of(ending.payload)), b""
 
 
 class Compiled(NamedTuple):
@@ -48,7 +152,25 @@ class Compiled(NamedTuple):
 
     defer_ms: int
     reserve_ms: Tagged
-    terms: tuple[Term, ...]
+    terms: tuple[Tagged, ...]  # each a Rule
+
+    @property
+    def conditions(self) -> list[ConditionTerm]:
+        return [rule.payload for rule in self.terms if Rule.of(rule) is Rule.TESTS]
+
+    @property
+    def sizes(self) -> list[SizeTerm]:
+        return [rule.payload for rule in self.terms if Rule.of(rule) is Rule.SIZES]
+
+    @property
+    def postings(self) -> list[PostingRule]:
+        return [rule.payload for rule in self.terms if Rule.of(rule) is Rule.POSTS]
+
+    @property
+    def sampled(self) -> set[str]:
+        """The sampled counts that the conditions and sizes read."""
+        tested = {test.operand.payload for test in self.conditions if Operand.of(test.operand) is Operand.FACT_VALUE}
+        return {name for name in tested | {size.fact for size in self.sizes} if name.startswith("@")}
 
 
 def account(name: str, key: str) -> str:
@@ -96,12 +218,19 @@ def used_pools(rules: Rules) -> set[str]:
 
 
 class Terms:
-    """Collect flat rows. Equal moves add up, because equal rows would collapse in the engine."""
+    """Collect the rows of one policy. Equal moves add up, because equal rows would collapse in the engine.
+
+    The checks of a request take the condition numbers from 0, in the order the worker sent them.
+    Each pool key it takes from has the next one, in the order of its first take. The sizes follow.
+    They sort by their facts and then by the pool account they belong to, which is empty for most,
+    and equal sizes share a number. Text sorts by its UTF-8 bytes and numbers as numbers. A refusal
+    lists its reasons in the order of these numbers.
+    """
 
     def __init__(self, names: Names, prefix: str = ""):
         self.names, self.prefix = names, prefix
-        self.rows: Bag[Term] = Bag()
-        self.sizes: set[tuple[tuple[tuple[str, int], ...], str]] = set()
+        self.rows: Bag[Tagged] = Bag()
+        self.sizes: set[tuple[tuple[tuple[str, int], ...], str | None]] = set()
 
     def price(self, name: str, key: str) -> str | None:
         pool = self.names.pools.get(name)
@@ -132,7 +261,7 @@ class Terms:
         amount: Amount,
         *,
         firm: bool,
-        taken: str = "",
+        taken: str | None = None,
         extra: Iterable[Mapping[str, int]] = (),
     ):
         """Require that the amount, and the extra facts with it, come to at most zero."""
@@ -152,18 +281,22 @@ class Terms:
                     balances[term.used.name, term.used.key] += term.times
                 case "count":
                     balances[term.count.name, term.count.key] += term.times
-        event = REFUSE if firm else ""
+        on_failure = OnFailure.REFUSE() if firm else OnFailure.WAIT()
+
+        def term(operand: Tagged, n: int):
+            self.rows[Rule.TESTS(ConditionTerm(condition, operand, n, on_failure, optional(taken)))] += 1
+
         for name, n in facts.items():
             if n:
-                self.rows[Term(FACT, condition, name, n, event, taken)] += 1
+                term(Operand.FACT_VALUE(name), n)
         for (name, key), n in balances.items():
             if n:
                 if price := self.price(name, key):
                     # The balance is worth nothing without a price, even while nobody uses the pool.
                     self.size({price: 1}, taken)
-                self.rows[Term(ACCOUNT, condition, self.prefix + account(name, key), n, event, taken)] += 1
+                term(Operand.BALANCE(self.prefix + account(name, key)), n)
 
-    def take(self, condition: int, pool: str, key: str, group: list[Take], *, firm: bool, taken: str = ""):
+    def take(self, condition: int, pool: str, key: str, group: list[Take], *, firm: bool, taken: str | None = None):
         left = rules_pb2.Term(times=-1, left=rules_pb2.Balance(name=pool, key=key))
         values = [self.value(pool, key, take.units) for take in group]
         self.test(condition, Amount(terms=[left]), firm=firm, taken=taken, extra=values)
@@ -172,50 +305,73 @@ class Terms:
             for value in values:
                 self.size(value)
 
-    def size(self, units: Mapping[str, int], taken: str = ""):
+    def size(self, units: Mapping[str, int], taken: str | None = None):
         """Only the engine can tell whether a live amount is negative."""
         if units.keys() - {UNIT}:
             self.sizes.add((tuple(sorted(units.items())), taken))
 
-    def add(self, add: Add, events: Iterable[str], condition: int = 0):
+    def add(self, add: Add, events: Iterable[Tagged]):
         if add.WhichOneof("to") == "pool":
             value = self.value(add.pool, add.key, add.units)
             self.size(value)
             units = {name: -n for name, n in value.items()}
             live = self.price(add.pool, add.key) is not None
-            self.post(add.pool, add.key, units, events, live=live, condition=condition, lowers=True)
+            self.post(add.pool, add.key, units, events, live=live, lowers=True)
         else:
             lasts, lowers = self.names.counters[add.counter].window_ms, add.units.constant < 0
             units = self.units(add.units)
-            self.post(add.counter, add.key, units, events, lasts=lasts, condition=condition, lowers=lowers)
+            self.post(add.counter, add.key, units, events, lasts=lasts, lowers=lowers)
 
     def post(
         self,
         name: str,
         key: str,
         units: Mapping[str, int],
-        events: Iterable[str],
+        events: Iterable[Tagged],
         *,
         lasts: int = 0,
         live: bool = False,
-        condition: int = 0,
         lowers: bool = False,
     ):
         balance = self.prefix + account(name, key)
+        fixed = PostingChange.LOWERS() if lowers else PostingChange.RAISES()
         for event in events:
+            # A hold keeps the price it was granted at and lasts until the request ends.
+            held = PostingEvent.of(event) is PostingEvent.WHILE_HELD
+            change = PostingChange.FOLLOWS_PRICE() if live and not held else fixed
+            # The application writes a window of zero for a balance that never expires.
+            kept = optional(None if held else lasts or None)
             for rate, n in units.items():
-                # A hold keeps the price it was granted at and lasts until the request ends.
-                held = event == "held"
-                part = LIVE_POST if live and not held else LOWER if lowers else POST
-                self.rows[Term(part, condition, balance, n, event, rate, 0 if held else lasts)] += 1
+                self.rows[Rule.POSTS(PostingRule(event, balance, n, rate, change, kept))] += 1
+
+    @staticmethod
+    def condition(rule: Tagged) -> int:
+        """The number of the condition that a rule belongs to. Most postings belong to none and count as 0."""
+        if Rule.of(rule) is Rule.TESTS:
+            return rule.payload.condition
+        event = rule.payload.event
+        return event.payload if PostingEvent.of(event) is PostingEvent.ON_REFUSAL else 0
+
+    @staticmethod
+    def size_order(size: tuple[tuple[tuple[str, int], ...], str | None]) -> tuple:
+        units, taken = size
+        return tuple((name.encode(), n) for name, n in units), (taken or "").encode()
+
+    @staticmethod
+    def most(rule: Tagged) -> int:
+        reads_balance = Rule.of(rule) is Rule.TESTS and Operand.of(rule.payload.operand) is Operand.BALANCE
+        return MAX_COUNTED if reads_balance else MAX_NUMBER
 
     def finish(self, settings: RuleSettings) -> Compiled | None:
-        free = max((term.condition for term in self.rows), default=0) + 1
-        for condition, (units, taken) in enumerate(sorted(self.sizes), free):
+        free = max(map(self.condition, self.rows), default=0) + 1
+        for number, (units, taken) in enumerate(sorted(self.sizes, key=self.size_order), free):
             for name, n in units:
-                self.rows[Term(FACT, condition, name, n, SIZE, taken)] += 1
-        rows = sorted(term._replace(units=term.units * n) for term, n in self.rows.items())
-        if any(abs(term.units) > (MAX_COUNTED if term.part == ACCOUNT else MAX_NUMBER) for term in rows):
+                self.rows[Rule.SIZES(SizeTerm(number, name, n, optional(taken)))] += 1
+        rows = [
+            replace(rule, payload=rule.payload._replace(units=rule.payload.units * n)) for rule, n in self.rows.items()
+        ]
+        rows.sort(key=order)
+        if any(abs(rule.payload.units) > self.most(rule) for rule in rows):
             raise ContractError("a number in a rule is at most 10**15, and a balance counts at most 1000 times")
         if not rows:
             return None
@@ -263,7 +419,7 @@ class Compiler:
         terms = Terms(self.names, RELEASE if release else "")
         for i, check in enumerate(checks):
             terms.test(i, check.amount, firm=check.on_failure == Check.REFUSE)
-        estimates = set()
+        estimates, held = set(), PostingEvent.WHILE_HELD()
         for i, ((name, key), group) in enumerate(takes.items(), len(checks)):
             pool, live = pools[name], terms.price(name, key) is not None
             terms.take(i, name, key, group, firm=False)
@@ -277,19 +433,20 @@ class Compiler:
             for take in group:
                 value = terms.value(name, key, take.units)
                 if pool.reusable:
-                    terms.post(name, key, value, ("held",))
+                    terms.post(name, key, value, (held,))
                 elif take.estimate:
                     estimates.add(n := take.units.constant)
-                    terms.post(name, key, value, ("held",))
-                    terms.post(name, key, {USAGE: n}, CALL, lasts=pool.window_ms)
+                    terms.post(name, key, value, (held,))
+                    terms.post(name, key, {USAGE: n}, CALL_ENDS, lasts=pool.window_ms)
                 else:
-                    terms.post(name, key, value, ("held", *CALL), lasts=pool.window_ms, live=live)
+                    terms.post(name, key, value, (held, *CALL_ENDS), lasts=pool.window_ms, live=live)
         if len(estimates) > 1:
             raise ContractError("one provider reply reports one usage, so every estimate must be the same number")
         for add in adds:
             if add.when and add.when not in CALL:
                 raise ContractError("a provider call ends as done or failed")
-            terms.add(add, (add.when,) if add.when else ("held", *CALL))
+            ends = (PostingEvent.ON_END(Ending.CALL_ENDED(CALL[add.when])),) if add.when else (held, *CALL_ENDS)
+            terms.add(add, ends)
         return terms.finish(settings)
 
     def decision(
@@ -308,12 +465,13 @@ class Compiler:
         labels = {accept, *release} if accept else set()
         if labels & set(RESERVED):
             raise ContractError("a review label cannot be " + ", ".join(RESERVED))
-        lands = ("held", accept) if accept else ("grant",)
+        held = PostingEvent.WHILE_HELD()
+        lands = (held, review_end(accept)) if accept else (PostingEvent.ON_GRANT(),)
         terms = Terms(self.names)
         for i, check in enumerate(checks):
             terms.test(i, check.amount, firm=check.on_failure == Check.REFUSE)
             for add in check.otherwise:
-                terms.add(add, (REFUSE,), condition=i)
+                terms.add(add, (PostingEvent.ON_REFUSAL(i),))
         for i, ((name, key), group) in enumerate(takes.items(), len(checks)):
             pool = self.names.pools[name]
             if any(take.estimate for take in group):
@@ -321,16 +479,16 @@ class Compiler:
             if pool.reusable and not accept:
                 raise ContractError("a reusable pool needs a review, so that the units come back when it ends")
             terms.take(i, name, key, group, firm=not settings.wait)
-            events, live = ("held",) if pool.reusable else lands, terms.price(name, key) is not None
+            events, live = (held,) if pool.reusable else lands, terms.price(name, key) is not None
             for take in group:
                 value = terms.value(name, key, take.units)
                 terms.post(name, key, value, events, lasts=pool.window_ms, live=live)
                 for add in take.otherwise:
-                    terms.add(add, (REFUSE,), condition=i)
+                    terms.add(add, (PostingEvent.ON_REFUSAL(i),))
         for add in adds:
             if add.when and add.when not in labels:
                 raise ContractError(f"no review of this decision ends as {add.when}")
-            terms.add(add, (add.when,) if add.when else lands)
+            terms.add(add, (review_end(add.when),) if add.when else lands)
         return terms.finish(settings)
 
     def allocation(self, rules: Rules, settings: RuleSettings, *, applied: bool = False) -> Compiled:
@@ -343,7 +501,7 @@ class Compiler:
         checks, takes, adds = self.checked(rules, sampled=True)
         if penalized(rules):
             raise ContractError("an allocation is tried again after a refusal, so otherwise would repeat")
-        terms = Terms(self.names)
+        terms, granted = Terms(self.names), PostingEvent.ON_GRANT()
         for i, check in enumerate(checks):
             terms.test(i, check.amount, firm=check.on_failure == Check.REFUSE)
         for i, ((name, key), group) in enumerate(takes.items(), len(checks)):
@@ -355,7 +513,7 @@ class Compiler:
             terms.take(i, name, key, group, firm=not settings.wait, taken=account(name, key))
             live = terms.price(name, key) is not None
             for take in group:
-                terms.post(name, key, terms.value(name, key, take.units), ("grant",), live=live)
+                terms.post(name, key, terms.value(name, key, take.units), (granted,), live=live)
         for add in adds:
             if add.pool or add.units.constant < 0:
                 raise ContractError("an allocation can be withdrawn, so it cannot add to a pool")
@@ -363,14 +521,13 @@ class Compiler:
                 raise ContractError(
                     "an allocation counts for as long as it exists. Use a counter without a window or when"
                 )
-            terms.add(add, ("grant",))
+            terms.add(add, (granted,))
         sampled = {bool(self.names.pools[name].sampled_by) for name, _ in takes}
         if sampled and sampled != {applied}:
             raise ContractError("sampled pools require applied_by and cannot mix with other pools")
         compiled = terms.finish(settings)
         if compiled is None:
             raise ContractError("empty allocation")
-        counted = {term.name for term in compiled.terms if term.part == FACT and term.name.startswith("@")}
-        if counted - {sample(name, key) for name, key in takes}:
+        if compiled.sampled - {sample(name, key) for name, key in takes}:
             raise ContractError("take from a sampled pool to learn its count")
         return compiled

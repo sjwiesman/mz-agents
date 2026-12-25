@@ -12,7 +12,10 @@ from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_contracts.rules_pb2 import Add, Amount, Balance, Check, Rule, Rules, Take, Term
 from mz_workflows_runtime.codec import Update
 from mz_workflows_runtime.inputs import Operation, Outcome, RuleInput
+from mz_workflows_runtime.rules import PostingEvent
 from tests.protocol.relay import PRIVATE, Relay, receipt
+
+HELD = PostingEvent.WHILE_HELD()
 
 
 class Row(BaseModel):
@@ -196,7 +199,7 @@ def test_a_hold_brings_the_rules_for_its_release():
     asyncio.run(relay.stream.flush())
     rows = [row.value[-1] for name, row in relay.events.get_nowait().rows if name == "rule"]
     assert all(isinstance(row, RuleInput) for row in rows)
-    held = [(row.kind, term.name) for row in rows for term in row.policy.terms if term.event == "held"]
+    held = [(row.kind, post.account) for row in rows for post in row.policy.postings if post.event == HELD]
     assert held == [(Operation.MAINTAIN(), "calls/a"), (Operation.UNDO(), "release:calls/a")]
 
 
@@ -248,7 +251,7 @@ def test_a_compensation_uses_the_rules_that_the_forward_action_was_sent_with():
 
     asyncio.run(run())
     rules = [row.value[-1] for name, row in relay.events.get_nowait().rows if name == "rule"]
-    held = [(term.name, term.units) for rule in rules for term in rule.policy.terms if term.event == "held"]
+    held = [(post.account, post.units) for rule in rules for post in rule.policy.postings if post.event == HELD]
     assert held == [("slots/b", 2), ("release:slots/b", 2)]
     forged = declare("book$compensate", "commit", payload="{}", rules=take("slots"))
     with pytest.raises(ProtocolError, match="compensation reference"):

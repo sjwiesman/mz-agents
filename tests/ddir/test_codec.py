@@ -160,7 +160,7 @@ def test_a_shape_checks_the_selected_payload():
 def test_presence_is_not_truth():
     assert [optional(v) for v in (None, 0, "")] == [NONE, some(0), some("")]
     assert [present(v) for v in (NONE, some(0), some(""), some(NONE))] == [None, 0, "", NONE]
-    invalid: list[Any] = [None, True, Tagged(-1), Tagged(256), Tagged(1, None)]  # ty: ignore[invalid-argument-type]
+    invalid: list[Any] = [None, True, Tagged(-1), Tagged(256), Tagged(1, None)]
     for value in invalid:
         with pytest.raises(ValueError):
             term(value)

@@ -1,6 +1,6 @@
 -- Can one set of balances run a bank, a freight desk and a rate limit?
 --
--- Load decide.ddp first. That function picks winners at one cut, the state
+-- Load decide.ddp and rules.ddp first. decide picks winners at one cut, the state
 -- after all changes at a timestamp. This file remembers the balances from
 -- one cut to the next. A posting moves an account. What differs between a
 -- purchase, a reservation and a rate limit is how long the posting lasts.
@@ -18,15 +18,19 @@
 --
 --   asks      request -> (defer, deadline or zero, optional reserve delay, hold timeout or zero)
 --   terms     request -> one multiplier in one condition, see decide.ddp
---   posts     request -> (event, account, units, rate, live bit, lifetime, condition)
+--   posts     request -> Post, one change to an account
 --   facts     fact -> value. The empty name always has the value 1.
 --   settled   request -> (event, measured usage), for a single cut
 --
--- Four events are built in. held lasts from the grant to the settlement.
--- grant and refuse happen at the decision. A refuse posting names the
--- condition whose failure causes it. Any other name is an outcome
--- that a later settlement can choose, such as approved or rejected. The
--- engine chooses expired itself when a hold reaches its timeout.
+-- The events are those of rules.ddp. WhileHeld lasts from the grant to the
+-- settlement. OnGrant and OnRefusal happen at the decision, and a refusal
+-- names the condition whose failure causes it. Every settlement here ends as
+-- ReviewEnded with a label, such as approved or rejected. The engine chooses
+-- the label expired itself when a hold reaches its timeout.
+--
+--   Ann pays 60 for good          (OnGrant, drawn/Ann, 60, "", 0, None)
+--   a strike if condition 1 fails (OnRefusal 1, strikes/Ann, 1, "", 0, Some 10)
+--   usage once it is done         (OnEnd (ReviewEnded done), tokens/A, 1, @usage, 0, Some 20)
 --
 -- A posting is units times a rate. A live posting is priced again whenever
 -- the rate changes. Otherwise the rate is fixed at the decision. The rate
@@ -34,10 +38,12 @@
 type Id = Text;
 type Account = Text;
 type Fact = Text;
-struct Post = { event: Text, account: Account, units: int, rate: Fact, live: int, lasts: Millis, cond: int };
+struct Post = {
+    event: PostingEvent, account: Account, units: int, rate: Fact, live: int, lasts: Option(Millis)
+};
 let asks = input "asks" : (Id, (Millis, Millis, Option(Millis), Millis));
-let fact_terms = input "fact_terms" : (Id, (int, int, Fact, int));
-let account_terms = input "account_terms" : (Id, (int, int, Account, int));
+let fact_terms = input "fact_terms" : (Id, (int, OnFailure, Fact, int));
+let account_terms = input "account_terms" : (Id, (int, OnFailure, Account, int));
 let posts = input "posts" : (Id, Post);
 let facts_in = input "facts" : (Fact, int);
 let settled_in = input "settled" : (Id, (Text, int));
@@ -68,7 +74,7 @@ let settled = timed_out + (settled_in(i, v) * !timed_out(i, _) |- (i, v));
 let ended = settled | map((i, _) -> (i, ())) | distinct;
 let open_holds = held(i, h) * !ended(i, _) |- (i, h);
 let open_later = later(i, p) * !ended(i, _) |- (i, p);
-let landed = later | join(settled) | filter((_, (p : Post, (event, _))) -> (p.event, event) eq)
+let landed = later | join(settled) | filter((_, (p : Post, (label, _))) -> (p.event, label inject ReviewEnded inject OnEnd) eq)
     | map((i, (p : Post, (_, usage))) ->
         let metered = (p.rate, "@usage") eq in
         (i, (p.account, (metered, "", p.rate) select, (metered, (p.units, usage) mul, p.units) select, p.lasts)));
@@ -89,11 +95,9 @@ let settlements = settled | map((i, _) -> (i, ())) | lift;
 let settled_now = settlements - (settlements | delay((_, (_, (t))) -> ((t, 1) add)))
     | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
 let landed_at = landed | map((i, v) -> ((), (i, v))) | join(settled_now, (_, ((i, (a, r, n, lasts)), t)) -> (i, (a, r, n, lasts, t)));
-let timed_all = timed + (landed_at | filter((_, (_, _, _, lasts, _)) -> (lasts, 0) gt)
-    | map((i, (a, r, n, lasts, t)) -> (i, (a, r, n, (t, lasts) add))));
+let timed_all = timed + (landed_at(i, (a, r, n, Some(lasts), t)) |- (i, (a, r, n, (t, lasts) add)));
 let timed_open = timed_all - (timed_all | delay((_, (_, _, _, end)) -> (end)));
-let booked_open = booked + (landed | filter((_, (_, _, _, lasts)) -> (lasts, 0) eq)
-    | map((_, (a, r, n, _)) -> ((a, r), n))) | sum;
+let booked_open = booked + (landed(_, (a, r, n, None())) |- ((a, r), n)) | sum;
 
 -- A live posting needs today's rate. Without it the account has no known
 -- balance and every request that reads the account waits.
@@ -102,12 +106,12 @@ let units = booked_open + (timed_open | map((_, (a, r, n, _)) -> ((a, r), n))) |
 let unpriced = (units - (units(r, v) * facts(r, _) |- (r, v))) | map((_, (a, _)) -> (a, ())) | distinct;
 let value = units | join(facts, (_, ((a, n), v)) -> (a, (n, v) mul)) | sum;
 
---   balances   (account, 0) -> high side, (account, 1) -> low side
+--   balances   (account, High) and (account, Low) -> amount, see decide.ddp
 --
 -- A charge that may still be dropped counts on the high side only. A credit
 -- that may still be dropped counts on the low side only.
-let balances = (value | map((a, n) -> ((a, 0), n))) + (value | map((a, n) -> ((a, 1), n)))
-    + (open_holds | map((_, (a, n)) -> ((a, (n, 0) lt), n))) | sum;
+let balances = (value | map((a, n) -> ((a, () inject High), n))) + (value | map((a, n) -> ((a, () inject Low), n)))
+    + (open_holds | map((_, (a, n)) -> ((a, ((n, 0) lt, () inject Low, () inject High) select), n))) | sum;
 
 -- 4. Who is asking?
 --
@@ -154,7 +158,7 @@ let unrated = (rated - (rated(r, v) * facts(r, _) |- (r, v))) | map((_, (i, _)) 
 let priced = (metered | map((i, p) -> (i, (p, 0))))
     + (rated | join(facts, (_, ((i, p : Post), v)) ->
         let amount = (p.units, v) mul in
-        (i, ((p.event, p.account, (p.live, p.units, amount) select, (p.live, p.rate, "") select, p.live, p.lasts, p.cond), amount))));
+        (i, ((p.event, p.account, (p.live, p.units, amount) select, (p.live, p.rate, "") select, p.live, p.lasts), amount))));
 
 -- 5. Decide.
 --
@@ -162,27 +166,26 @@ let priced = (metered | map((i, p) -> (i, (p, 0))))
 let tests = account_terms(i, v) * ?current(i, _) |- (i, v);
 let blocked = (tests | map((i, (_, _, a, _)) -> (a, i)) | join(unpriced, (_, (i, _)) -> (i, ()))) + unrated
     | distinct;
-let immediate = priced | filter((_, (p : Post, _)) -> ((p.event, "grant") eq, (p.event, "refuse") eq) any)
-    | map((i, (p : Post, n)) -> (i, (((p.event, "refuse") eq, (2, p.cond), (0, 0)) select, p.account, n)));
-let reserved = priced | filter((_, (p : Post, _)) -> (p.event, "held") eq)
-    | map((i, (p : Post, n)) -> (i, (p.account, n)));
+let granting = priced(i, (Post { event = OnGrant(), account, .. }, n)) |- (i, (account, n));
+let reserved = priced(i, (Post { event = WhileHeld(), account, .. }, n)) |- (i, (account, n));
+let immediate = (granting | map((i, (a, n)) -> (i, (() inject Granted, a, n))))
+    + (priced(i, (Post { event = OnRefusal(c), account, .. }, n)) |- (i, (c inject Refused, account, n)));
 
 -- A reservation counts like a hold for everyone behind it. It never enters
 -- the stored balances, so it leaves as soon as the request does.
 --
 --   lasting   account -> balance without holds or expiring charges
-let claimed = priced | filter((_, (p : Post, _)) -> ((p.event, "held") eq, (p.event, "grant") eq) any)
-    | map((i, (p : Post, n)) -> (i, (p.account, n)));
+let claimed = granting + reserved;
 let lasting = booked_open | map(((a, r), n) -> (r, (a, n)))
     | join(facts, (_, ((a, n), v)) -> (a, (n, v) mul)) | sum;
 let verdict = call decide {
     asks = places, reservers = reservers, lasting = lasting,
     blocked = blocked, facts = facts, balances = balances,
     fact_terms = fact_terms, account_terms = tests,
-    moves = (immediate | map((i, (w, a, n)) -> (i, (w, a, 0, n))))
-        + (immediate | map((i, (w, a, n)) -> (i, (w, a, 1, n))))
-        + (reserved | map((i, (a, n)) -> (i, ((0, 0), a, (n, 0) lt, n))))
-        + (claimed | map((i, (a, n)) -> (i, ((1, 0), a, (n, 0) lt, n)))),
+    moves = (immediate | map((i, (w, a, n)) -> (i, (w, a, () inject High, n))))
+        + (immediate | map((i, (w, a, n)) -> (i, (w, a, () inject Low, n))))
+        + ((reserved | map((i, v) -> (i, (() inject Granted, v)))) + (claimed | map((i, v) -> (i, (() inject Reserved, v))))
+            | map((i, (w, (a, n))) -> (i, (w, a, ((n, 0) lt, () inject Low, () inject High) select, n)))),
     claims = asks | filter((_, _) -> 0) | map((i, _) -> (i, i)),
     absence = asks | filter((_, _) -> 0) | map((i, _) -> (i, i)),
     contests = asks | filter((_, _) -> 0) | map((i, _) -> (i, (i, 0))),
@@ -204,15 +207,13 @@ set decided = closing;
 
 -- Post what happened. A failed condition can post too, which is how an
 -- overdraft starts a cooldown.
-let outcomes = (verdict::granted | map((i, _) -> ((i, "grant", 0), ())))
-    + (verdict::failed | map((i, c) -> ((i, "refuse", c), ())));
-let posted = priced | map((i, (p : Post, _)) -> ((i, p.event, p.cond), (p.account, p.rate, p.units, p.lasts)))
-    | join(outcomes, ((i, _, _), (v, _)) -> ((), (i, v)))
+let outcomes = (verdict::granted | map((i, _) -> ((i, () inject OnGrant), ())))
+    + (verdict::failed | map((i, c) -> ((i, c inject OnRefusal), ())));
+let posted = priced | map((i, (p : Post, _)) -> ((i, p.event), (p.account, p.rate, p.units, p.lasts)))
+    | join(outcomes, ((i, _), (v, _)) -> ((), (i, v)))
     | join(now, (_, ((i, (a, r, n, lasts)), t)) -> (i, (a, r, n, lasts, t)));
-set booked = booked_open + (posted | filter((_, (_, _, _, lasts, _)) -> (lasts, 0) eq)
-    | map((_, (a, r, n, _, _)) -> ((a, r), n)));
-set timed = timed_open + (posted | filter((_, (_, _, _, lasts, _)) -> (lasts, 0) gt)
-    | map((i, (a, r, n, lasts, t)) -> (i, (a, r, n, (t, lasts) add))));
+set booked = booked_open + (posted(_, (a, r, n, None(), _)) |- ((a, r), n));
+set timed = timed_open + (posted(i, (a, r, n, Some(lasts), t)) |- (i, (a, r, n, (t, lasts) add)));
 
 -- A grant with a reservation also remembers what each outcome would post.
 let new_holds = reserved(i, h) * verdict::granted(i, _) |- (i, h);
@@ -222,7 +223,7 @@ let new_ends = current | filter((_, (_, _, _, timeout)) -> (timeout, 0) gt) | jo
     | join(now, (_, ((i, timeout), t)) -> (i, (t, timeout) add));
 set hold_ends = (hold_ends(i, end) * !ended(i, _) |- (i, end)) + new_ends;
 let outcomes_later = priced | filter((_, (p : Post, _)) ->
-        ((p.event, "held") ne, (p.event, "grant") ne, (p.event, "refuse") ne) all) | map((i, (p, _)) -> (i, p));
+        p.event match (OnGrant (_ -> 0), WhileHeld (_ -> 0), OnRefusal (_ -> 0), OnEnd (_ -> 1))) | map((i, (p, _)) -> (i, p));
 set later = open_later + (outcomes_later | join(verdict::granted, (i, (p, _)) -> (i, p)));
 
 -- 7. What can everyone else see?

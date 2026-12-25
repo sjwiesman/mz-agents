@@ -11,13 +11,24 @@ from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_contracts.rules_pb2 import Rules
 from mz_workflows_contracts.schema_pb2 import Schema
-from mz_workflows_runtime.codec import NONE, Update, checked, some
+from mz_workflows_runtime.codec import NONE, Tagged, Update, checked, optional, some
 from mz_workflows_runtime.deployment import install, load, registration
 from mz_workflows_runtime.evidence import Policy, final_values
 from mz_workflows_runtime.inputs import Outcome
 from mz_workflows_runtime.install import adapter
 from mz_workflows_runtime.providers import finding
-from mz_workflows_runtime.rules import Compiled, Term
+from mz_workflows_runtime.rules import (
+    CALL_ENDS,
+    Compiled,
+    ConditionTerm,
+    OnFailure,
+    Operand,
+    PostingChange,
+    PostingEvent,
+    PostingRule,
+    Rule,
+    SizeTerm,
+)
 from mz_workflows_runtime.values import from_sql
 from tests.contracts.test_contracts import named
 from tests.contracts.vectors import application, fixture
@@ -179,8 +190,26 @@ def test_record_shapes():
             checked(shape, bad)
 
 
+FACT, BALANCE, WAIT, REFUSE = Operand.FACT_VALUE, Operand.BALANCE, OnFailure.WAIT(), OnFailure.REFUSE()
+GRANT, HELD, (DONE, FAILED) = PostingEvent.ON_GRANT(), PostingEvent.WHILE_HELD(), CALL_ENDS
+
+
+def condition_term(number: int, operand: Tagged, units: int, on_failure: Tagged, taking: str | None = None) -> Tagged:
+    return Rule.TESTS(ConditionTerm(number, operand, units, on_failure, optional(taking)))
+
+
+def size(number: int, fact: str, units: int) -> Tagged:
+    return Rule.SIZES(SizeTerm(number, fact, units, NONE))
+
+
+def posts(
+    event: Tagged, account: str, units: int, rate: str, change: PostingChange, lasts: int | None = None
+) -> Tagged:
+    return Rule.POSTS(PostingRule(event, account, units, rate, change(), optional(lasts)))
+
+
 def test_policy_rows():
-    """The exact rows that the engine receives. policies.json says what they mean."""
+    """The exact rows that the engine receives, in their order. policies.json says what they mean."""
     compiler = deployed().compiler
 
     def rules(name):
@@ -191,14 +220,14 @@ def test_policy_rows():
         5,
         some(0),
         (
-            Term(0, 0, "", -120, "", "", 0),
-            Term(0, 0, "app.limits.price/EUR", 1, "", "", 0),
-            Term(0, 1, "", -98_000, "", "", 0),
-            Term(1, 1, "tokens/support", 1, "", "", 0),
-            Term(2, 0, "failures/support", 1, "failed", "", 5_000),
-            Term(2, 0, "tokens/support", 2_000, "done", "@usage", 60_000),
-            Term(2, 0, "tokens/support", 2_000, "failed", "@usage", 60_000),
-            Term(2, 0, "tokens/support", 2_000, "held", "", 0),
+            condition_term(0, FACT(""), -120, WAIT),
+            condition_term(0, FACT("app.limits.price/EUR"), 1, WAIT),
+            condition_term(1, FACT(""), -98_000, WAIT),
+            condition_term(1, BALANCE("tokens/support"), 1, WAIT),
+            posts(HELD, "tokens/support", 2_000, "", PostingChange.RAISES),
+            posts(DONE, "tokens/support", 2_000, "@usage", PostingChange.RAISES, 60_000),
+            posts(FAILED, "failures/support", 1, "", PostingChange.RAISES, 5_000),
+            posts(FAILED, "tokens/support", 2_000, "@usage", PostingChange.RAISES, 60_000),
         ),
     )
     trade = rules("a trade moves two sides of a priced pool")
@@ -206,13 +235,13 @@ def test_policy_rows():
         0,
         NONE,
         (
-            Term(0, 0, "app.limits.ceiling/ABC/buy", -1, "", "", 0),
-            Term(0, 0, "app.limits.price/ABC/buy", 20, "", "", 0),
-            Term(0, 1, "app.limits.price/ABC/buy", 1, "size", "", 0),
-            Term(0, 2, "app.limits.price/ABC/sell", 20, "size", "", 0),
-            Term(1, 0, "room/ABC/buy", 1, "", "", 0),
-            Term(3, 0, "room/ABC/buy", 20, "grant", "app.limits.price/ABC/buy", 0),
-            Term(3, 0, "room/ABC/sell", -20, "grant", "app.limits.price/ABC/sell", 0),
+            condition_term(0, FACT("app.limits.ceiling/ABC/buy"), -1, WAIT),
+            condition_term(0, FACT("app.limits.price/ABC/buy"), 20, WAIT),
+            condition_term(0, BALANCE("room/ABC/buy"), 1, WAIT),
+            size(1, "app.limits.price/ABC/buy", 1),
+            size(2, "app.limits.price/ABC/sell", 20),
+            posts(GRANT, "room/ABC/buy", 20, "app.limits.price/ABC/buy", PostingChange.FOLLOWS_PRICE),
+            posts(GRANT, "room/ABC/sell", -20, "app.limits.price/ABC/sell", PostingChange.FOLLOWS_PRICE),
         ),
     )
     bought = rules("an assignment stays within what was bought")
@@ -220,15 +249,15 @@ def test_policy_rows():
         0,
         NONE,
         (
-            Term(0, 0, "", 300, "refuse", "", 0),
-            Term(0, 1, "app.accounts.limit_cents/ann", -1, "refuse", "", 0),
-            Term(0, 1, "app.limits.price/EUR", 300, "refuse", "", 0),
-            Term(0, 2, "app.limits.price/EUR", 300, "size", "", 0),
-            Term(1, 0, "bought/c1/original", -1, "refuse", "", 0),
-            Term(1, 0, "placed/c1/original", 1, "refuse", "", 0),
-            Term(1, 1, "credit/ann", 1, "refuse", "", 0),
-            Term(2, 0, "credit/ann", 300, "grant", "app.limits.price/EUR", 0),
-            Term(4, 0, "credit/ann", -1, "refuse", "", 0),
+            condition_term(0, FACT(""), 300, REFUSE),
+            condition_term(0, BALANCE("bought/c1/original"), -1, REFUSE),
+            condition_term(0, BALANCE("placed/c1/original"), 1, REFUSE),
+            condition_term(1, FACT("app.accounts.limit_cents/ann"), -1, REFUSE),
+            condition_term(1, FACT("app.limits.price/EUR"), 300, REFUSE),
+            condition_term(1, BALANCE("credit/ann"), 1, REFUSE),
+            size(2, "app.limits.price/EUR", 300),
+            posts(GRANT, "credit/ann", 300, "app.limits.price/EUR", PostingChange.RAISES),
+            posts(PostingEvent.ON_REFUSAL(0), "credit/ann", -1, "", PostingChange.LOWERS),
         ),
     )
     stock = rules("a take keeps a reserve")
@@ -237,12 +266,12 @@ def test_policy_rows():
         0,
         NONE,
         (
-            Term(0, 0, "", 10, "refuse", "", 0),
-            Term(0, 0, "@stock/drive", -1, "refuse", "", 0),
-            Term(0, 1, "", limit, "refuse", "stock/drive", 0),
-            Term(0, 1, "@stock/drive", -1, "refuse", "stock/drive", 0),
-            Term(1, 0, "stock/drive", 1, "refuse", "", 0),
-            Term(1, 1, "stock/drive", 1, "refuse", "stock/drive", 0),
-            Term(2, 0, "stock/drive", limit, "grant", "", 0),
+            condition_term(0, FACT(""), 10, REFUSE),
+            condition_term(0, FACT("@stock/drive"), -1, REFUSE),
+            condition_term(0, BALANCE("stock/drive"), 1, REFUSE),
+            condition_term(1, FACT(""), limit, REFUSE, "stock/drive"),
+            condition_term(1, FACT("@stock/drive"), -1, REFUSE, "stock/drive"),
+            condition_term(1, BALANCE("stock/drive"), 1, REFUSE, "stock/drive"),
+            posts(GRANT, "stock/drive", limit, "", PostingChange.RAISES),
         ),
     )

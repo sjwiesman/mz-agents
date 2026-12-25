@@ -8,6 +8,8 @@ from mz_workflows_runtime.codec import NONE, Items, Tagged, Update, checked, opt
 from mz_workflows_runtime.evidence import Binding
 from mz_workflows_runtime.inputs import (
     DECISION,
+    WAITING,
+    WAITING_REQUEST,
     Audience,
     CallEnd,
     CountResult,
@@ -23,6 +25,7 @@ from mz_workflows_runtime.inputs import (
     Review,
     RuleInput,
     Shortage,
+    WaitReason,
 )
 from mz_workflows_runtime.providers import ANSWER, Answer
 from mz_workflows_runtime.rules import fact
@@ -32,7 +35,7 @@ from tests.rules import allocation_policy, call_policy, decision_policy
 
 ROOT = Question.ROOT("claim")
 PROBES = """
-output "balances_now" = opening | filter(((_, side), _) -> (side, 0) eq) | map(((a, _), n) -> (a, n));
+output "balances_now" = opening | filter(((_, side), _) -> (side, () inject High) eq) | map(((a, _), n) -> (a, n));
 output "granted_now" = (paid_entries | map((_, e : Entry) -> (e.key.key, ()))) + (local_wins | map((r, _) -> (r, ())));
 output "refused_now" = (entries | join(losses, (_, (e : Entry, _)) -> (e.key.key, ())))
     + (local_losses | map((r, _) -> (r, ())));
@@ -271,16 +274,33 @@ class Desk:
         return sorted(str(row.key) for row in await self.db.peek("history", self.db.epoch) for _ in range(row.diff))
 
     async def why(self) -> dict[str, list[tuple[str, str, int]]]:
-        """The reasons each request is still waiting, by the name of its owner."""
+        """The reasons each request is still waiting, by the name of its owner.
+
+        The bridge tests check the SQL columns. Here a reason without a name or a quantity has "" and 0.
+        """
         found: dict[str, list[tuple[str, str, int]]] = {}
         for row in await self.db.peek("waiting", self.db.epoch):
-            (_, owner), _, _, reason, name, needs, _ = row.value
-            found.setdefault(owner, []).append((reason, name, needs))
+            _, reason = checked(WAITING, row.key)
+            (_, owner), _, _ = checked(WAITING_REQUEST, row.value)
+            found.setdefault(owner, []).append(waits_for(reason))
         return {owner: sorted(rows) for owner, rows in found.items()}
 
     async def balance(self, account: str) -> int:
         """The use counted when the last cut opened, including everything held."""
         return sum(row.value for row in await self.db.peek("balances_now", self.db.epoch, account))
+
+
+def waits_for(reason: Tagged) -> tuple[str, str, int]:
+    match WaitReason.of(reason), reason.payload:
+        case WaitReason.SHORT_BALANCE, (account, needs):
+            return "balance", account, needs
+        case WaitReason.UNMET_FIELD, name:
+            return "field", name, 0
+        case WaitReason.MISSING_NUMBER, name:
+            return "missing", name, 0
+        case WaitReason.NO_WORKER, _:
+            return "worker", "", 0
+    return "never", "", 0
 
 
 def status(decision: Decision) -> str:
