@@ -172,34 +172,34 @@ SEATS, PRICE = Account.POOL_USE(("seats", "h")), live("v", "price", "h")
     [
         (
             WaitReason.SHORT_BALANCE((SEATS, 0)),
-            ["balance", "pool", "seats", "h"],
+            '["balance","pool","seats","h"]',
             ("balance", "seats/h", 0, "seats", "h"),
         ),
         (
             WaitReason.SHORT_BALANCE((SEATS, 3)),
-            ["balance", "pool", "seats", "h"],
+            '["balance","pool","seats","h"]',
             ("balance", "seats/h", 3, "seats", "h"),
         ),
         (
             WaitReason.SHORT_BALANCE((Account.UNDO_USE(("seats", "h")), 3)),
-            ["balance", "undo", "seats", "h"],
+            '["balance","undo","seats","h"]',
             ("balance", "seats/h", 3, "seats", "h", True),
         ),
         # A counter has no limit to look up.
         (
             WaitReason.SHORT_BALANCE((Account.COUNTER_USE(("log", "h")), 0)),
-            ["balance", "counter", "log", "h"],
+            '["balance","counter","log","h"]',
             ("balance", "log/h", 0),
         ),
-        (WaitReason.UNMET_FIELD(PRICE), ["field", "live", "v", "price", "h"], ("field", "v.price/h")),
-        (WaitReason.MISSING_NUMBER(PRICE), ["missing", "live", "v", "price", "h"], ("missing", "v.price/h")),
+        (WaitReason.UNMET_FIELD(PRICE), '["field","live","v","price","h"]', ("field", "v.price/h")),
+        (WaitReason.MISSING_NUMBER(PRICE), '["missing","live","v","price","h"]', ("missing", "v.price/h")),
         (
             WaitReason.MISSING_NUMBER(RuleFact.SAMPLED_COUNT(("drives", "h"))),
-            ["missing", "sampled", "drives", "h"],
+            '["missing","sampled","drives","h"]',
             ("missing", "@drives/h"),
         ),
-        (WaitReason.NO_WORKER(), ["worker"], ("worker",)),
-        (WaitReason.IMPOSSIBLE(), ["never"], ("never",)),
+        (WaitReason.NO_WORKER(), '["worker"]', ("worker",)),
+        (WaitReason.IMPOSSIBLE(), '["never"]', ("never",)),
     ],
 )
 def test_the_mirror_has_null_only_for_what_does_not_apply(reason, key, columns):
@@ -207,7 +207,7 @@ def test_the_mirror_has_null_only_for_what_does_not_apply(reason, key, columns):
     asyncio.run(publish(db, 7, {"waiting": [waiting(reason)]}))
     asyncio.run(publish(db, 7, {"waiting": [waiting(reason, action=some(("ship", "")), place=some(0))]}))
     plain, named = (call.args[1] for call in db.execute.await_args_list)
-    assert plain[:4] == named[:4] == ["waiting", "r", json.dumps(key), 7]
+    assert plain[:4] == named[:4] == ["waiting", "r", key, 7]
     owner = {"workflow": "w", "row_key": "k"}
     absent = {"name": None, "needs": None, "pool": None, "pool_key": None, "undo": False}
     why = absent | dict(zip(("reason", "name", "needs", "pool", "pool_key", "undo"), columns, strict=False))
