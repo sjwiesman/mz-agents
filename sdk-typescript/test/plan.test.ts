@@ -62,19 +62,23 @@ for (const [machine, name] of [["loop", "loops"], ["saga", "saga"], ["agent", "a
         const [entry, ...others] = Object.entries(event);
         assert.ok(entry && others.length === 0);
         const [kind, body] = entry;
-        const send = () => {
-          if (plan) plan.send(kind, body);
-          else plan = new Plan(core, machine, body, kind);
+        const advance = (current: Plan | undefined): Plan => {
+          if (!current) return new Plan(core, machine, body, kind);
+          current.send(kind, body);
+          return current;
         };
         if (error !== undefined) {
           const [reason] = Object.values(asObject(error, "an error"));
-          const before = plan?.next;
-          assert.throws(send, (thrown) => thrown instanceof PlanRefused && thrown.message === reason);
-          assert.equal(plan?.next, before);
+          const current = plan;
+          const before = current?.next;
+          assert.throws(
+            () => advance(current),
+            (thrown) => thrown instanceof PlanRefused && thrown.message === reason,
+          );
+          assert.equal(current?.next, before);
           continue;
         }
-        send();
-        assert.ok(plan);
+        plan = advance(plan);
         assertSame(plain(plan.next), gives);
         // The agent's proposal acknowledgement is plain text, already checked above.
         if (gives !== null && typeof gives === "object") {

@@ -231,17 +231,19 @@ interface GrantOptions<Reads, Calls, Commits, Maintains> {
   readonly maintains?: Maintains;
 }
 
-interface GrantsOf<
+// An alias expands in the declaration files of an application that exports its definitions. The name of
+// an interface would have to be public there.
+type GrantsOf<
   Reads extends Grants["reads"],
   Calls extends Grants["calls"],
   Commits extends Grants["commits"],
   Maintains extends Grants["maintains"],
-> {
+> = {
   readonly reads: Reads;
   readonly calls: Calls;
   readonly commits: Commits;
   readonly maintains: Maintains;
-}
+};
 
 /** Declare a compute, as in `compute("quote", { input: Order, output: t.integer, reads: [rates] })`. */
 export function compute<

@@ -111,7 +111,10 @@ export class Plan {
     return this.#next;
   }
 
-  /** What to do after the last event that the core took. It is null if that event asks for nothing. */
+  /**
+   * The answer to the last event that the core took. It is usually an action. It is null after the
+   * `start` of an agent and text for the model after its `propose`, and then `kind` and `fields` throw.
+   */
   get next(): unknown {
     return this.#next;
   }
