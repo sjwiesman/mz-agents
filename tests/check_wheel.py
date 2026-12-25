@@ -16,7 +16,7 @@ PACKAGES = {
         ["packages/contracts/src/mz_workflows_contracts"],
         [],
         [
-            "mz_sdk_python",
+            "mz_workflows_host",
             "mz_workflows",
             "mz_workflows_core",
             "mz_workflows_runtime",
@@ -29,17 +29,26 @@ PACKAGES = {
     "core": (
         ["packages/core/src/mz_workflows_core"],
         [],
-        ["mz_sdk_python", "mz_workflows", "mz_workflows_runtime", "greenlet", "psycopg", "pydantic", "websockets"],
+        ["mz_workflows_host", "mz_workflows", "mz_workflows_runtime", "greenlet", "psycopg", "pydantic", "websockets"],
     ),
     "runtime": (
         ["packages/runtime/src/mz_workflows_runtime"],
         ["mz-workflows"],
-        ["mz_sdk_python", "mz_workflows", "mz_workflows_core", "greenlet", "pydantic"],
+        ["mz_workflows_host", "mz_workflows", "mz_workflows_core", "greenlet", "pydantic"],
     ),
     "native": (
-        ["sdk-core/python/mz_sdk_python", "sdk-core/python/mz_workflows_host"],
+        ["sdk-core/python/mz_workflows_host"],
         [],
-        ["mz_workflows", "mz_workflows_core", "mz_workflows_runtime", "greenlet", "grpc_tools", "psycopg"],
+        [
+            "mz_workflows",
+            "mz_workflows_core",
+            "mz_workflows_runtime",
+            "greenlet",
+            "grpc_tools",
+            "psycopg",
+            "pydantic",
+            "websockets",
+        ],
     ),
     "sdk": (
         ["src/mz_workflows"],
@@ -86,8 +95,8 @@ def check_runtime():
 
 
 def check_native():
-    from mz_sdk_python import _native
-    from mz_sdk_python.planning import Plan
+    from mz_workflows_host import _native
+    from mz_workflows_host.planning import Plan
 
     session, closed = _native.open(b"\xff")
     assert session is None and closed
@@ -104,7 +113,7 @@ async def check_sdk():
     from mz_workflows_contracts.protocol import runtime_pb2 as pb
     from tests.protocol.traces import app, traces
 
-    assert "mz_sdk_python._native" in sys.modules, "the SDK does not use the Rust core"
+    assert "mz_workflows_host._native" in sys.modules, "the SDK does not use the Rust core"
     trace = traces()["nested call and repeat"]
     sent: list[pb.Frame] = []
 

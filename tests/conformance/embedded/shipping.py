@@ -1,12 +1,15 @@
-"""The shipping application on the async Python SDK, and a worker for it.
+"""The shipping application on the Python SDK, and the Python worker of `mixed`.
 
-It declares and does the same as sdk-core/python/example/shipping.py and shipping_worker.py, so it builds
-the same artifact and can share jobs with their worker and the Java one. It takes the arguments of ship.sh.
+It builds the same artifact as the Java and TypeScript examples, so the workers can share jobs. With only
+a path it writes the artifact there and prints its fingerprint. With an address and a log it serves the
+artifact at that path.
 
-    uv run --locked python -m tests.conformance.embedded.async_shipping <artifact-path> <websocket-address> <log-path>
+    uv run --locked python -m tests.conformance.embedded.shipping <artifact-path>
+    uv run --locked python -m tests.conformance.embedded.shipping <artifact-path> <websocket-address> <log-path>
 """
 
 import asyncio
+import os
 import sys
 from datetime import timedelta
 from pathlib import Path
@@ -15,6 +18,7 @@ from pydantic import BaseModel
 
 from mz_workflows import ActionCtx, App, Ctx, EffectFailed, EffectUnknown
 from mz_workflows.sdk.worker import serve
+from mz_workflows_contracts import application_id
 
 
 class Order(BaseModel):
@@ -74,11 +78,18 @@ def shipping(log: Path) -> App:
 
 
 def main() -> None:
-    path, address, log = sys.argv[1:]
-    app = shipping(Path(log))
-    if app.build_artifact() != Path(path).read_bytes():
-        sys.exit("the artifact is not the one that this application builds")
-    asyncio.run(serve(app, address))
+    match sys.argv[1:]:
+        case [path]:
+            artifact = shipping(Path(os.devnull)).build_artifact()
+            Path(path).write_bytes(artifact)
+            print(application_id(artifact))
+        case [path, address, log]:
+            app = shipping(Path(log))
+            if app.build_artifact() != Path(path).read_bytes():
+                sys.exit("the artifact is not the one that this application builds")
+            asyncio.run(serve(app, address))
+        case _:
+            sys.exit("usage: shipping <artifact-path> [<websocket-address> <log-path>]")
 
 
 if __name__ == "__main__":

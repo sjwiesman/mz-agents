@@ -4,8 +4,8 @@
 // type. Named records and enums are definitions. There are two variants:
 //
 //   - With a title on the outermost type, the one of `mz_workflows`.
-//   - Without it, the one of `mz_sdk_python`: records and fields have no derived titles, every record
-//     rejects other fields, and `required` is sorted and always present.
+//   - Without it, a plain one: records and fields have no derived titles, every record rejects other
+//     fields, and `required` is sorted and always present.
 import {
   ANY_JSON,
   type JsonValue,

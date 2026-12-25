@@ -11,11 +11,9 @@ stay the same for every value of a type. The core orders fields as it does when 
 Each function raises ContractError if the core refuses the value, the schema or the identity.
 """
 
-from mz_workflows_host import host_pb2 as pb
-
 from mz_workflows_contracts import ContractError
 
-from . import _native
+from . import _native, host_pb2 as pb
 
 
 def canonicalize(text: str) -> str:

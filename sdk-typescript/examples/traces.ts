@@ -2,7 +2,7 @@
 //
 //     node sdk-typescript/build/examples/traces.js ARTIFACT WS_URL
 //
-// It serves two artifacts. tests/conformance/embedded/reference.py builds the live one, and
+// It serves two artifacts. tests/conformance/embedded/traces.py builds the live one, and
 // tests/protocol/traces.py builds the recorded one, which also declares a workflow with an action.
 import { readFile } from "node:fs/promises";
 import { action, application, compute, serve, t, view, workflow } from "../src/index.js";

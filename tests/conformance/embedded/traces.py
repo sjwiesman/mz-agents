@@ -1,9 +1,9 @@
-"""The application of the live check, and a worker for it on the Python SDK.
+"""The application of the live check, and the Python worker of `check`.
 
-The embedded workers bind the same declarations to callbacks of their own. This worker takes the same
-two arguments as they do. It exercises the async SDK on the same Rust core.
+The workers in other languages bind the same declarations to callbacks of their own, and take the same two
+arguments. This one also serves the application of the recorded trace, which declares more.
 
-    uv run --locked python -m tests.conformance.embedded.reference <artifact-path> <websocket-address>
+    uv run --locked python -m tests.conformance.embedded.traces <artifact-path> <websocket-address>
 """
 
 import asyncio

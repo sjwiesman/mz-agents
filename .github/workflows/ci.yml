@@ -71,12 +71,11 @@ jobs:
         run: |
           MZ_TEST_EXPANDED_PATH="$RUNNER_TEMP/expanded.pb" uv run --locked pytest -q sdk-core/python/tests
           cmp "$RUNNER_TEMP/expanded.pb" sdk-java/build/tests/expanded.pb
-          sdk-core/python/export.sh "$RUNNER_TEMP/shipping.pb"
+          uv run --locked python -m tests.conformance.embedded.shipping "$RUNNER_TEMP/shipping.pb"
           cmp "$RUNNER_TEMP/shipping.pb" sdk-java/build/tests/shipping.pb
           eval "$(bash scripts/build_ddir.sh --release)"
-          uv run --locked python -m tests.conformance.embedded.check reference python java
+          uv run --locked python -m tests.conformance.embedded.check python java
           uv run --locked python -m tests.conformance.embedded.mixed sdk-java/build/tests/shipping.pb
-          uv run --locked python -m tests.conformance.embedded.mixed --async-python sdk-java/build/tests/shipping.pb
           uv run --locked python -m tests.conformance.embedded.paired
           uv run --locked python -m tests.conformance.embedded.live_plans
           uv run --locked python -m tests.conformance.embedded.providers
@@ -95,7 +94,7 @@ jobs:
           bash sdk-typescript/consumer/check.sh
           uv run --locked python -m tests.conformance.embedded.check wasm
           uv run --locked python -m tests.conformance.embedded.mixed --workers java wasm sdk-java/build/tests/shipping.pb
-          uv run --locked python -m tests.conformance.embedded.mixed --workers python wasm --async-python sdk-java/build/tests/shipping.pb
+          uv run --locked python -m tests.conformance.embedded.mixed --workers python wasm sdk-java/build/tests/shipping.pb
       - name: Share plans, providers and agents across TypeScript and Python
         env:
           MZ_SECOND_SDK: typescript
@@ -224,7 +223,6 @@ jobs:
       - name: Check generated files
         run: |
           scripts/gen_proto.sh
-          uv run --locked python sdk-core/python/stage.py generate
           uv run python -m tests.protocol.vectors
           uv run python -m tests.protocol.fixtures
           uv run python -m tests.contracts.vectors

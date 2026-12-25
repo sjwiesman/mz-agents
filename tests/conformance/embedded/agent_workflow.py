@@ -13,15 +13,14 @@ With a path it writes the artifact. With an address as well it serves the applic
 import asyncio
 import json
 import sys
-from pathlib import Path
 
 from pydantic import BaseModel
 
 from mz_workflows import App, Ctx, Measured
 from mz_workflows.agents import Reply, Request, Turn
 from mz_workflows.agents.testing import Scripted, answer, call
-from mz_workflows.sdk.worker import serve
 from tests.conformance.embedded.check import scratch
+from tests.conformance.embedded.examples import export_or_serve
 from tests.conformance.embedded.live_plans import live
 from tests.conformance.embedded.live_providers import State, reach
 from tests.conformance.embedded.paired import HOSTS
@@ -86,8 +85,6 @@ dispatcher = app.agent(
 )
 
 
-COMMAND = (sys.executable, "-m", "tests.conformance.embedded.agent_workflow")
-
 OUTPUTS = "SELECT workflow, row_key, value FROM mw.workflow_outputs"
 STOCK = "SELECT pool_key, pool_limit, used, held FROM mw.pool_balances WHERE pool = 'docks' AND used > 0"
 TOKENS = "SELECT pool_key, used, held FROM mw.pool_balances WHERE pool = 'tokens'"
@@ -114,7 +111,7 @@ async def check(*, python_first: bool) -> set[tuple[str, str | None]]:
     with scratch() as (db, url):
         db.execute("CREATE TABLE app.loads (id text, account text, notes text)")
         db.execute("INSERT INTO app.loads VALUES ('A', 'acme', 'Two pallets.')")
-        async with live(COMMAND, "Dispatch", url, python_first=python_first) as (runtime, jobs):
+        async with live("Dispatch", url, python_first=python_first) as (runtime, jobs):
             await reach(db, runtime, "answer and held dock", CREATED)
             db.execute("DELETE FROM app.loads WHERE id = 'A'")
             await reach(db, runtime, "released dock", DELETED)
@@ -144,14 +141,7 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    match sys.argv[1:]:
-        case []:
-            asyncio.run(main())
-        case [path]:
-            Path(path).write_bytes(app.build_artifact())
-        case [path, address]:
-            if app.build_artifact() != Path(path).read_bytes():
-                sys.exit("the artifact is not the one that this application builds")
-            asyncio.run(serve(app, address))
-        case _:
-            sys.exit("usage: agent_workflow [<artifact-path> [<websocket-address>]]")
+    if sys.argv[1:]:
+        export_or_serve(app, sys.argv[1:])
+    else:
+        asyncio.run(main())

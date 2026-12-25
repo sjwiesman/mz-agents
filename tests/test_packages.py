@@ -2,7 +2,6 @@
 
 import ast
 import re
-import runpy
 import sys
 import tomllib
 from pathlib import Path
@@ -15,17 +14,14 @@ PACKAGES = {
     "packages/contracts": (["src/mz_workflows_contracts"], {"protobuf"}),
     "packages/core": (["src/mz_workflows_core"], {"mz-workflows-contracts"}),
     "packages/runtime": (["src/mz_workflows_runtime"], {"mz-workflows-contracts", "psycopg", "websockets"}),
-    "sdk-core/python": (
-        ["mz_sdk_python", "mz_workflows_host"],
-        {"mz-workflows-contracts", "protobuf", "pydantic", "websockets"},
-    ),
+    "sdk-core/python": (["mz_workflows_host"], {"mz-workflows-contracts", "protobuf"}),
     ".": (
         ["src/mz_workflows"],
         {
             "anthropic",
             "greenlet",
-            "mz-sdk-python",
             "mz-workflows-contracts",
+            "mz-workflows-host",
             "openai",
             "pydantic",
             "websockets",
@@ -61,13 +57,3 @@ def test_a_package_imports_what_it_declares(path):
 def test_the_runtime_has_no_way_to_load_code():
     found = imports(ROOT / "packages/runtime/src/mz_workflows_runtime")
     assert not found & {"importlib", "inspect", "pickle", "pkgutil", "runpy"}
-
-
-def test_the_generated_host_modules_match_their_schemas(tmp_path):
-    host = ROOT / "sdk-core/python"
-    stage = runpy.run_path(str(host / "stage.py"))
-    stage["generate"](tmp_path)
-    written = sorted(path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob("*") if path.is_file())
-    assert written == sorted(stage["GENERATED"])
-    for name in written:
-        assert (host / name).read_bytes() == (tmp_path / name).read_bytes(), f"run {host / 'stage.py'} generate"

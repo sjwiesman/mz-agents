@@ -15,7 +15,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, Protocol, cast, overload
 
 from greenlet import getcurrent, greenlet
-from mz_sdk_python.protocol import host_pb2 as pb
 from pydantic import BaseModel, TypeAdapter
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
@@ -40,6 +39,7 @@ from mz_workflows.sdk.policy import Measured, Observable, ObservationFailed, Ret
 from mz_workflows_contracts.application_pb2 import Function as Grants
 from mz_workflows_contracts.protocol import runtime_pb2 as runtime
 from mz_workflows_contracts.protocol.session import ProtocolError
+from mz_workflows_host import host_pb2 as pb
 
 log = logging.getLogger(__name__)
 

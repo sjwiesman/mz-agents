@@ -9,7 +9,8 @@ core=(uv run --locked --isolated --package mz-workflows-core --with pytest)
 import importlib.util
 import sys
 
-found = [name for name in ("mz_workflows", "mz_workflows_runtime", "pydantic") if importlib.util.find_spec(name)]
+absent = ("mz_workflows", "mz_workflows_host", "mz_workflows_runtime", "pydantic")
+found = [name for name in absent if importlib.util.find_spec(name)]
 sys.exit(f"the environment of the core has {found}" if found else 0)
 EOF
 "${core[@]}" pytest -q tests/contracts tests/conformance/test_core.py tests/core/test_provider.py

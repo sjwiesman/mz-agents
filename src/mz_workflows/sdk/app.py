@@ -22,7 +22,6 @@ from typing import (
     overload,
 )
 
-from mz_sdk_python import values
 from pydantic import BaseModel, TypeAdapter
 
 from mz_workflows.sdk.policy import NO_RULES, Measured, Observable, Place, RuleSet, integer, milliseconds, receipt_type
@@ -30,10 +29,9 @@ from mz_workflows.sdk.rules import Counter, Pool, Row, Rule, logical, sources
 from mz_workflows.sdk.schemas import identity, plain, wire
 from mz_workflows_contracts import dumps
 from mz_workflows_contracts.protocol.session import ProtocolError
+from mz_workflows_host import values
 
 if TYPE_CHECKING:
-    from mz_sdk_python.protocol import expansion_pb2
-
     from mz_workflows.agents import Adapter, Agent, Limits, Model, Run, Tool, Turn
     from mz_workflows.sdk.export import Bindings
     from mz_workflows.sdk.loops import Iteration, Loop
@@ -41,6 +39,7 @@ if TYPE_CHECKING:
     from mz_workflows_contracts.application_pb2 import Application
     from mz_workflows_contracts.rules_pb2 import Rules
     from mz_workflows_contracts.schema_pb2 import Identity
+    from mz_workflows_host import expansion_pb2
 
 DEFAULT_TIMEOUT = timedelta(seconds=10)
 

@@ -5,7 +5,7 @@ description = "Reactive Python workflows on Materialize"
 requires-python = ">=3.13"
 dependencies = [
     "greenlet>=3.5.6",
-    "mz-sdk-python",
+    "mz-workflows-host",
     "mz-workflows-contracts",
     "pydantic>=2.12",
     "websockets>=15.0",
@@ -42,7 +42,7 @@ build-backend = "hatchling.build"
 members = ["packages/*", "sdk-core/python"]
 
 [tool.uv.sources]
-mz-sdk-python = { workspace = true }
+mz-workflows-host = { workspace = true }
 mz-workflows-contracts = { workspace = true }
 mz-workflows-core = { workspace = true }
 mz-workflows-runtime = { workspace = true }
@@ -69,6 +69,7 @@ known-first-party = [
     "mz_workflows",
     "mz_workflows_contracts",
     "mz_workflows_core",
+    "mz_workflows_host",
     "mz_workflows_runtime",
     "examples",
     "tests",

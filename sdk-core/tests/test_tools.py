@@ -6,7 +6,6 @@ the same answers. Each test also states the outcome that it is about.
 
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
-from importlib import import_module
 from typing import Any
 
 import pytest
@@ -37,6 +36,7 @@ from mz_workflows_core.events import (
 )
 from mz_workflows_core.invocation import Invocation
 from mz_workflows_core.tools import Declined, Effect
+from mz_workflows_host import expansion_pb2 as expansion
 from tests.conformance.replay import fixture
 from tests.contracts.vectors import application as shop
 
@@ -501,7 +501,6 @@ RANGE = '[0,2,"0","null"]'
 @pytest.fixture
 def agent(host, engines) -> Generator[Exchange]:
     """An agent with a tool that runs a loop, one that commits and one that proposes. `support` runs the loop too."""
-    expansion = import_module("mz_workflows_host.expansion_pb2")
     text = schema.Schema(root=schema.Type(text=schema.Text()))
     spec = application()
     next(fn for fn in spec.functions if fn.name == "support").calls.append("climb")

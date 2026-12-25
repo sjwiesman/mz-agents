@@ -6,12 +6,12 @@ This is the core that every SDK runs. It checks and encodes artifacts, orders fa
 | --- | --- |
 | [core](core/) | The session, registration and plans. It is `no_std` with `alloc` and forbids unsafe code |
 | [ffi](ffi/) | The C ABI, for Java, C and Wasm. [mz_sdk_ffi.h](ffi/include/mz_sdk_ffi.h) has the rules for memory, threads and failures |
-| [python](python/README.md) | The PyO3 extension, and `mz_sdk_python.Worker`, the synchronous host for conformance checks |
+| [python](python/README.md) | The PyO3 extension and the generated Python messages, packaged as `mz-workflows-host` |
 | [proto](proto/README.md) | The messages between a host and the core |
 | [tests](tests/) | Comparisons of native and Wasm |
 | [example-c](example-c/README.md) | A host in C for one recorded job, without a socket |
 
-The production Python SDK is [src/mz_workflows](../src/mz_workflows/). It uses the extension of `python/` and has an async worker of its own. The [Java SDK](../sdk-java/README.md) calls the C ABI, and the [TypeScript SDK](../sdk-typescript/README.md) calls the same functions in the Wasm module. [SDK parity](../docs/sdk-parity.md) compares what they offer. The Python package [packages/core](../packages/core/) is a [reference for tests](../docs/conformance.md#the-reference-core), and no SDK uses it.
+The Python SDK is [src/mz_workflows](../src/mz_workflows/). It has the whole Python API and an async worker, and uses the extension of `python/`. The [Java SDK](../sdk-java/README.md) calls the C ABI, and the [TypeScript SDK](../sdk-typescript/README.md) calls the same functions in the Wasm module. [SDK parity](../docs/sdk-parity.md) compares what they offer. The Python package [packages/core](../packages/core/) is a [reference for tests](../docs/conformance.md#the-reference-core), and no SDK uses it.
 
 ## Check a change
 
@@ -25,7 +25,7 @@ bash scripts/check_sdk_core.sh
 The script checks the format, runs the Rust tests, builds the C ABI for native and Wasm and compares the two. The hosts have [checks of their own](../docs/sdk-core.md#check-a-binding). After a change to a schema in `proto/`, also refresh the generated Python modules.
 
 ```sh
-uv run --locked python sdk-core/python/stage.py generate
+scripts/gen_proto.sh
 ```
 
 | Test | Covers |
@@ -95,12 +95,12 @@ An empty import table cannot prove that a code path never tries to use an unavai
 
 ## Compare artifacts between languages
 
-The [async Python](../tests/conformance/embedded/async_shipping.py), [synchronous Python](python/example/shipping.py), [Java](../sdk-java/example/shipping/Shipping.java) and [TypeScript](../sdk-typescript/examples/shipping.ts) shipping examples declare the same views, compute, action, pool and workflow. Each host describes its types, and the core returns the artifact and its fingerprint. Exporting needs no provider. The Java host needs JDK 27, Maven and protoc. Build the TypeScript example [as above](#run-the-typescript-worker) first.
+The [Python](../tests/conformance/embedded/shipping.py), [Java](../sdk-java/example/shipping/Shipping.java) and [TypeScript](../sdk-typescript/examples/shipping.ts) shipping examples declare the same views, compute, action, pool and workflow. Each host describes its types, and the core returns the artifact and its fingerprint. Exporting needs no provider. The Java host needs JDK 27, Maven and protoc. Build the TypeScript example [as above](#run-the-typescript-worker) first.
 
 ```sh
 cargo build --manifest-path sdk-core/Cargo.toml --locked --release --workspace
 out=$(mktemp -d)
-sdk-core/python/export.sh "$out/python.pb"
+uv run --locked python -m tests.conformance.embedded.shipping "$out/python.pb"
 sdk-java/export.sh "$out/java.pb"
 node sdk-typescript/build/examples/shipping.js "$out/typescript.pb"
 cmp "$out/python.pb" "$out/java.pb"

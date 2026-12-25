@@ -32,7 +32,7 @@ from mz_workflows_contracts.protocol import runtime_pb2 as pb
 
 URL = os.environ.get("MZ_URL", "postgresql://materialize@localhost:16875/materialize")
 RUNTIME = [sys.executable, "-I", "-m", "mz_workflows_runtime.cli"]
-ABSENT = ["mz_workflows", "mz_workflows_core", "greenlet", "pydantic", "examples", "tests"]
+ABSENT = ["mz_workflows", "mz_workflows_core", "mz_workflows_host", "greenlet", "pydantic", "examples", "tests"]
 CHECKOUT = Path(__file__).resolve().parents[3]
 VERSION = 5
 

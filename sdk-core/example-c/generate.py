@@ -8,7 +8,8 @@ import sys
 from pathlib import Path
 
 from google.protobuf.text_format import MessageToString
-from mz_sdk_python.protocol import host_pb2 as host
+
+from mz_workflows_host import host_pb2 as host
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]

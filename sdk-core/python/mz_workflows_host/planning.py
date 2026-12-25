@@ -11,8 +11,6 @@ Events and answers are plain JSON. This module does not interpret them.
 import json
 from typing import Any
 
-from mz_workflows_host import host_pb2 as pb
-
 from mz_workflows_contracts import dumps
 
 from . import _native
@@ -41,9 +39,3 @@ def advance(machine: str, state: Any, event: str, fields: dict[str, Any]) -> tup
     if "error" in answer:
         raise PlanError(answer["error"])
     return answer["state"], answer["next"]
-
-
-def outcome(answer: pb.Answer) -> dict[str, str]:
-    """The outcome of a request as an event has it. It is empty if there is none."""
-    terminal = answer.WhichOneof("terminal")
-    return {} if terminal is None else {terminal: getattr(answer, terminal)}

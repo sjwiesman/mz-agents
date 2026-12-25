@@ -8,7 +8,6 @@ MZ_SECOND_SDK chooses the second SDK as in `paired`.
 """
 
 import asyncio
-import sys
 from typing import Any, LiteralString
 
 import psycopg
@@ -18,8 +17,6 @@ from tests.conformance.embedded.live_plans import live
 from tests.conformance.embedded.mixed import until
 from tests.conformance.embedded.paired import HOSTS
 from tests.conformance.embedded.providers import MORE, WEST
-
-PYTHON = (sys.executable, "-m", "tests.conformance.embedded.providers")
 
 OUTPUTS = "SELECT workflow, row_key, value FROM mw.workflow_outputs ORDER BY workflow"
 BUDGET = "SELECT pool_key, pool_limit, price, used, held FROM mw.pool_balances WHERE pool = 'budget'"
@@ -89,7 +86,7 @@ async def check(*, python_first: bool) -> None:
         db.execute("CREATE TABLE app.sites (zone text, cents int, price int)")
         db.execute("INSERT INTO app.sites VALUES ('west', 100, 4)")
         db.execute("INSERT INTO app.requests VALUES ('A', 'west', 3)")
-        async with live(PYTHON, "Providers", url, python_first=python_first) as (runtime, jobs):
+        async with live("Providers", url, python_first=python_first) as (runtime, jobs):
             # Tokens expire, quotes go stale and the allocation becomes permanent after one minute.
             # The three steps normally take a few seconds.
             await reach(db, runtime, "created request", CREATED)

@@ -25,16 +25,16 @@ OUTPUT = "SELECT workflow, value FROM mw.workflow_outputs WHERE row_key = 'A' OR
 
 @asynccontextmanager
 async def live(
-    python: str | tuple[str, ...], example: str, url: str, *, python_first: bool = True
+    example: str, url: str, *, python_first: bool = True
 ) -> AsyncGenerator[tuple[asyncio.subprocess.Process, list[Job]]]:
     """Install the application that both SDKs export, and serve it until this block ends.
 
-    The arguments name the workers as in `paired`. The jobs are complete once the block has ended.
+    The jobs are complete once the block has ended.
     """
     jobs: list[Job] = []
     with TemporaryDirectory() as folder:
         artifact = Path(folder) / "app.pb"
-        async with paired(python, example, export=artifact) as sockets:
+        async with paired(example, export=artifact) as sockets:
             subprocess.run([*RUNTIME, "install", str(artifact), "--url", url], check=True, timeout=START)
             hello = pb.Hello(version=VERSION, manifest=application_id(artifact.read_bytes()))
             raw = pb.Frame(hello=hello).SerializeToString()
@@ -59,7 +59,7 @@ async def check(example: str, expected: list[tuple[str, Any]]) -> None:
         db.execute("CREATE TABLE app.cases (id text)")
         db.execute("INSERT INTO app.cases VALUES ('A')")
         db.execute("INSERT INTO app.orders VALUES ('A', 'West')")
-        async with live(example.lower(), example, url) as (runtime, jobs):
+        async with live(example, url) as (runtime, jobs):
             await until(lambda: db.execute(OUTPUT).fetchall() == expected, {"runtime": runtime}, START, example)
         trace = [(job.host, job.work, job.outcome) for job in jobs]
         print(f"{example} assignments {trace}", flush=True)

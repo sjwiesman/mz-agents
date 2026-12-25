@@ -19,11 +19,11 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple, get_type_hints
 
-from mz_sdk_python.planning import Plan, PlanError, advance
 from pydantic import TypeAdapter
 
 from mz_workflows.sdk.app import Action, Compute, encode
 from mz_workflows_contracts.protocol.session import ProtocolError
+from mz_workflows_host.planning import Plan, PlanError, advance
 
 if TYPE_CHECKING:
     from mz_workflows.sdk.app import App, Use

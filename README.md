@@ -66,9 +66,9 @@ Only `mz-workflows-sdk` imports your code. `mz-workflows` needs the artifact and
 
 | Package | What it has | Depends on |
 | --- | --- | --- |
-| [`mz-workflows`](src/mz_workflows/) | The Python SDK, its worker and `mz-workflows-sdk` | Contracts, mz-sdk-python |
+| [`mz-workflows`](src/mz_workflows/) | The Python SDK, its worker and `mz-workflows-sdk` | Contracts, mz-workflows-host |
 | [`mz-workflows-runtime`](packages/runtime/) | The engine and `mz-workflows` | Contracts |
-| [`mz-sdk-python`](sdk-core/python/) | PyO3 extension with the shared Rust core | Contracts |
+| [`mz-workflows-host`](sdk-core/python/) | PyO3 extension with the shared Rust core, used by `mz-workflows` | Contracts |
 | [`com.materialize:workflows`](sdk-java/) | Java 27 SDK with a platform jar | Shared core via FFM |
 | [`@materialize/workflows`](sdk-typescript/) | TypeScript SDK for Node 24.2 or later | Shared core as a Wasm module |
 | [`mz-workflows-core`](packages/core/) | Python reference implementation for conformance tests only | Contracts |

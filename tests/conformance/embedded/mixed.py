@@ -6,7 +6,6 @@ README.md has the setup and the contract of a worker command.
     uv run --locked python -m tests.conformance.embedded.mixed sdk-java/build/tests/shipping.pb
 
 The default workers are Python and Java. Choose any two with --workers, for example --workers java wasm.
-With --async-python the Python worker is async_shipping.py, on the async SDK.
 """
 
 import argparse
@@ -29,17 +28,16 @@ from websockets.asyncio.server import ServerConnection, serve
 
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import VERSION
-from tests.conformance.embedded.async_shipping import shipping
 from tests.conformance.embedded.check import ROOT, START, STEP, scratch
+from tests.conformance.embedded.shipping import shipping
 from tests.conformance.standalone.check import OUTPUT, POOLS, RUNTIME
 
 # Each takes an artifact, an address and the log of its carrier.
 WORKERS = {
-    "python": ("sdk-core/python/ship.sh",),
+    "python": (sys.executable, "-m", "tests.conformance.embedded.shipping"),
     "java": ("sdk-java/ship.sh",),
     "wasm": ("node", "sdk-typescript/build/examples/shipping.js"),
 }
-ASYNC_PYTHON = (sys.executable, "-m", "tests.conformance.embedded.async_shipping")
 MAX_FRAME = 8 << 20
 HISTORY = "SELECT operation, owner, action, subkey, result, status FROM mw.operation_history ORDER BY subkey"
 
@@ -351,7 +349,6 @@ async def run(commands: Commands, artifact: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(prog="tests.conformance.embedded.mixed", description=__doc__.splitlines()[0])
     parser.add_argument("artifact", type=Path, help="The built shipping application")
-    parser.add_argument("--async-python", action="store_true", help="Run the Python worker on the async SDK")
     parser.add_argument("--workers", nargs=2, choices=WORKERS, default=("python", "java"), help="Two different workers")
     opts = parser.parse_args()
     # The workers run from the root of the repository.
@@ -359,13 +356,9 @@ def main() -> None:
     commands = {name: WORKERS[name] for name in opts.workers}
     if len(commands) != 2:
         parser.error("choose two different workers")
-    if opts.async_python:
-        if "python" not in commands:
-            parser.error("--async-python needs a Python worker")
-        # Declaring the application does not touch the log.
-        if shipping(Path(os.devnull)).build_artifact() != artifact.read_bytes():
-            parser.error(f"the async Python application does not build {opts.artifact}")
-        commands["python"] = ASYNC_PYTHON
+    # Declaring the application does not touch the log.
+    if "python" in commands and shipping(Path(os.devnull)).build_artifact() != artifact.read_bytes():
+        parser.error(f"the Python application does not build {opts.artifact}")
     asyncio.run(run(commands, artifact))
 
 

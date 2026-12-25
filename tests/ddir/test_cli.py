@@ -17,7 +17,6 @@ TARGET = "tests.ddir.test_cli:app"
 BLOCKED = [
     "examples",
     "greenlet",
-    "mz_sdk_python",
     "mz_workflows_host",
     "mz_workflows",
     "mz_workflows_core",

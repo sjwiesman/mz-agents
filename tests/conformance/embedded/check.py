@@ -23,16 +23,15 @@ from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
-from tests.conformance.embedded.reference import app
+from tests.conformance.embedded.traces import app
 from tests.conformance.standalone.check import OUTPUT, RUNTIME, URL, running
 from tests.protocol import traces
 
 ROOT = Path(__file__).resolve().parents[3]
 WORKERS = {
-    "python": ["sdk-core/python/run.sh"],
+    "python": [sys.executable, "-m", "tests.conformance.embedded.traces"],
     "java": ["sdk-java/run.sh"],
     "wasm": ["node", "sdk-typescript/build/examples/traces.js"],
-    "reference": [sys.executable, "-m", "tests.conformance.embedded.reference"],
 }
 # The first start of a worker can compile its host code.
 START = 120

@@ -17,8 +17,8 @@ import java.lang.annotation.Target;
  * <p>On the arguments of a tool or the answer of an {@link Agent}, this selects the schema that
  * {@code mz_workflows} derives from a model with the same names. Every record in it has a title, and so has
  * every field that is not a record or an enum: {@code due_date} becomes {@code Due Date}. Hosts that share
- * an application need the same schemas. Without this annotation the schema has no titles for records or
- * fields, as in the embedded Python SDK {@code mz_sdk_python}.
+ * an application need the same schemas. Without this annotation the schema has no derived titles for
+ * records or fields.
  *
  * <p>On a component, this sets the title of that field in either schema.
  */

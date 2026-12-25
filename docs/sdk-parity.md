@@ -16,11 +16,7 @@ Sharing work requires identical artifacts, including the JSON schemas supplied t
 
 The default second host is Java. Set `MZ_SECOND_SDK=typescript` to pair TypeScript with Python in `paired`, `providers`, `live_plans`, `live_providers` and `agent_workflow`. Use `--workers` with `mixed`.
 
-There are two Python hosts. The production SDK `mz_workflows` is async. `mz_sdk_python` is a [synchronous host](../sdk-core/python/README.md) for conformance checks.
-
-- `providers`, `live_providers` and `agent_workflow` compare the second SDK with the production SDK.
-- `mixed` does so with `--async-python`. By default it uses the synchronous host.
-- `paired` and `live_plans` use the synchronous host for their examples. They show that the second SDK agrees with the core and the protocol, and they are weaker evidence for the production API.
+The Python worker in every check is the async SDK `mz_workflows`, which applications use.
 
 ## Feature map
 
@@ -112,7 +108,7 @@ The live and scripted applications use only some of these types. [StructuralTest
 
 ### Build and serve
 
-All three SDKs build an artifact without connecting, print its fingerprint and serve it from code or a command line. [ServingTest](../sdk-java/test/com/materialize/workflows/ServingTest.java) covers the Java commands and [test_export](../tests/sdk/test_export.py) covers the Python build command. Equal declarations give equal bytes, which `providers`, `agent_workflow` and `mixed --async-python` check for their applications.
+All three SDKs build an artifact without connecting, print its fingerprint and serve it from code or a command line. [ServingTest](../sdk-java/test/com/materialize/workflows/ServingTest.java) covers the Java commands and [test_export](../tests/sdk/test_export.py) covers the Python build command. Equal declarations give equal bytes, which `providers`, `paired`, `agent_workflow` and `mixed` check for their applications.
 
 All three commands accept `serve --call-budget`. Each worker can run a startup hook for an observable. Handlers can report that an attempt definitely did nothing with `Retryable` in Python or TypeScript, or `RetryableException` in Java. An indeterminate result needs an unknown outcome instead.
 
@@ -153,9 +149,8 @@ Each of these has tests in at least one language or in the core. No test runs th
 - Tuples, unions of records, maps and recursive types
 - Agent limits and custom adapters
 
-Three more limits apply.
+Two more limits apply.
 
-- **Loops, sagas and agents that a workflow runs** mix Java or TypeScript with the synchronous Python host only. The production SDK has its own [loop](../tests/protocol/test_loops.py), [saga](../tests/protocol/test_saga.py) and [agent](../tests/protocol/test_agents.py) tests.
 - **Decision rules, timers and unknown outcomes** mix languages only against a scripted runtime. The [engine tests](../tests/ddir/) run such features on Materialize and DDIR without Java.
 - **Claude and OpenAI** are tested with recorded or constructed responses in all three languages. No test here calls the real services.
 
@@ -168,11 +163,11 @@ The [embedded README](../tests/conformance/embedded/README.md) has the setup. Th
 ```sh
 uv run --locked python -m tests.conformance.embedded.paired
 uv run --locked python -m tests.conformance.embedded.providers
-uv run --locked python -m tests.conformance.embedded.mixed --async-python sdk-java/build/tests/shipping.pb
+uv run --locked python -m tests.conformance.embedded.mixed sdk-java/build/tests/shipping.pb
 uv run --locked python -m tests.conformance.embedded.live_plans
 uv run --locked python -m tests.conformance.embedded.live_providers
 uv run --locked python -m tests.conformance.embedded.agent_workflow
 uv run --locked python -m tests.conformance.embedded.check wasm
 uv run --locked python -m tests.conformance.embedded.mixed --workers java wasm sdk-java/build/tests/shipping.pb
-uv run --locked python -m tests.conformance.embedded.mixed --workers python wasm --async-python sdk-java/build/tests/shipping.pb
+uv run --locked python -m tests.conformance.embedded.mixed --workers python wasm sdk-java/build/tests/shipping.pb
 ```

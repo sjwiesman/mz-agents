@@ -5,13 +5,13 @@ import os
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
-from importlib import import_module
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from mz_workflows_contracts.values import dumps
+from mz_workflows_host import _native
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "tests/conformance"
@@ -20,13 +20,12 @@ type Plan = Callable[[bytes], bytes]
 
 @pytest.fixture(scope="module")
 def plans(engines) -> Iterator[list[Plan]]:
-    hosts = [engine.plan for engine in engines]
+    hosts = [*(engine.plan for engine in engines), _native.plan]
     if not os.environ.get("MZ_PLAN_HOSTS"):
         yield hosts
         return
 
-    # Include the actual PyO3 and FFM entry points when the SDKs have been built.
-    staged = subprocess.check_output([sys.executable, "sdk-core/python/stage.py"], cwd=ROOT, text=True).strip()
+    # MZ_PLAN_HOSTS adds the FFM entry point, which needs a JDK and the release library.
     classes, libs = subprocess.check_output(["bash", "sdk-java/build.sh"], cwd=ROOT, text=True).splitlines()
     library = ROOT / "sdk-core/target/release"
     suffix = "dylib" if sys.platform == "darwin" else "so"
@@ -38,11 +37,7 @@ def plans(engines) -> Iterator[list[Plan]]:
         f"sdk-java/build/tests/test:{classes}/api:{libs}/*",
         "com.materialize.workflows.PlanBridge",
     ]
-    with (
-        pytest.MonkeyPatch.context() as patch,
-        subprocess.Popen(command, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as bridge,
-    ):
-        patch.syspath_prepend(staged)
+    with subprocess.Popen(command, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as bridge:
 
         def java(request: bytes) -> bytes:
             assert bridge.stdin and bridge.stdout
@@ -50,7 +45,7 @@ def plans(engines) -> Iterator[list[Plan]]:
             bridge.stdin.flush()
             return bridge.stdout.readline().rstrip(b"\n")
 
-        yield [*hosts, import_module("mz_sdk_python._native").plan, java]
+        yield [*hosts, java]
         assert bridge.stdin
         bridge.stdin.close()
     assert bridge.returncode == 0

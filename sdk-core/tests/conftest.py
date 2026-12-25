@@ -5,12 +5,12 @@ import json
 import subprocess
 import sys
 from collections.abc import Iterator
-from importlib import import_module
 from pathlib import Path
 from typing import Any
 
 import pytest
-from grpc_tools import protoc
+
+from mz_workflows_host import host_pb2
 
 HERE = Path(__file__).parent
 TARGET = HERE.parent / "target"
@@ -131,20 +131,9 @@ class Wasm:
 
 
 @pytest.fixture(scope="session")
-def host(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Any]:
-    """The generated module of host.proto, under the name that sdk-core/proto/README.md gives it."""
-    out = tmp_path_factory.mktemp("host")
-    arguments = [
-        f"-Imz_workflows_host={HERE.parent / 'proto'}",
-        f"-I{HERE.parents[1] / 'proto'}",
-        f"--python_out={out}",
-        "mz_workflows_host/host.proto",
-        "mz_workflows_host/expansion.proto",
-    ]
-    assert protoc.main(["protoc", *arguments]) == 0
-    with pytest.MonkeyPatch.context() as patch:
-        patch.syspath_prepend(out)
-        yield import_module("mz_workflows_host.host_pb2")
+def host():
+    """Use the generated bindings shipped with the Python host."""
+    return host_pb2
 
 
 @pytest.fixture(scope="session")

@@ -13,7 +13,6 @@ import asyncio
 import sys
 from collections.abc import Iterator
 from datetime import timedelta
-from pathlib import Path
 
 from pydantic import BaseModel
 from websockets.asyncio.server import ServerConnection
@@ -31,9 +30,9 @@ from mz_workflows import (
     wait_for,
 )
 from mz_workflows.sdk.policy import Retryable
-from mz_workflows.sdk.worker import serve
 from mz_workflows_contracts import rules_pb2 as rules
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from tests.conformance.embedded.examples import export_or_serve
 from tests.conformance.embedded.paired import paired
 
 
@@ -292,29 +291,17 @@ async def allocations(first: ServerConnection, second: ServerConnection, epochs:
         assert facts == [*declared, ended], facts
 
 
-async def check() -> None:
-    command = (sys.executable, "-m", "tests.conformance.embedded.providers")
+async def main() -> None:
     epochs = iter(range(1, 1000))
-    async with paired(command, "Providers") as (python, other):
+    async with paired("Providers") as (python, other):
         for scenario in (observations, bookings, allocations):
             await scenario(python, other, epochs)
             await scenario(other, python, epochs)
             print(f"{scenario.__name__.capitalize()} in both directions passed", flush=True)
 
 
-def main() -> None:
-    match sys.argv[1:]:
-        case []:
-            asyncio.run(check())
-        case [path]:
-            Path(path).write_bytes(app.build_artifact())
-        case [path, address]:
-            if app.build_artifact() != Path(path).read_bytes():
-                sys.exit("the artifact is not the one that this application builds")
-            asyncio.run(serve(app, address))
-        case _:
-            sys.exit("usage: providers [<artifact-path> [<websocket-address>]]")
-
-
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:]:
+        export_or_serve(app, sys.argv[1:])
+    else:
+        asyncio.run(main())

@@ -1,6 +1,6 @@
 """Check the public SDKs against one another at assignment boundaries.
 
-The first worker is Python. The second is Java, or the SDK that MZ_SECOND_SDK names: java or typescript.
+The first worker is the async Python SDK. The second is Java, or the SDK that MZ_SECOND_SDK names: java or typescript.
 The variable applies to every check that uses `paired`. The TypeScript examples have to be built.
 """
 
@@ -28,6 +28,16 @@ if SECOND_SDK not in ("java", "typescript"):
 HOSTS = ("python", SECOND_SDK)
 
 
+def python_command(example: str) -> tuple[str, ...]:
+    """Release checks use an isolated interpreter with only the installed Python wheels."""
+    modules = {"Providers": "providers", "Dispatch": "agent_workflow"}
+    if example in modules:
+        return (sys.executable, "-m", f"tests.conformance.embedded.{modules[example]}")
+    consumer = os.environ.get("PYTHON_CONSUMER")
+    executable = str(Path(consumer) / "bin/python") if consumer else sys.executable
+    return (executable, "-I", str(Path(__file__).with_name("examples.py")), example.lower())
+
+
 def second_command(example: str) -> tuple[str, ...]:
     """The command of an example on the second SDK, by the name of its Java class."""
     if SECOND_SDK == "typescript":
@@ -37,17 +47,14 @@ def second_command(example: str) -> tuple[str, ...]:
 
 @asynccontextmanager
 async def paired(
-    python: str | tuple[str, ...], example: str, *, export: Path | None = None
+    example: str, *, export: Path | None = None
 ) -> AsyncGenerator[tuple[ServerConnection, ServerConnection]]:
     """Export independently, then serve the same bytes. Connections are returned in the order of HOSTS.
 
-    Python is the name of an example, or a command that takes the arguments of launch.sh after its name.
-    The other argument names the example on the second SDK, as in `second_command`.
+    The example name matches the Java class. Each worker takes an artifact path to write
+    and an optional WebSocket address to serve the same artifact.
     """
-    commands = (
-        ("sdk-core/python/launch.sh", python) if isinstance(python, str) else python,
-        second_command(example),
-    )
+    commands = (python_command(example), second_command(example))
     with TemporaryDirectory() as directory:
         artifacts = [Path(directory) / f"{name}.pb" for name in HOSTS]
         for command, path in zip(commands, artifacts, strict=True):
@@ -90,7 +97,7 @@ async def invoke(socket: ServerConnection, fn: str, epoch: int, expected: pb.End
 async def reminders() -> None:
     proposal = pb.Final(result='"yes"', otherwise='"no"')
     proposal.rules.rules.add().take.CopyFrom(rules.Take(pool="trucks", key="all", units=rules.Amount(constant=1)))
-    async with paired("reminders", "Reminders") as (python, other):
+    async with paired("Reminders") as (python, other):
         for first, second in ((python, other), (other, python)):
             await invoke(first, "remind", 1000, pb.End(deadline_ms=2000))
             await invoke(second, "remind", 2100, pb.End(result="2100"))
@@ -139,7 +146,7 @@ async def run(
 
 
 async def returns() -> None:
-    async with paired("returns", "Returns") as (python, other):
+    async with paired("Returns") as (python, other):
         loops = [await run(socket, "count", 10) for socket in (python, other)]
         assert loops[0] == loops[1]
         assert [fact.lookup.fn for fact in loops[0] if fact.HasField("lookup")] == [
@@ -178,7 +185,7 @@ async def returns() -> None:
 
 async def advice() -> None:
     """The other worker answers each model request. A proposal must never issue a write."""
-    async with paired("advice", "Advice") as (python, other):
+    async with paired("Advice") as (python, other):
         first = await run(python, "advise", 60, model=other)
         second = await run(other, "advise", 60, model=python)
         assert first == second
@@ -198,7 +205,7 @@ async def advice() -> None:
 
 async def holds() -> None:
     """Apply a hold on one worker and release it on the other."""
-    async with paired("holds", "Holds") as (python, other):
+    async with paired("Holds") as (python, other):
         for first, second in ((python, other), (other, python)):
             receipt = '"seat-A"'
             facts = [

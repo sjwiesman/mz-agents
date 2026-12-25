@@ -4,27 +4,24 @@ Set MZ_TEST_EXPANDED_PATH to keep the artifact, so that it can be compared with 
 """
 
 import os
-import runpy
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
-from mz_sdk_python import _native
-from mz_sdk_python.declarations import build
-from mz_workflows_host import expansion_pb2, host_pb2
 
 from mz_workflows_contracts import application_id, schema_pb2
 from mz_workflows_contracts.application import decode_application
-
-SHIPPING = runpy.run_path(str(Path(__file__).resolve().parents[1] / "example" / "shipping.py"))
+from mz_workflows_host import _native, expansion_pb2, host_pb2
+from tests.conformance.embedded.shipping import shipping
 
 TEXT = schema_pb2.Schema(root=schema_pb2.Type(text=schema_pb2.Text()))
 INTEGER = schema_pb2.Schema(root=schema_pb2.Type(integer=schema_pb2.Integer()))
 
 
 def described() -> Any:
-    application = decode_application(build(SHIPPING["APPLICATION"]).data)
+    # Declaring the application does not touch the log of its carrier.
+    application = decode_application(shipping(Path("unused.log")).build_artifact())
     # A saga needs an action that it can reverse, and the example declares no compensation.
     (book,) = application.actions
     book.provider.compensate = True

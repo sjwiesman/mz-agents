@@ -8,7 +8,6 @@ the SDK translates its declarations correctly. generated.json separately pins th
 
 import json
 from collections.abc import Callable
-from importlib import import_module
 from typing import Any
 
 import pytest
@@ -19,15 +18,11 @@ from mz_workflows.agents import Limits
 from mz_workflows.agents.testing import Scripted
 from mz_workflows.sdk.schemas import wire
 from mz_workflows_contracts import application_id, application_pb2 as pb, decode_application
+from mz_workflows_host import expansion_pb2 as expansion
 from tests.conformance.replay import fixture, result
 from tests.conformance.test_registration import Order, Plan, application, concise, selected
 
 NO_ARGUMENTS = '{"type": "object", "properties": {}, "additionalProperties": false}'
-
-
-@pytest.fixture(scope="module")
-def expansion(host):
-    return import_module("mz_workflows_host.expansion_pb2")
 
 
 @pytest.fixture(scope="module")
@@ -72,7 +67,7 @@ def same(core, app: App, request) -> pb.Application:
     return built
 
 
-def described(expansion) -> Any:
+def described() -> Any:
     """The application of tests/conformance/test_registration.py."""
     grants = expansion.Grants(views=["app.orders"], maintain=["reserve"])
     return expansion.Expansion(
@@ -105,8 +100,8 @@ def described(expansion) -> Any:
     )
 
 
-def test_the_conformance_application(expansion, core):
-    built = same(core, application(), described(expansion))
+def test_the_conformance_application(core):
+    built = same(core, application(), described())
     found = concise(result(built))
     for function in found["functions"]:
         if "settings" in function:
@@ -173,7 +168,7 @@ def nested() -> App:
     return app
 
 
-def test_nested_descriptions(expansion, core):
+def test_nested_descriptions(core):
     app = nested()
     base = written(app, "supply")
     # A host knows only the name of the loop.
@@ -238,15 +233,15 @@ def test_nested_loop_settings_are_independent_of_host_type_names():
     assert build(Line) == build(Purchase)
 
 
-def test_an_application_without_descriptions(expansion, core):
+def test_an_application_without_descriptions(core):
     app = application().specification
     assert core("expand", expansion.Expansion(application=app).SerializeToString()) == core(
         "build", app.SerializeToString(deterministic=True)
     )
 
 
-def test_mistakes(expansion, core):
-    request = described(expansion)
+def test_mistakes(core):
+    request = described()
     request.loops.add().CopyFrom(request.loops[0])
     assert core("expand", request.SerializeToString()).error == "duplicate functions: climb"
     assert core("expand", b"\xff").error == "the request is not an expansion"

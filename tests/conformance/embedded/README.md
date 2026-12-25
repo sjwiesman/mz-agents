@@ -7,13 +7,13 @@ These checks start workers in different languages as separate processes. Some pl
 | [check](check.py) | Any one | For `--stage live` | A read, a nested call and a changed price |
 | [mixed](mixed.py) | Any two | Yes | One shipping application, with lookups across workers |
 | [paired](paired.py) | Python and Java | No | Timers, decisions, holds, loops, sagas and an agent called from a workflow |
-| [providers](providers.py) | Async Python and Java | No | Observables, updates, usage, allocations, and rules over live fields |
+| [providers](providers.py) | Python and Java | No | Observables, updates, usage, allocations, and rules over live fields |
 | [live_plans](live_plans.py) | Python and Java | Yes | A saga with a loop, and an agent that proposes |
-| [live_providers](live_providers.py) | Async Python and Java | Yes | The `providers` application through a create, an edit and a delete |
-| [agent_workflow](agent_workflow.py) | Async Python and Java | Yes | An agent over a view that holds an allocation |
+| [live_providers](live_providers.py) | Python and Java | Yes | The `providers` application through a create, an edit and a delete |
+| [agent_workflow](agent_workflow.py) | Python and Java | Yes | An agent over a view that holds an allocation |
 | [typescript_inventory](typescript_inventory.py) | TypeScript, from the packed npm package | Yes | A hold that is created, updated and undone |
 
-"Python" is the [synchronous host](../../../sdk-core/python/README.md) unless the table says async. The [TypeScript SDK](../../../sdk-typescript/README.md) is the worker named `wasm` in `check` and `mixed`. In the checks from `paired` to `agent_workflow` it [can replace Java](#compare-the-sdks).
+"Python" is the async SDK [`mz_workflows`](../../../src/mz_workflows/). The [TypeScript SDK](../../../sdk-typescript/README.md) is the worker named `wasm` in `check` and `mixed`. In the checks from `paired` to `agent_workflow` it [can replace Java](#compare-the-sdks).
 
 ## Set up
 
@@ -41,13 +41,13 @@ The live checks need Materialize at `$MZ_URL`, by default `localhost:16875`. The
 ```sh
 uv run --locked python -m tests.conformance.embedded.check
 uv run --locked python -m tests.conformance.embedded.check wasm
-uv run --locked python -m tests.conformance.embedded.check --stage recorded reference python java wasm
+uv run --locked python -m tests.conformance.embedded.check --stage recorded python java wasm
 ```
 
-Without a name it runs `python` and `java`. The name `reference` stands for the [async Python SDK](reference.py) with its installed extension. Without `--stage` both stages run. Workers replay the trace concurrently and take turns in the live stage.
+Without a name it runs `python` and `java`. The Python worker is [traces.py](traces.py). Without `--stage` both stages run. Workers replay the trace concurrently and take turns in the live stage.
 
-- **Recorded.** A scripted server sends the runtime's frames of `nested call and repeat` from [traces.py](../../protocol/traces.py). The worker has to open one connection and send exactly the worker's frames, compared as messages. The artifact also declares `ship` and `book`, which the trace never uses.
-- **Live.** Each worker gets a scratch database, a runtime and the prebuilt artifact of [reference.py](reference.py). An order in a zone with price 4 has the total 8, and an order in a zone without a rate has 0. After the price changes to 5, the first total becomes 10. The check then interrupts the runtime, so a `KeyboardInterrupt` traceback from the runtime is expected.
+- **Recorded.** A scripted server sends the runtime's frames of `nested call and repeat` from [tests/protocol/traces.py](../../protocol/traces.py). The worker has to open one connection and send exactly the worker's frames, compared as messages. The artifact also declares `ship` and `book`, which the trace never uses.
+- **Live.** Each worker gets a scratch database, a runtime and the prebuilt artifact of [traces.py](traces.py). An order in a zone with price 4 has the total 8, and an order in a zone without a rate has 0. After the price changes to 5, the first total becomes 10. The check then interrupts the runtime, so a `KeyboardInterrupt` traceback from the runtime is expected.
 
 ## Share one application between two languages
 
@@ -55,12 +55,15 @@ Without a name it runs `python` and `java`. The name `reference` stands for the 
 
 ```sh
 uv run --locked python -m tests.conformance.embedded.mixed sdk-java/build/tests/shipping.pb
-uv run --locked python -m tests.conformance.embedded.mixed --async-python sdk-java/build/tests/shipping.pb
 uv run --locked python -m tests.conformance.embedded.mixed --workers java wasm sdk-java/build/tests/shipping.pb
-uv run --locked python -m tests.conformance.embedded.mixed --workers python wasm --async-python sdk-java/build/tests/shipping.pb
+uv run --locked python -m tests.conformance.embedded.mixed --workers python wasm sdk-java/build/tests/shipping.pb
 ```
 
-The default workers are `python` and `java`. With `--async-python` the Python worker is [the async SDK](async_shipping.py), and the check first compares its artifact with the given one.
+The default workers are `python` and `java`. If one of the two is `python`, the check first compares the artifact of [shipping.py](shipping.py) with the given one. To export the Python artifact on its own, run
+
+```sh
+uv run --locked python -m tests.conformance.embedded.shipping <artifact-path>
+```
 
 Both workers connect to a relay in the check. The relay requires equal hellos, sends every reply to the worker that has the assignment, and records who did what. For Python and Java the scenarios are
 
@@ -76,7 +79,7 @@ Each live scenario checks the outputs, one operation for each order, the boxes c
 
 ## Compare the SDKs
 
-Each SDK exports its own version of an application, and the check requires equal bytes before it connects the workers. The Java versions are in [the shipping examples](../../../sdk-java/example/shipping/).
+Each SDK exports its own version of an application, and the check requires equal bytes before it connects the workers. The Python versions for `paired` and `live_plans` are in [examples.py](examples.py), and the other checks have their own. The Java versions are in [the shipping examples](../../../sdk-java/example/shipping/).
 
 ```sh
 uv run --locked python -m tests.conformance.embedded.paired
@@ -108,13 +111,13 @@ The script packs the TypeScript SDK, installs it in a project outside the reposi
 
 ## What a worker command does
 
-`check` starts `sdk-core/python/run.sh`, `sdk-java/run.sh` or `node sdk-typescript/build/examples/traces.js` from the repository root with two arguments, `<artifact-path> <websocket-address>`. A script must be executable. A worker
+`check` starts `python -m tests.conformance.embedded.traces`, `sdk-java/run.sh` or `node sdk-typescript/build/examples/traces.js` from the repository root with two arguments, `<artifact-path> <websocket-address>`. A script must be executable. A worker
 
 - opens one connection and serves both `total` and `price`
 - exits with status 0 when the server closes with 1000 or 1001. The runtime sends 1001 when it shuts down
 - exits with another status after any other close or a fatal error
 
-`mixed` starts `sdk-core/python/ship.sh`, `sdk-java/ship.sh` or `node sdk-typescript/build/examples/shipping.js`. They take a third argument, `<log-path>`. Their carrier returns `truck-` and the key of the request, and appends the operation ID and a newline to the log for each booking. The address ends in the name of the worker, and the worker has to keep that path. The rest of the contract is the same.
+`mixed` starts `python -m tests.conformance.embedded.shipping`, `sdk-java/ship.sh` or `node sdk-typescript/build/examples/shipping.js`. They take a third argument, `<log-path>`. Their carrier returns `truck-` and the key of the request, and appends the operation ID and a newline to the log for each booking. The address ends in the name of the worker, and the worker has to keep that path. The rest of the contract is the same.
 
 A worker has 120 seconds to start, because its first run can compile host code. The recorded exchange, a changed output and the exit after a shutdown have 30 seconds each. The check kills the process group of the worker and drops the database when it passes, fails or is interrupted.
 
