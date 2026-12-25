@@ -2,20 +2,37 @@
 
 import asyncio
 from datetime import UTC, datetime, timedelta
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from pydantic import BaseModel
 
+import mz_workflows_runtime.engine as engine
 from examples.sandbox import sandbox
 from examples.workflows.trading import app as trading, schema
 from mz_workflows import App, Ctx, Live, Proposal, ReadCtx, Review, wait_for
 from mz_workflows.sdk import worker
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
-from mz_workflows_runtime.codec import Update
-from mz_workflows_runtime.server import server
+from mz_workflows_runtime.bridge import publish
+from mz_workflows_runtime.codec import NONE, Update, checked, some
+from mz_workflows_runtime.inputs import (
+    DECISION,
+    CallEnd,
+    Decision,
+    DecisionSite,
+    DecisionState,
+    EndSite,
+    Handle,
+    Question,
+    ResolutionEvidence,
+    Review as ReviewRow,
+    ReviewTerms,
+    Shortage,
+)
+from mz_workflows_runtime.prefix import connect
+from mz_workflows_runtime.server import pulse, server
 from tests.ddir.desk import drive
-from tests.ddir.programs import INPUTS, program
+from tests.ddir.programs import INPUTS, evaluation, program
 from tests.ddir.test_quote import Order, Rate, running, wait
 from tests.sdk.test_finalize import application, contract
 
@@ -77,7 +94,7 @@ def test_a_waiting_decision_reruns_only_for_what_it_read(mz):
         app = App("limit")
         orders = app.view("app.orders", "id", Order)
         rates = app.view("app.rates", "zone", LiveRate)
-        stop = datetime.now(UTC) + timedelta(seconds=6)
+        stop: datetime | None = None
         calls = []
 
         def cheap(order: Order):
@@ -85,6 +102,10 @@ def test_a_waiting_decision_reruns_only_for_what_it_read(mz):
 
         @app.decision(over=orders, rules=cheap)
         def buy(ctx: ReadCtx, order: Order) -> Proposal[str]:
+            nonlocal stop
+            # The first call fixes the deadline every call shares, so slow setup cannot use up the window.
+            if stop is None:
+                stop = datetime.now(UTC) + timedelta(seconds=6)
             calls.append((order.zone, order.boxes))
             return Proposal(f"bought {order.boxes}", otherwise="late", deadline=stop)
 
@@ -105,6 +126,7 @@ def test_a_waiting_decision_reruns_only_for_what_it_read(mz):
             db.execute("UPDATE app.rates SET price=3 WHERE zone='West'")
             query = "SELECT row_key,value FROM mw.final_outputs ORDER BY row_key"
             await wait(db, query, [("A17", "bought 2")])
+            assert stop is not None
             assert datetime.now(UTC) < stop
             await wait(db, query, [("A17", "bought 2"), ("B9", "late")])
             assert datetime.now(UTC) >= stop
@@ -136,6 +158,74 @@ def test_a_waiting_request_can_be_queried(mz):
             assert 0 < now - place < 60_000
             db.execute("DELETE FROM app.orders WHERE id='B9'")
             await wait(db, query, [])
+
+    asyncio.run(run())
+
+
+def test_a_waiting_quantity_can_be_zero(mz):
+    async def run():
+        app = App("quantities")
+        orders = app.view("app.orders", "id", Order)
+        rates = app.view("app.rates", "zone", LiveRate)
+        seats, reports = app.pool("seats", limit=4), app.counter("reports")
+
+        def rules(order: Order):
+            match order.zone:
+                case "West":
+                    yield seats.take("a", order.boxes)
+                case "reads":
+                    yield wait_for(reports.count("a") >= 1)
+                case "field":
+                    yield wait_for(rates.live("West").price <= 1)
+                case "missing":
+                    yield wait_for(rates.live("North").price <= 1)
+
+        @app.decision(over=orders, rules=rules, wait=True)
+        def sell(ctx: ReadCtx, order: Order) -> Proposal[str]:
+            return Proposal("sold", otherwise="late")
+
+        async with running(mz, app) as db:
+            await wait(db, "SELECT row_key FROM mw.final_outputs", [("A17",)])
+            db.execute(
+                "INSERT INTO app.orders VALUES"
+                " ('take',2,'West'),('read',1,'reads'),('rate',1,'field'),('gap',1,'missing')"
+            )
+            query = "SELECT row_key,reason,name,needs FROM mw.waiting_requests ORDER BY row_key"
+            expected = [
+                ("gap", "missing", "app.rates.price/North", None),
+                ("rate", "field", "app.rates.price/West", None),
+                ("read", "balance", "reports/a", 0),
+                ("take", "balance", "seats/a", 2),
+            ]
+            await wait(db, query, expected)
+
+    asyncio.run(run())
+
+
+def test_a_wait_for_a_worker_has_no_quantity(mz):
+    async def run():
+        app = App("busy")
+        orders = app.view("app.orders", "id", Order)
+        release = asyncio.Event()
+
+        @app.action(key="self")
+        async def ship(order: str) -> str:
+            await release.wait()
+            return order
+
+        @app.workflow(over=orders, commit=[ship])
+        async def send(ctx: Ctx, order: Order) -> str:
+            return await ctx.commit(ship, order.zone)
+
+        def second(db):
+            db.execute("INSERT INTO app.orders VALUES ('B9',1,'East')")
+
+        async with running(mz, app, extra=second) as db:
+            # One worker runs one call, so the other call waits for it.
+            query = "SELECT action,reason,name,needs,available FROM mw.waiting_requests"
+            await wait(db, query, [("ship", "worker", None, None, None)])
+            release.set()
+            await wait(db, "SELECT row_key FROM mw.workflow_outputs ORDER BY row_key", [("A17",), ("B9",)])
 
     asyncio.run(run())
 
@@ -206,7 +296,8 @@ def test_a_waiting_undo_names_its_pool(mz):
     asyncio.run(run())
 
 
-def test_an_unanswered_review_expires(mz):
+@pytest.mark.parametrize("vote", [False, True], ids=["silent", "voted"])
+def test_a_review_ends_as_expired_with_or_without_a_vote(mz, vote):
     class Vote(BaseModel):
         outcome: str
 
@@ -221,18 +312,27 @@ def test_an_unanswered_review_expires(mz):
         @app.decision(over=orders, uses=[votes])
         def ship(ctx: ReadCtx, order: Order) -> Proposal[str]:
             review = Review(
-                votes, accept="yes", release={"no": "refused", "expired": "expired"}, timeout=timedelta(seconds=2)
+                votes,
+                accept="yes",
+                release={"no": "refused", "expired": "expired"},
+                timeout=timedelta(seconds=60 if vote else 2),
             )
             return Proposal("shipped", review=review)
 
         async with running(mz, app, extra=tables) as db:
             await wait(db, "SELECT status FROM mw.final_bindings", [("pending",)])
             assert db.execute("SELECT count(*) FROM mw.final_outputs").fetchall() == [(0,)]
+            if vote:
+                db.execute("INSERT INTO app.votes SELECT admission_id, 'expired' FROM mw.pending_decisions")
             await wait(db, "SELECT value FROM mw.final_outputs", [("expired",)])
-            query = "SELECT status,resolution FROM mw.final_bindings"
-            assert db.execute(query).fetchall() == [("resolved", None)]
-            [(start, end)] = db.execute("SELECT epoch,current_epoch FROM mw.final_bindings").fetchall()
-            assert end - start == 2000
+            [(status, evidence, start, end)] = db.execute(
+                "SELECT status,resolution,epoch,current_epoch FROM mw.final_bindings"
+            ).fetchall()
+            assert status == "resolved"
+            if vote:
+                assert evidence["outcome"] == "expired" and end - start < 60000
+            else:
+                assert evidence is None and end - start == 2000
 
     asyncio.run(run())
 
@@ -314,23 +414,181 @@ def test_a_vote_can_last_one_cut():
         desk.decide("2", [pool.take("x", 6)], review=("approve", "deny"))
         desk.decide("3", [pool.take("x", 5)])
         assert await desk.cut() == ["2"] and desk.refused == ["1", "3"]
-        rows = await desk.db.peek("bindings", desk.db.epoch)
-        assert sorted((r.key, r.value[3], r.value[4]) for r in rows if isinstance(r.value, tuple)) == [
-            (("book", "1"), "no", "direct"),
-            (("book", "2"), "yes", "pending"),
-            (("book", "3"), "no", "direct"),
-        ]
+        found = {name: await desk.result(name) for name in ("1", "2", "3")}
+        assert found == {"1": ("no", "direct"), "2": ("yes", "pending"), "3": ("no", "direct")}
         desk.pulse("rows", ("votes", "2"), "ok")
         desk.pulse("labels", ("votes", "2"), ("approve", "ok"))
         await desk.cut()
         voted = desk.db.epoch
         await desk.cut()
         assert await desk.balance("cap/x") == 6
-        [binding] = await desk.db.peek("bindings", desk.db.epoch, ("book", "2"))
-        assert isinstance(binding.value, tuple)
-        assert (binding.value[1], binding.value[5], binding.value[6]) == (voted - 1, "ok", voted)
+        bound = await desk.decision("2")
+        assert (bound.start, bound.end) == (voted - 1, voted)
+        review = ReviewRow("votes", "approve", "{}", NONE)
+        assert bound.state == DecisionState.RESOLVED((review, ResolutionEvidence.VOTED("ok")))
 
     drive(scenario, workers=1)
+
+
+def test_a_vote_for_expired_is_not_an_expiry():
+    """The label and the result can be the same. Only the evidence says whether somebody voted."""
+    pool = App("vote").pool("cap", limit=100)
+
+    async def scenario(desk):
+        for name in ("voted", "null", "tie", "same", "silent"):
+            desk.decide(name, [pool.take("x", 3)], review=("yes", "no", "expired"), timeout_ms=10)
+        desk.decide("refused", [pool.take("x", 101)], review=("yes", "no", "expired"), timeout_ms=10)
+        desk.decide("plain", [pool.take("x", 1)])
+        await desk.cut(5)
+        review = ReviewRow("votes", "yes", "{}", some(10))
+        pending = await desk.decision("silent")
+        assert (pending.start, pending.end, pending.state) == (5, 5, DecisionState.PENDING(review))
+        # A refusal binds the shortage at once. It has no review, whatever the proposal asked for.
+        assert await desk.decision("refused") == Decision(
+            "refused", 5, ("book", "refused"), "no", DecisionState.DIRECT(), 5
+        )
+
+        desk.vote("voted", "expired")
+        desk.vote("null", "expired", body="null")
+        await desk.cut(14)
+        # At its timeout a review takes no vote, not even one for the label expired.
+        desk.vote("tie", "yes")
+        desk.vote("same", "expired")
+        await desk.cut(15)
+        desk.vote("silent", "yes")
+        await desk.cut(16)
+        voted, expired = ResolutionEvidence.VOTED, ResolutionEvidence.EXPIRED()
+        for name, evidence, end in (
+            ("voted", voted("expired"), 14),
+            ("null", voted("null"), 14),
+            ("tie", expired, 15),
+            ("same", expired, 15),
+            ("silent", expired, 15),
+        ):
+            state = DecisionState.RESOLVED((review, evidence))
+            assert await desk.decision(name) == Decision(name, 5, ("book", name), "expired", state, end), name
+        assert await desk.balance("cap/x") == 1
+
+    drive(scenario)
+
+
+REVIEWED = ReviewRow("votes", "yes", '{"id":"A"}', NONE)
+RESOLVED = DecisionState.RESOLVED
+STATES = {
+    "direct": (DecisionState.DIRECT(), None, None),
+    "pending": (DecisionState.PENDING(REVIEWED), "votes", None),
+    "voted": (
+        RESOLVED((REVIEWED, ResolutionEvidence.VOTED('{"outcome":"expired"}'))),
+        "votes",
+        '{"outcome":"expired"}',
+    ),
+    "null": (RESOLVED((REVIEWED, ResolutionEvidence.VOTED("null"))), "votes", "null"),
+    "expired": (RESOLVED((REVIEWED, ResolutionEvidence.EXPIRED())), "votes", None),
+}
+
+
+def bound(epoch):
+    """One decision in every state, as the dataflow returns it."""
+    rows = [
+        Update(("book", name), Decision(name, 5, ("book", name), '"late"', state, epoch), time=epoch)
+        for name, (state, _, _) in STATES.items()
+    ]
+    return {"bindings": rows}
+
+
+def test_the_mirror_gets_a_proof_only_from_a_vote():
+    db = AsyncMock()
+    asyncio.run(publish(db, 9, bound(9)))
+    values = db.execute.call_args.args[1]
+    rows = {row[2]: row for row in zip(*[iter(values)] * 15, strict=True)}
+    for name, (_, source, proof) in STATES.items():
+        reviewed = ("yes", '{"id":"A"}') if source else (None, None)
+        status = name if name in ("direct", "pending") else "resolved"
+        assert rows[name][4:] == ('"late"', name, 5, name, source, *reviewed, status, proof, 9, None), name
+
+
+def test_json_null_and_sql_null_differ_in_the_views(mz):
+    from psycopg.conninfo import make_conninfo
+
+    from mz_workflows_runtime.deployment import prepare
+    from tests.reference.db import scratch
+
+    async def fill(url):
+        async with await connect(url) as conn:
+            await publish(conn, 9, bound(9))
+
+    with scratch(mz) as db:
+        prepare(db)
+        asyncio.run(fill(make_conninfo(mz, dbname=db.info.dbname)))
+        rows = db.execute("SELECT row_key,status,source,resolution::text FROM mw.final_bindings").fetchall()
+        assert {key: rest for key, *rest in rows} == {
+            "direct": ["direct", None, None],
+            "pending": ["pending", "votes", None],
+            "voted": ["resolved", "votes", '{"outcome":"expired"}'],
+            "null": ["resolved", "votes", "null"],
+            "expired": ["resolved", "votes", None],
+        }
+        assert db.execute("SELECT request FROM mw.pending_decisions").fetchall() == [({"id": "A"},)]
+
+
+@pytest.mark.parametrize(
+    "shortage, review, expected, expires",
+    [
+        (NONE, NONE, DecisionState.DIRECT(), False),
+        (some(Shortage("null", NONE)), NONE, DecisionState.DIRECT(), False),
+        (
+            NONE,
+            some(ReviewTerms("votes", "yes", NONE)),
+            DecisionState.PENDING(ReviewRow("votes", "yes", "row", NONE)),
+            False,
+        ),
+        (
+            some(Shortage("null", some(90))),
+            some(ReviewTerms("votes", "yes", some(7))),
+            DecisionState.PENDING(ReviewRow("votes", "yes", "row", some(7))),
+            True,
+        ),
+    ],
+    ids=["bare", "shortage", "review", "everything"],
+)
+def test_the_installed_program_keeps_what_a_proposal_leaves_out(shortage, review, expected, expires):
+    """The review gains the driver row on its way from a staged proposal to a decision."""
+
+    async def run():
+        async with server(engine.program(1), engine.INPUTS) as db:
+            await db.advance(
+                [
+                    ("bindings", Update("requests", ("book", "@book"))),
+                    ("final_names", Update("book")),
+                    ("rows", Update(("requests", "A"), "row")),
+                    ("slots", Update(1)),
+                ]
+            )
+            root = Handle.ROOT_HANDLE()
+            await db.stage(
+                [
+                    ("proposal", Update((1, 1), (1, root, DecisionSite("X", 1, shortage, review)))),
+                    ("item", Update((1, 1), (2, root, (1, "1")))),
+                    ("branch", Update((1, 1), (3, root, ("expired", "0")))),
+                    ("end", Update((1, 1), (4, root, EndSite(Question.ROOT("book"), CallEnd.DECIDED(), 0)))),
+                ]
+            )
+            await db.advance(pulse("finish", (1, 1), (1, 4), 2))
+            assert not await db.peek("invalid", 2)
+            [row] = await db.peek("bindings", 2)
+            found = Decision(*checked(DECISION, row.value))
+            assert found == Decision("X", 2, ("book", "A"), "1", expected, 2)
+            # The timeout counts from the admission.
+            await db.advance([], 9)
+            [row] = await db.peek("bindings", 9)
+            late = Decision(*checked(DECISION, row.value))
+            if expires:
+                state = DecisionState.RESOLVED((expected.payload, ResolutionEvidence.EXPIRED()))
+                assert late == found._replace(value="0", state=state, end=9)
+            else:
+                assert late == found
+
+    asyncio.run(run())
 
 
 def test_desk_withdrawal_and_vote_tie(mz):
@@ -439,7 +697,7 @@ def test_page_eligibility(keys):
                     *(("members", Update(owner, (key, i, len(keys)))) for i, key in enumerate(keys, 1)),
                 ]
             )
-            expected = [Update((1, 1), (owner, ("review", "payload")))] if keys == ["x", "y"] else []
+            expected = [Update((1, 1), evaluation(owner, "payload"))] if keys == ["x", "y"] else []
             assert await db.peek("assigned", 1) == expected
 
     asyncio.run(run())

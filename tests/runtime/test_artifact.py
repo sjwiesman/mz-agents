@@ -6,17 +6,34 @@ import pytest
 from google.protobuf.json_format import ParseDict
 
 from mz_workflows_contracts import ContractError, application_id, digest, encode_application
+from mz_workflows_contracts.application_pb2 import RuleSettings
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError
+from mz_workflows_contracts.rules_pb2 import Rules
 from mz_workflows_contracts.schema_pb2 import Schema
-from mz_workflows_runtime.codec import Update, checked
+from mz_workflows_runtime.codec import NONE, Tagged, Update, checked, optional, some
 from mz_workflows_runtime.deployment import install, load, registration
 from mz_workflows_runtime.evidence import Policy, final_values
+from mz_workflows_runtime.identities import Account, Rate, RuleFact
+from mz_workflows_runtime.inputs import Outcome
 from mz_workflows_runtime.install import adapter
 from mz_workflows_runtime.providers import finding
+from mz_workflows_runtime.rules import (
+    CALL_ENDS,
+    Compiled,
+    ConditionTerm,
+    OnFailure,
+    Operand,
+    PostingChange,
+    PostingEvent,
+    PostingRule,
+    Rule,
+    SizeTerm,
+    live,
+)
 from mz_workflows_runtime.values import from_sql
 from tests.contracts.test_contracts import named
-from tests.contracts.vectors import application
+from tests.contracts.vectors import application, fixture
 
 
 def deployed():
@@ -53,19 +70,19 @@ def test_registration():
             ("local_names", Update("reserve")),
             ("inverses", Update("charge$compensate", ("charge", "null"))),
             ("lookups", Update("charge", 30_000)),
-            ("capabilities", Update((0, "charge"), (1, -1))),
-            ("capabilities", Update((0, "charge$compensate"), (0, -1))),
-            ("capabilities", Update((0, "purchase"), (0, -1))),
-            ("capabilities", Update((0, "reserve"), (1, -1))),
-            ("capabilities", Update((1, "available"), (0, 30_000))),
-            ("capabilities", Update((1, "model"), (0, -1))),
-            ("constants", Update("", 1)),
+            ("actions", Update("charge", 1)),
+            ("actions", Update("charge$compensate", 0)),
+            ("actions", Update("purchase", 0)),
+            ("actions", Update("reserve", 1)),
+            ("observables", Update("available", some(30_000))),
+            ("observables", Update("model", NONE)),
+            ("constants", Update(RuleFact.UNIT(), 1)),
             ("tracked", Update("app.accounts")),
             ("tracked", Update("app.batches")),
             ("tracked", Update("app.orders")),
-            ("pools", Update("app.accounts", ("limit", "credit/", "app.accounts.limit_cents/"))),
-            ("pools", Update("app.limits", ("limit", "room/", "app.limits.ceiling/"))),
-            ("pools", Update("app.limits", ("price", "room/", "app.limits.price/"))),
+            ("pools", Update("app.accounts", ("limit", "credit", "limit_cents"))),
+            ("pools", Update("app.limits", ("limit", "room", "ceiling"))),
+            ("pools", Update("app.limits", ("price", "room", "price"))),
             ("sample_sources", Update("stock", "available")),
             ("final_names", Update("admit")),
             ("final_names", Update("screen")),
@@ -133,11 +150,11 @@ def test_what_a_person_found_out():
         change = finding(app, ("by_hand", Update((name, "op"), (happened, text, undo))))
         return change and change[1]
 
-    assert found("charge", 1, '"receipt"') == Update("op", (1, '"receipt"'))
-    assert found("charge", 0, "no such card") == Update("op", (0, "no such card"))
+    assert found("charge", 1, '"receipt"') == Update("op", Outcome.SUCCESS('"receipt"'))
+    assert found("charge", 0, "no such card") == Update("op", Outcome.REFUSAL("no such card"))
     assert found("charge", 1, "7") is None
-    assert found("charge", 1, "null", undo=1) == Update("op", (1, "null"))
-    assert found("charge$compensate", 1, "null") == Update("op", (1, "null"))
+    assert found("charge", 1, "null", undo=1) == Update("op", Outcome.SUCCESS("null"))
+    assert found("charge$compensate", 1, "null") == Update("op", Outcome.SUCCESS("null"))
     assert found("charge$compensate", 1, '"receipt"') is None
 
 
@@ -173,3 +190,130 @@ def test_record_shapes():
     for bad in (None, ("a", 1), ("a", 2, (7, "")), ("a", True, (7, "")), ("a", 1, [7, ""]), (1, 1, (7, ""))):
         with pytest.raises(ValueError, match="shape"):
             checked(shape, bad)
+
+
+FACT, BALANCE, WAIT, REFUSE = Operand.FACT_VALUE, Operand.BALANCE, OnFailure.WAIT(), OnFailure.REFUSE()
+GRANT, HELD, (DONE, FAILED) = PostingEvent.ON_GRANT(), PostingEvent.WHILE_HELD(), CALL_ENDS
+
+
+def pool(name: str, key: str) -> Tagged:
+    return Account.POOL_USE((name, key))
+
+
+def counter(name: str, key: str) -> Tagged:
+    return Account.COUNTER_USE((name, key))
+
+
+def count(name: str, key: str) -> Tagged:
+    return RuleFact.SAMPLED_COUNT((name, key))
+
+
+def condition_term(
+    number: int, operand: Tagged, units: int, on_failure: Tagged, taking: tuple[str, str] | None = None
+) -> Tagged:
+    return Rule.TESTS(ConditionTerm(number, operand, units, on_failure, optional(taking)))
+
+
+def size(number: int, fact: Tagged, units: int) -> Tagged:
+    return Rule.SIZES(SizeTerm(number, fact, units, NONE))
+
+
+def posts(
+    event: Tagged, account: Tagged, units: int, rate: Tagged, change: PostingChange, lasts: int | None = None
+) -> Tagged:
+    return Rule.POSTS(PostingRule(event, account, units, rate, change(), optional(lasts)))
+
+
+def test_policy_rows():
+    """The exact rows that the engine receives, in their order. policies.json says what they mean."""
+    compiler = deployed().compiler
+
+    def rules(name):
+        return ParseDict(fixture("rules")["valid"][name], Rules())
+
+    estimate = rules("an estimate, a live limit and a failure count")
+    assert compiler.call(estimate, RuleSettings(defer_ms=5, reserve_after_ms=0)) == Compiled(
+        5,
+        some(0),
+        (
+            condition_term(0, FACT(RuleFact.UNIT()), -120, WAIT),
+            condition_term(0, FACT(live("app.limits", "price", "EUR")), 1, WAIT),
+            condition_term(1, FACT(RuleFact.UNIT()), -98_000, WAIT),
+            condition_term(1, BALANCE(pool("tokens", "support")), 1, WAIT),
+            posts(HELD, pool("tokens", "support"), 2_000, Rate.PRICED_AT(RuleFact.UNIT()), PostingChange.RAISES),
+            posts(DONE, pool("tokens", "support"), 2_000, Rate.REPORTED_USAGE(), PostingChange.RAISES, 60_000),
+            posts(
+                FAILED, counter("failures", "support"), 1, Rate.PRICED_AT(RuleFact.UNIT()), PostingChange.RAISES, 5_000
+            ),
+            posts(FAILED, pool("tokens", "support"), 2_000, Rate.REPORTED_USAGE(), PostingChange.RAISES, 60_000),
+        ),
+    )
+    trade = rules("a trade moves two sides of a priced pool")
+    assert compiler.decision(trade, RuleSettings(wait=True)) == Compiled(
+        0,
+        NONE,
+        (
+            condition_term(0, FACT(live("app.limits", "ceiling", "ABC/buy")), -1, WAIT),
+            condition_term(0, FACT(live("app.limits", "price", "ABC/buy")), 20, WAIT),
+            condition_term(0, BALANCE(pool("room", "ABC/buy")), 1, WAIT),
+            size(1, live("app.limits", "price", "ABC/buy"), 1),
+            size(2, live("app.limits", "price", "ABC/sell"), 20),
+            posts(
+                GRANT,
+                pool("room", "ABC/buy"),
+                20,
+                Rate.PRICED_AT(live("app.limits", "price", "ABC/buy")),
+                PostingChange.FOLLOWS_PRICE,
+            ),
+            posts(
+                GRANT,
+                pool("room", "ABC/sell"),
+                -20,
+                Rate.PRICED_AT(live("app.limits", "price", "ABC/sell")),
+                PostingChange.FOLLOWS_PRICE,
+            ),
+        ),
+    )
+    bought = rules("an assignment stays within what was bought")
+    assert compiler.decision(bought, RuleSettings()) == Compiled(
+        0,
+        NONE,
+        (
+            condition_term(0, FACT(RuleFact.UNIT()), 300, REFUSE),
+            condition_term(0, BALANCE(counter("bought", "c1/original")), -1, REFUSE),
+            condition_term(0, BALANCE(pool("placed", "c1/original")), 1, REFUSE),
+            condition_term(1, FACT(live("app.accounts", "limit_cents", "ann")), -1, REFUSE),
+            condition_term(1, FACT(live("app.limits", "price", "EUR")), 300, REFUSE),
+            condition_term(1, BALANCE(pool("credit", "ann")), 1, REFUSE),
+            size(2, live("app.limits", "price", "EUR"), 300),
+            posts(
+                GRANT,
+                pool("credit", "ann"),
+                300,
+                Rate.PRICED_AT(live("app.limits", "price", "EUR")),
+                PostingChange.RAISES,
+            ),
+            posts(
+                PostingEvent.ON_REFUSAL(0),
+                pool("credit", "ann"),
+                -1,
+                Rate.PRICED_AT(RuleFact.UNIT()),
+                PostingChange.LOWERS,
+            ),
+        ),
+    )
+    stock = rules("a take keeps a reserve")
+    limit = 10**15
+    assert compiler.allocation(stock, RuleSettings(), applied=True) == Compiled(
+        0,
+        NONE,
+        (
+            condition_term(0, FACT(RuleFact.UNIT()), 10, REFUSE),
+            condition_term(0, FACT(count("stock", "drive")), -1, REFUSE),
+            condition_term(0, BALANCE(pool("stock", "drive")), 1, REFUSE),
+            condition_term(1, FACT(RuleFact.UNIT()), limit, REFUSE, ("stock", "drive")),
+            condition_term(1, FACT(count("stock", "drive")), -1, REFUSE, ("stock", "drive")),
+            condition_term(1, BALANCE(pool("stock", "drive")), 1, REFUSE, ("stock", "drive")),
+            posts(GRANT, pool("stock", "drive"), limit, Rate.PRICED_AT(RuleFact.UNIT()), PostingChange.RAISES),
+        ),
+    )

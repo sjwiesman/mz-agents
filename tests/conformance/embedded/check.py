@@ -24,7 +24,8 @@ from websockets.exceptions import ConnectionClosed
 
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from tests.conformance.embedded.reference import app
-from tests.conformance.standalone.check import OUTPUT, RUNTIME, URL, running
+from tests.conformance.standalone.check import RUNTIME, Command
+from tests.conformance.standalone.scenarios import OUTPUT, URL
 from tests.protocol import traces
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -142,7 +143,7 @@ async def check_live(name: str, directory: Path) -> None:
                 if install.returncode is None:
                     install.kill()
                     await install.wait()
-            async with running(url) as (address, runtime), launched(name, artifact, address) as worker:
+            async with Command(RUNTIME).start(url) as (address, runtime), launched(name, artifact, address) as worker:
                 await expect(db, worker, [("A", 8), ("B", 0)], START)
                 db.execute("UPDATE app.rates SET price = 5 WHERE zone = 'West'")
                 await expect(db, worker, [("A", 10), ("B", 0)], STEP)

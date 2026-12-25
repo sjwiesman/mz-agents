@@ -11,8 +11,9 @@ from random import Random
 import pytest
 
 from mz_workflows.sdk.rules import Check, Counter, Pool, Test, require, wait_for
-from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.codec import Update, present
 from mz_workflows_runtime.programs import source
+from mz_workflows_runtime.rules import PostingEvent
 from mz_workflows_runtime.server import server
 
 from .serial import INPUTS, LEDGER, Desk, Serial, View, request, run
@@ -516,7 +517,8 @@ def test_withdrawing_gives_up_the_place():
 def test_conflicted_request_moves_nothing(firm, channel):
     """A request that must start over neither holds a place nor pays a penalty. One unit is free."""
     # A request that waits reserves its units. One that is refused loses them as a penalty.
-    cause = "(2, 0)" if firm else "(1, 0)"
+    cause = "0 inject Refused" if firm else "() inject Reserved"
+    failure = "() inject Refuse" if firm else "() inject Wait"
     program = f"""
     let asks = input "asks" : (int, int);
     let claims = input "claims" : (int, int);
@@ -525,10 +527,12 @@ def test_conflicted_request_moves_nothing(firm, channel):
     let answer = call decide {{
         asks = asks, blocked = asks | filter((_, _) -> 0) | map((i, _) -> (i, ())),
         facts = asks | map((_, _) -> (0, 1)) | distinct,
-        balances = asks | map((_, _) -> ((0, 0), 1)) | distinct,
-        fact_terms = needs | map((i, _) -> (i, (0, {firm}, 0, -2))) + (needs | map((i, n) -> (i, (0, {firm}, 0, n)))),
-        account_terms = needs | map((i, _) -> (i, (0, {firm}, 0, 1))),
-        moves = (needs | map((i, n) -> (i, ((0, 0), 0, 0, n)))) + (needs | map((i, n) -> (i, ({cause}, 0, 0, n)))),
+        balances = asks | map((_, _) -> ((0, () inject High), 1)) | distinct,
+        fact_terms = needs | map((i, _) -> (i, (0, {failure}, 0, -2)))
+            + (needs | map((i, n) -> (i, (0, {failure}, 0, n)))),
+        account_terms = needs | map((i, _) -> (i, (0, {failure}, 0, 1))),
+        moves = (needs | map((i, n) -> (i, (() inject Granted, 0, () inject High, n))))
+            + (needs | map((i, n) -> (i, ({cause}, 0, () inject High, n)))),
         claims = claims, absence = claims | filter((_, _) -> 0), contests = contests | map((r, i) -> (r, (i, 0))),
         tentative = asks | filter((_, _) -> 0) | map((i, _) -> (i, ())),
         reservers = asks | map((i, _) -> (i, ())), lasting = asks | filter((_, _) -> 0)
@@ -651,7 +655,7 @@ def drive(serial, work, until):
                 values[channel].append(row.value)
             defer, _, reserve, timeout = values["asks"][0]
             tests = [(kind, *v) for kind in ("fact", "account") for v in values[f"{kind}_terms"]]
-            serial.asks[name] = defer, 0, tests, values["posts"], None if reserve < 0 else reserve, timeout
+            serial.asks[name] = defer, 0, tests, values["posts"], present(reserve), timeout
             ends[name] = duration
         done = [(k, "done", 0) for k, (_, at) in serial.decided.items() if at + ends[k] == t]
         serial.step(t, done)
@@ -743,7 +747,11 @@ def test_random_policies_against_serial_execution():
             await desk.close()
             reserved += len(desk.serial.reserving)
             penalties += sum(
-                any(row.value[0] == "refuse" for channel, row in desk.rows[name] if channel == "posts")
+                any(
+                    PostingEvent.of(row.value[0]) is PostingEvent.ON_REFUSAL
+                    for channel, row in desk.rows[name]
+                    if channel == "posts"
+                )
                 for name, (verdict, _) in desk.serial.decided.items()
                 if verdict == "refused" and name not in before
             )

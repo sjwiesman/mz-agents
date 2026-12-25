@@ -131,7 +131,10 @@ class Server:
 
 
 async def point(db: Server, name: str, epoch: int, key: Term) -> Term | None:
-    """An indexed answer is absent or has exactly one copy at the retained pin."""
+    """An indexed answer is absent or has exactly one copy at the retained pin.
+
+    None means that no row matched. A row that holds an absent option comes back as codec.NONE.
+    """
     rows = await db.peek(name, epoch, key)
     if not rows:
         return None

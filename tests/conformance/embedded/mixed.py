@@ -31,7 +31,8 @@ from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import VERSION
 from tests.conformance.embedded.async_shipping import shipping
 from tests.conformance.embedded.check import ROOT, START, STEP, scratch
-from tests.conformance.standalone.check import OUTPUT, POOLS, RUNTIME
+from tests.conformance.standalone.check import RUNTIME
+from tests.conformance.standalone.scenarios import OUTPUT, POOLS
 
 # Each takes an artifact, an address and the log of its carrier.
 WORKERS = {

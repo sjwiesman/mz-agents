@@ -66,26 +66,45 @@ let members = single_members + (page_keys(((fn, k), size), id) * complete_pages(
 -- reply in that batch a number, its ticket. All answers for page P share
 -- one ticket. The pin records the time of the data the worker read.
 --
---   proposals_in    ticket -> Proposal with pin, size and review terms
+--   proposals_in    ticket -> Proposal with pin, size, shortage and review
 --   results         ticket -> (page position, encoded answer)
 --   Entry           one business key and its alternatives
 --
 -- Ticket 3 can be reused at another cut. A later review cites the
--- admission ID, a lasting identifier for this proposal. Body preserves
+-- admission ID, a lasting identifier for this proposal. An entry preserves
 -- who asked and on what terms even if the driver subsequently changes.
 struct BusinessKey = { workflow: Text, key: Text };
 
+-- A proposal with rules says what to bind if there are too few seats. It can
+-- also set a deadline, when it gives up and binds that answer. The deadline is
+-- part of the shortage, so giving up always leaves something to bind.
+--
 -- A proposal can hold what it takes until a reviewer votes. Its source names
--- the input where the vote will appear. At its deadline a proposal gives up
--- and binds the shortage. A review that lasts longer than timeout expires. Zero
--- means neither can happen.
-struct Review = { source: Text, accept: Text, request: Text };
+-- the input where the vote will appear, and request is the driver row that the
+-- reviewer sees. A review that lasts longer than its timeout expires.
+--
+--   proposal                     shortage                      review
+--   bind 1 whatever happens      None                          None
+--   seat, or "full"              Some ("full", None)           None
+--   seat, or "full" from 90 on   Some ("full", Some 90)        None
+--   seat after a vote            Some ("full", None)           Some (votes, yes, row, None)
+--   the same, for 10 ms          Some ("full", None)           Some (votes, yes, row, Some 10)
+struct Shortage = { answer: Json, deadline: Option(Millis) };
+struct Review = { source: Text, accept: Text, request: Json, timeout: Option(Millis) };
 struct Proposal = {
-    id: Text, pin: Epoch, size: int, review: Review, shortage: Text, deadline: Millis, timeout: Millis
+    id: Text, pin: Epoch, size: int, shortage: Option(Shortage), review: Option(Review)
 };
-struct Body = { owner: Owner, review: Review };
+
+-- Enums match by shape, and these two have the shape of the options above. No
+-- rule uses their variants. They give the planner a name to print. It would
+-- make one up otherwise, and declare it elsewhere once it reads its own output.
+enum OptionalShortage = NoShortage | HasShortage Shortage;
+enum OptionalReview = NoReview | HasReview Review;
+
+-- An entry keeps the answer of the shortage. Its deadline becomes a part of the
+-- bid in section 4.
 struct Entry = {
-    key: BusinessKey, id: Text, body: Body, success: Json, shortage: Text, pending: int, timeout: Millis
+    key: BusinessKey, id: Text, owner: Owner, success: Json, shortage: Option(Json), review: Option(Review)
 };
 let proposals_in = wire_proposals;
 let results = wire_results;
@@ -113,8 +132,8 @@ let answers_by_position = results | map((t, (pos, v)) -> ((t, pos), v));
 -- against the proposed size before exposing any entries. The count relies
 -- on one result per declared position from the trusted projection.
 let matched_results = positions_by_ticket | join(answers_by_position, ((t, _), ((o, p : Proposal, k), v)) ->
-    (t, Entry { key = k, id = p.id, body = (o, p.review), success = v, shortage = p.shortage,
-        pending = (p.review.source len, 0) gt, timeout = p.timeout }));
+    (t, Entry { key = k, id = p.id, owner = o, success = v, review = p.review,
+        shortage = p.shortage map_variant Some (s : Shortage -> s.answer) }));
 
 --   sizes         ticket -> number of matched results
 --   whole         ticket -> () when that count equals the declared size
@@ -155,8 +174,8 @@ let new_parts = (new_entries | map((t, v) -> (t, v inject Answer)))
     + (wire_branches | map((t, v) -> (t, v inject Branch)))
     + (checks | map((g, (t, _)) -> (t, g inject Saw)))
     + (negatives | map((t, v) -> (t, v inject Missed)))
-    + (proposals_in | filter((_, p : Proposal) -> (p.deadline, 0) gt)
-        | map((t, p : Proposal) -> (t, p.deadline inject Deadline)));
+    + (proposals_in(t, Proposal { shortage = Some(Shortage { deadline = Some(at), .. }), .. }) |- (t, at)
+        | map((t, at) -> (t, at inject Deadline)));
 let parts = (waiting_parts(b, v) * !changed_bids(b, _) |- (b, v)) + (new_parts(t, v) * new_bids(t, b) |- (b, v));
 
 -- branches carries the alternatives written by the original workflow.
@@ -171,14 +190,18 @@ let branches = parts(b, Branch(v)) |- (b, v);
 -- confirmed gone. A source that is loading confirms nothing.
 --
 --   waiting_since   owner -> time of its first bid
---   bid_line        bid -> (arrival, deferral, reserve delay)
+--   bid_line        bid -> QueueEntry
+--
+-- A bid without rules never has to wait. It takes the place of its arrival.
 var waiting_since : (Owner, Millis);
-let bidders = entries | map((b, v : Entry) -> (v.body.owner, b)) | distinct;
+let bidders = entries | map((b, v : Entry) -> (v.owner, b)) | distinct;
 let first_bids = bidders(o, b) * !waiting_since(o, _) |- (o, b) | map((o, b : Bid) -> (o, b.at)) | distinct;
 let bidding_since = waiting_since + first_bids;
 let bid_since = bidders | join(bidding_since, (_, (b, t)) -> (b, t));
-let bid_line = (bid_since | join(policies_asked, (b, (t, p : Policy)) -> (b, (t, p.defer_ms, p.reserve_ms))))
-    + (bid_since(b, t) * !policies_asked(b, _) |- (b, (t, 0, 0)));
+let bid_line = (bid_since | join(policies_asked, (b, (arrival, p : Policy)) ->
+        (b, QueueEntry { arrival, defer_ms = p.defer_ms, reserve_ms = p.reserve_ms })))
+    + (bid_since(b, arrival) * !policies_asked(b, _) |- (b, arrival)
+        | map((b, arrival) -> (b, QueueEntry { arrival, defer_ms = 0, reserve_ms = 0 inject Some })));
 let still_here = (bidding_since(o, _) * ?present(o, _) |- (o, ()))
     + (bidding_since | map((o : Owner, _) -> (o.workflow, o)) | join(blocked_drivers, (_, (o, _)) -> (o, ()))) | distinct;
 set waiting_since = bidding_since(o, t) * ?still_here(o, _) * !bound_drivers(o, _) |- (o, t);
@@ -187,25 +210,38 @@ set waiting_since = bidding_since(o, t) * ?still_here(o, _) * !bound_drivers(o, 
 --
 -- Suppose admission X reserved a seat subject to a review. choices maps
 -- (review source, X, label) to the result. A vote must be unique
--- and ready and select a stored label. Keep its entire body as evidence.
+-- and ready and select a stored label.
 --
 --   review_ends   X -> when its review times out
 --   timed_out     X -> () from that time on
+--   resolutions   X -> Resolution
 --
 -- A timeout selects the label expired without a vote. It wins over a vote at
--- the same time.
+-- the same time. A reviewer can select expired too, so the label does not say
+-- which of them happened. The evidence does, and a vote keeps its entire body.
+--
+--   X was admitted at 5 with a timeout of 10. Its release for expired is "late".
+--
+--   what happens             label     result    evidence
+--   votes yes at 12          yes       "sold"    Voted {"outcome":"yes"}
+--   votes expired at 12      expired   "late"    Voted {"outcome":"expired"}
+--   votes yes at 15          expired   "late"    Expired
+--   nobody votes             expired   "late"    Expired
+enum ResolutionEvidence = Voted Json | Expired;
+struct Resolution = { label: Text, result: Json, evidence: ResolutionEvidence };
 struct ChoiceKey = { source: Text, admission: Text, label: Text };
 var choices : (ChoiceKey, Json);
 var review_ends : (Text, Millis);
 let timed_out = review_ends | delay((_, at) -> (at)) | map((id, _) -> (id, ()));
 let votes = labels | join(authoritative, ((s, id), ((label, body), _)) -> ((s, id, label), body));
-let voted = votes | join(choices, ((_, id, label), (body, result)) -> (id, (label, result, body)));
+let voted = votes | join(choices, ((_, id, label), (body, result)) ->
+    (id, Resolution { label, result, evidence = body inject Voted }));
 let old_choices = choices | map(((s, id, label), v) -> (id, (s, label, v)));
 let resolutions = (voted(id, v) * !timed_out(id, _) |- (id, v))
-    + (old_choices | join(timed_out, (id, ((_, label, v), _)) -> (id, (label, v, "")))
-        | filter((_, (label, _, _)) -> (label, "expired") eq));
+    + (old_choices | join(timed_out, (id, ((_, label, v), _)) -> (id, (label, v)))
+        | filter((_, (label, _)) -> (label, "expired") eq)
+        | map((id, (label, result)) -> (id, Resolution { label, result, evidence = () inject Expired })));
 
---   resolutions   X -> (label, selected result, vote body)
 --   resolved      X -> ()
 --
 -- Remove all choices of X together. A later edit to the vote cannot select
@@ -227,13 +263,20 @@ let remaining_choices = old_choices - (old_choices(id, v) * resolved(id, _) |- (
 --   decision on entry        taken_keys      published this cut
 --   Pending, no vote             yes                 no
 --   Pending, resolving           yes                 yes
---   Final or Resolved            yes                 yes
+--   Direct or Resolved           yes                 yes
 --
 -- A pending record stores the proposed success value. Publication waits for
 -- the vote, which can choose a different value.
-enum DecisionStatus = Pending | Final | Resolved Json;
+--
+--   variant    lane   payload            the value is final
+--   Direct        0   ()                 yes. Nobody was asked to review it
+--   Pending       1   Review             no
+--   Resolved      2   Review, evidence   yes
+--
+-- end is when the decision got into this state.
+enum DecisionState = Direct | Pending Review | Resolved (Review, ResolutionEvidence);
 struct Decision = {
-    id: Text, start: Millis, body: Body, value: Json, status: DecisionStatus, end: Millis
+    id: Text, start: Millis, owner: Owner, value: Json, state: DecisionState, end: Millis
 };
 var decisions : (BusinessKey, Decision);
 
@@ -241,8 +284,9 @@ var decisions : (BusinessKey, Decision);
 -- the next decisions state exists. Readers of absence must account for them.
 let taken_keys = decisions | map((k, _) -> (k, ()));
 let closed_keys = decisions(k, Decision { id, .. }) * resolved(id, _) |- (k, ());
-let published = (decisions | filter((_, d : Decision) -> (d.status, () inject Pending) ne)
-    | map((k, _) -> (k, ()))) + closed_keys;
+let final_decisions = decisions | filter((_, d : Decision) ->
+    d.state match (Direct (_ -> 1), Pending (_ -> 0), Resolved (_ -> 1)));
+let published = (final_decisions | map((k, _) -> (k, ()))) + closed_keys;
 
 --   claims    business key -> bid that would bind it
 --   absence   business key -> bid that read it as missing
@@ -280,6 +324,7 @@ let possible = contenders(b, ()) * !conflicts(b, _) |- (b, ());
 --   overdue          bids whose deadline has come
 --   decision_line    request -> arrival plus deferral
 --   decision_rules   request -> one of its rules
+--   bids_due         requests that hold their place by now
 --   left_bids        bids that wait for a rule or a price
 --
 -- At its deadline a bid trades its rules for one that always fails. It is
@@ -288,11 +333,12 @@ let overdue = parts(b, Deadline(at)) |- (b, at) | delay((_, at) -> (at)) | map((
 let decision_rules = (policies_asked(b, policy) * possible(b, _) * !overdue(b, _) |- (b, policy)
         | flatmap((b, p : Policy) -> (b, p.terms) cap_list) | map((b, rule) -> (b inject Proposed, rule)))
     + (possible(b, _) * overdue(b, _) |- (b, ()) | map((b, _) -> (b inject Proposed,
-        Rule { part = 0, condition = 0, name = "", units = 1, event = "refuse", rate = "", lasts = 0 })));
+        ConditionTerm { condition = 0, operand = () inject Unit inject FactValue, units = 1, on_failure = () inject Refuse,
+            taking = (Partition { pool = "", key = "" }, 0) branch Option map_variant None (_ -> ()) } inject Tests)));
 let possible_line = bid_line(b, v) * possible(b, _) |- (b, v);
-let decision_line = possible_line | map((b, (t, defer, _)) -> (b inject Proposed, (t, defer) add));
-let bids_due = possible_line | filter((_, (_, _, after)) -> (after, 0) ge)
-    | delay((_, (t, _, after)) -> ((t, after) add)) | map((b, _) -> (b inject Proposed, ()));
+let decision_line = possible_line | map((b, q : QueueEntry) -> (b inject Proposed, (q.arrival, q.defer_ms) add));
+let bids_due = possible_line(b, QueueEntry { arrival, reserve_ms = Some(after), .. }) |- (b, (arrival, after))
+    | delay((_, (arrival, after)) -> ((arrival, after) add)) | map((b, _) -> (b inject Proposed, ()));
 let paying = ruling::granted(Proposed(b), _) |- (b, ());
 let losses = ruling::refused(Proposed(b), _) |- (b, ());
 let unpriced_bids = ruling::unknown(Proposed(b), _) |- (b, ());
@@ -310,97 +356,95 @@ let decision_time = decided_at - (decided_at | delay((_, (_, (t))) -> ((t, 1) ad
 -- 8. What survives the cut?
 --
 --   paid_entries       winning business keys whose rules pass
+--   pending_entries    those that wait for a vote, as (admission, success, Review)
 --   pending_ids        request -> admission awaiting review
---   decision_posts     ((account, price), (units, duration)) that count now
+--   decision_posts     PostingKey -> (units, optional duration) that count now
 --   decision_holds     admission -> (account, amount) held until the vote
---   decision_endings   admission -> postings for the ways it can end
+--   decision_endings   admission -> EndPosting for each way it can end
 --
 -- A refused bid can post too. Its penalty names the condition that failed,
 -- so a request refused only for its earlier strikes adds no strike.
 let paid_entries = entries(b, proposal) * paying(b, _) |- (b, proposal);
-let pending_ids = paid_entries | filter((_, p : Entry) -> (p.pending, 1) eq)
-    | map((b, p : Entry) -> (b inject Proposed, p.id inject Review));
-let happened = (paying | map((b, _) -> ((b inject Proposed, (0, 0)), ())))
-    + (ruling::failed | map((p, c) -> ((p, (2, c)), ())));
-let decision_posts = terms::postings
-    | filter((_, (rule : Rule, _)) -> ((rule.event, "grant") eq, (rule.event, "refuse") eq) any)
-    | map((p, (rule : Rule, _)) -> ((p, ((rule.event, "grant") eq, (0, 0), (2, rule.condition)) select),
-        ((rule.name, rule.rate), (rule.units, rule.lasts))))
+let pending_entries = paid_entries(b, Entry { id, success, review = Some(review), .. }) |- (b, (id, success, review));
+let pending_ids = pending_entries | map((b, (id, _, _)) -> (b inject Proposed, id inject Review));
+let happened = (paying | map((b, _) -> ((b inject Proposed, () inject Granted), ())))
+    + (ruling::failed | map((p, c) -> ((p, c inject Refused), ())));
+let decision_posts = (terms::postings(p, (PostingRule {
+            event = OnGrant(), account, units, rate = PricedAt(price), lasts, .. }, _))
+        |- ((p, () inject Granted), (PostingKey { account, price }, (units, lasts))))
+    + (terms::postings(p, (PostingRule {
+            event = OnRefusal(c), account, units, rate = PricedAt(price), lasts, .. }, _))
+        |- ((p, c inject Refused), (PostingKey { account, price }, (units, lasts))))
     | join(happened, (_, (post, _)) -> post);
-let decision_holds = terms::postings | filter((_, (rule : Rule, _)) -> (rule.event, "held") eq)
-    | join(pending_ids, (_, ((rule : Rule, n), h)) -> (h, (rule.name, n)));
-let decision_endings = terms::postings
-    | filter((_, (rule : Rule, _)) -> ((rule.event, "held") ne, (rule.event, "grant") ne, (rule.event, "refuse") ne) all)
-    | join(pending_ids, (_, ((rule, _), h)) -> (h, rule));
+let decision_holds = terms::postings(p, (PostingRule { event = WhileHeld(), account, .. }, n)) * pending_ids(p, h)
+    |- (h, (account, n));
+let decision_endings = terms::postings(p, (PostingRule { event = OnEnd(ending), account, units, rate, lasts, .. }, _))
+    * pending_ids(p, h) |- (h, EndPosting { ending, account, units, rate, lasts });
 
 -- An acceptance chooses the stored success. Each release label has its
 -- own stored alternative. The releases output stream (a tail) preserves
 -- alternatives for the application. Only remaining and newly installed
 -- choices can receive a vote next time.
-let pending_entries = paid_entries | filter((_, p : Entry) -> p.pending);
-
+--
 -- pending_entries gives each acceptance its proposed value. Both kinds of
 -- choice need a unique (source, ID, label) so one vote yields one outcome.
-let accept = pending_entries | map((_, p : Entry) ->
-    ((p.body.review.source, p.id, p.body.review.accept), p.success));
-let releases = branches | join(pending_entries, (_, ((label, v), p : Entry)) ->
-    ((p.body.review.source, p.id, label), v));
+let accept = pending_entries | map((_, (id, success, r : Review)) -> ((r.source, id, r.accept), success));
+let releases = branches | join(pending_entries, (_, ((label, v), (id, _, r : Review))) -> ((r.source, id, label), v));
 output "releases" = releases | map(((_, id, label), v) -> ((id, label), v));
 set choices = (remaining_choices | map((id, (s, label, v)) -> ((s, id, label), v)))
     + releases + accept;
 
 -- A review with a timeout ends that long after the grant.
-let new_ends = pending_entries | filter((_, p : Entry) -> (p.timeout, 0) gt)
-    | map((_, p : Entry) -> ((), (p.id, p.timeout)))
+let new_ends = pending_entries(_, (id, _, Review { timeout = Some(timeout), .. })) |- ((), (id, timeout))
     | join(decision_time, (_, ((id, timeout), now)) -> (id, (now, timeout) add));
 set review_ends = (review_ends(id, at) * !resolved(id, _) |- (id, at)) + new_ends;
 
 -- losses are proposals that a rule refused or whose deadline came. They bind
 -- the shortage immediately, even when success would have required review. Both
--- members of a page get the same time.
-let denied_entries = entries | join(losses, (_, (p : Entry, _)) ->
-    ((), (p.key, p.id, (p.body.owner, ("", "", "")), p.shortage, 0)));
+-- members of a page get the same time. A bid needs rules or a deadline to lose,
+-- and the relay accepts neither without a shortage.
+let denied_entries = entries(b, Entry { key, id, owner, shortage = Some(value), .. }) * losses(b, _)
+    |- ((), (key, id, owner, value))
+    | map((_, (key, id, owner, value)) -> ((), (key, id, owner, value, () inject Direct)));
 let successful = paid_entries | map((_, p : Entry) ->
-    ((), (p.key, p.id, p.body, p.success, p.pending)));
+    ((), (p.key, p.id, p.owner, p.success, p.review match (None (_ -> () inject Direct), Some (r -> r inject Pending)))));
 
---   denied_entries   shortage, with no review terms
+--   denied_entries   shortage, which nobody has to review
 --   successful       immediate and pending successes
 --   admitted         business key -> new Decision stamped at this cut
-let admitted = successful + denied_entries | join(decision_time, (_, ((k, id, body, value, pending), now)) ->
-    (k, Decision { id, start = now, body, value,
-        status = (pending, () inject Pending, () inject Final) select, end = now }));
+let admitted = successful + denied_entries | join(decision_time, (_, ((k, id, owner, value, state), now)) ->
+    (k, Decision { id, start = now, owner, value, state, end = now }));
 
 -- 9. Which time belongs on a resolved decision?
 --
 -- A vote can already exist when a choice first enters feedback. Derive the
 -- time from the resolution itself. There need be no worker return or new
--- source row then. Keep the admission's start and attach the vote as proof.
-let indexed_old = decisions | map((k, d : Decision) -> (d.id, (k, d.start, d.body)));
+-- source row then. Keep the admission's start and its review, and attach the
+-- evidence of how it ended.
+let indexed_old = decisions(k, Decision { id, start, owner, state = Pending(review), .. }) |- (id, (k, start, owner, review));
 
---   indexed_old      X -> (key, admission time, original body)
+--   indexed_old      X -> (key, admission time, owner, Review) while pending
 --   resolved_at      X -> ((), (resolution time))
 --   resolution_time  () -> that time
 --   finished         key -> reviewed Decision with the original start
 let resolved_at = resolved | lift;
 let resolution_time = resolved_at - (resolved_at | delay((_, (_, (t))) -> ((t, 1) add)))
     | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
-let finished = indexed_old | join(resolutions, (id, ((k, start, body), (_, result, proof))) ->
-    ((), (k, id, start, body, result, proof)))
-    | join(resolution_time, (_, ((k, id, start, body, value, proof), now)) ->
-        (k, Decision { id, start, body, value, status = proof inject Resolved, end = now }));
+let finished = indexed_old | join(resolutions, (id, ((k, start, owner, review), r : Resolution)) ->
+    ((), (k, id, start, owner, r.result, (review, r.evidence))))
+    | join(resolution_time, (_, ((k, id, start, owner, value, ended), now)) ->
+        (k, Decision { id, start, owner, value, state = ended inject Resolved, end = now }));
 
 -- Replace just the closing keys, add new admissions and carry everything
--- else. The bindings tail distinguishes pending, direct and reviewed rows.
+-- else. The bindings tail carries whole decisions. bridge.py derives the status
+-- and the nullable proof of the SQL mirror from the state.
 let unchanged = decisions - (decisions(k, v) * closed_keys(k, _) |- (k, v));
 
 -- unchanged excludes the old pending row before bindings_now introduces
 -- the reviewed one. A second vote cannot find the choices already consumed.
 let bindings_now = unchanged + admitted + finished;
 set decisions = bindings_now;
-output "bindings" = bindings_now | map((key, d : Decision) ->
-    let (status, proof) = d.status match (
-        Pending (_ -> ("pending", "")), Final (_ -> ("direct", "")), Resolved (body -> ("resolved", body))
-    ) in (key, (d.id, d.start, d.body, d.value, status, proof, d.end)));
+output "bindings" = bindings_now;
 
 --   terminal   business key -> value available to graph readers
 --
@@ -410,8 +454,7 @@ output "bindings" = bindings_now | map((key, d : Decision) ->
 --
 -- Readers see the decisions of the cut before. A reader can ask for a call
 -- as soon as it learns an answer, and this cut's line is already decided.
-let terminal = decisions | filter((_, d : Decision) -> (d.status, () inject Pending) ne)
-    | map((k, Decision { value, .. }) -> (k, value));
+let terminal = final_decisions(k, Decision { value, .. }) |- (k, value);
 
 -- 10. Which owners should the scheduler leave alone?
 --
@@ -433,7 +476,7 @@ let malformed = final_drivers(o, v) * !valid_members(o, _) |- (o, v);
 
 -- An owner with a waiting bid has nothing to compute. If something it read
 -- changes, the bid is outdated in the same cut and the owner is eligible again.
-let asleep_final = entries(b, v) * left_bids(b, _) |- (b, v) | map((_, v : Entry) -> (v.body.owner, ())) | distinct;
+let asleep_final = entries(b, v) * left_bids(b, _) |- (b, v) | map((_, v : Entry) -> (v.owner, ())) | distinct;
 
 -- eligible subtracts malformed and suppressed rows from usable drivers.
 -- Those subsets must be disjoint for subtraction to preserve multiplicity.

@@ -6,6 +6,8 @@ CREATE DEFAULT INDEX ON installed;
 
 -- One append-only stream conveys both live answers and diagnostic values.
 -- A null encoded payload removes a key. JSON null is the text 'null'.
+-- The review columns are null for a decision that nobody has to review. proof
+-- is the row of the vote, and null unless a vote resolved the review.
 CREATE TABLE mirror (
     kind text, workflow text, row_key text, epoch bigint, encoded text,
     admission text, admitted_at bigint, driver_key text, review_source text,
@@ -110,10 +112,10 @@ SELECT workflow || ':' || row_key AS k, workflow, row_key,
             jsonb_build_object('status', status, 'source', review_source, 'accept', accept_label,
                                'request', request, 'release', coalesce(alternatives, '{}'::jsonb)) END
        || CASE WHEN status = 'resolved' THEN
-            jsonb_build_object('resolution', nullif(proof,'')::jsonb,
+            jsonb_build_object('resolution', proof::jsonb,
                                'admission_id', admission, 'admitted_at', admitted_at)
           ELSE '{}'::jsonb END AS body,
-       nullif(review_source, '') AS source, nullif(proof,'')::jsonb AS resolution, status
+       review_source AS source, proof::jsonb AS resolution, status
 FROM mirror_heads LEFT JOIN review_releases USING (admission)
 WHERE kind = 'bindings' AND encoded IS NOT NULL;
 CREATE INDEX binding_key ON final_bindings (workflow, row_key);
@@ -141,13 +143,14 @@ CREATE TABLE live_fields (source text, field text);
 CREATE TABLE pools (pool text, fixed_limit bigint, priced boolean);
 CREATE TABLE counters (counter text);
 
--- The balance and the decision that changed it share one mirror commit. Undoing
--- a hold draws on a balance of its own, which the engine names release:pool/key.
+-- The balance and the decision that changed it share one mirror commit. kind
+-- is pool, undo or counter. Undoing a hold draws on a balance of its own. The
+-- row_key of the mirror only tells the balances apart. The columns come from
+-- the parts of the account.
 CREATE VIEW balances AS
-SELECT workflow AS measure, row_key LIKE 'release:%' AS undo,
-       regexp_replace(split_part(row_key, '/', 1), '^release:', '') AS name,
-       substr(row_key, position('/' IN row_key) + 1) AS k, amount
-FROM mirror_heads WHERE kind = 'balances' AND amount IS NOT NULL;
+SELECT measure, body->>'kind' AS kind, body->>'name' AS name, body->>'key' AS k, amount
+FROM (SELECT workflow AS measure, encoded::jsonb AS body, amount
+      FROM mirror_heads WHERE kind = 'balances' AND amount IS NOT NULL) heads;
 
 -- used includes held, which is what reviews and running calls might still
 -- take. A pool with a price shows its value now. It has no row while that
@@ -160,27 +163,30 @@ FROM (
     SELECT name AS pool, k AS pool_key, priced,
            coalesce(fixed_limit, max(amount) FILTER (WHERE measure = 'limit'))::numeric AS pool_limit,
            max(amount) FILTER (WHERE measure = 'price') AS price,
-           coalesce(max(amount) FILTER (WHERE measure = 'used' AND NOT undo), 0)::numeric AS used,
-           coalesce(max(amount) FILTER (WHERE measure = 'held' AND NOT undo), 0)::numeric AS held,
-           coalesce(max(amount) FILTER (WHERE measure = 'used' AND undo), 0)::numeric AS undo_used
-    FROM balances JOIN pools ON pool = name GROUP BY name, k, fixed_limit, priced
+           coalesce(max(amount) FILTER (WHERE measure = 'used' AND kind = 'pool'), 0)::numeric AS used,
+           coalesce(max(amount) FILTER (WHERE measure = 'held' AND kind = 'pool'), 0)::numeric AS held,
+           coalesce(max(amount) FILTER (WHERE measure = 'used' AND kind = 'undo'), 0)::numeric AS undo_used
+    FROM balances JOIN pools ON pool = name WHERE kind IN ('pool', 'undo') GROUP BY name, k, fixed_limit, priced
 ) totals
 WHERE pool_limit IS NOT NULL AND (NOT priced OR price >= 0);
 CREATE INDEX pool_key_idx ON pool_balances (pool, pool_key);
 
 CREATE VIEW counter_values AS
 SELECT counter, k AS counter_key, amount AS n
-FROM balances JOIN counters ON counter = name WHERE measure = 'used';
+FROM balances JOIN counters ON counter = name WHERE kind = 'counter' AND measure = 'used';
 CREATE INDEX counter_key_idx ON counter_values (counter, counter_key);
 
 -- One row for each reason a request is still waiting.
 --
 --   balance   a pool is short, or a counter is too high. needs is what the
---             request would take
+--             request would take, or 0 if it only reads the balance
 --   field     a live field of a view does not satisfy a rule
 --   missing   a price or limit has no value
 --   worker    nothing but a free worker
+--   never     a rule compares only constants and fails
 --
+-- The runtime writes null for what does not apply: needs for every reason but
+-- balance, name for worker and never, and place for a call that is not in line.
 -- place orders the line. If available covers needs, a request with an earlier
 -- place holds the difference. A decision has no action. undo marks what
 -- undoing a hold or a booking draws on. Its available is what is left for that.
@@ -188,13 +194,12 @@ CREATE VIEW waiting_requests AS
 SELECT request, workflow, row_key, action, action_key, undo, reason, name, needs,
        CASE WHEN undo THEN pool_limit - undo_used ELSE available END AS available, place
 FROM (
-    SELECT workflow AS request, encoded::jsonb->'owner'->>0 AS workflow, encoded::jsonb->'owner'->>1 AS row_key,
-           nullif(encoded::jsonb->>'action', '') AS action, nullif(encoded::jsonb->>'action_key', '') AS action_key,
-           encoded::jsonb->>'reason' AS reason, nullif(regexp_replace(encoded::jsonb->>'name', '^release:', ''), '') AS name,
-           encoded::jsonb->>'name' LIKE 'release:%' AS undo,
-           nullif((encoded::jsonb->>'needs')::bigint, 0) AS needs,
-           nullif((encoded::jsonb->>'place')::bigint, 0) AS place
-    FROM mirror_heads WHERE kind = 'waiting' AND encoded IS NOT NULL
+    SELECT workflow AS request, body->>'workflow' AS workflow, body->>'row_key' AS row_key,
+           body->>'action' AS action, body->>'action_key' AS action_key, body->>'reason' AS reason,
+           body->>'name' AS name, (body->>'undo')::boolean AS undo,
+           body->>'pool' AS short_pool, body->>'pool_key' AS short_key,
+           (body->>'needs')::bigint AS needs, (body->>'place')::bigint AS place
+    FROM (SELECT workflow, encoded::jsonb AS body FROM mirror_heads WHERE kind = 'waiting' AND encoded IS NOT NULL) heads
 ) waits
-LEFT JOIN pool_balances ON name = pool || '/' || pool_key AND reason = 'balance';
+LEFT JOIN pool_balances ON short_pool = pool AND short_key = pool_key;
 CREATE INDEX waiting_idx ON waiting_requests (workflow, row_key);

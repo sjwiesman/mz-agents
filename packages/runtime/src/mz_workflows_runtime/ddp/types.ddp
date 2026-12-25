@@ -2,8 +2,8 @@
 --
 -- A view is a table of results defined by a query. Materialize keeps the
 -- view up to date as the underlying data changes. A materialized workflow
--- keeps an answer up to date for each row in a view. You write an async
--- Python function that computes the answer for one row. The workflow
+-- keeps an answer up to date for each row in a view. You write a
+-- function that computes the answer for one row. The workflow
 -- engine remembers which data the function read and runs it again when
 -- those inputs change. Applications can query the answers in Materialize.
 --
@@ -51,9 +51,9 @@
 --
 -- Who does the work?
 --
--- A worker is a process that runs your Python function. One run is an
+-- A worker is a process that runs your function. One run is an
 -- invocation. During an invocation the worker reports facts such as
--- "I read the West rate" and "I returned $12". The runtime is the Python
+-- "I read the West rate" and "I returned $12". The runtime is the
 -- process that carries data between workers, Materialize and the engine.
 --
 -- The engine runs these files as a DDIR program. DDIR is a language for
@@ -146,14 +146,42 @@
 --
 -- See vendor/differential-dataflow/interactive/LANGUAGE.md for the grammar.
 
--- 1. How does Python send a value to DDIR?
+-- 1. How does the runtime send a value to DDIR?
 --
 -- The runtime encodes text as a list of UTF-8 bytes and application
--- values as JSON text. Even JSON null takes four bytes. This leaves zero
--- bytes available to signal absence. A struct groups named fields. Python
--- sends their values in the order they are declared here.
+-- values as JSON text. JSON null is a present value of four bytes. Absence
+-- has a separate type, described below. A struct groups named fields. The
+-- runtime sends their values in the order they are declared here.
 type Text = List(int);
 type Json = Text;
+
+-- How does a row say that a field is absent?
+--
+-- Some fields can be absent. A provider that reports a usage of 0 differs
+-- from one that reports nothing. Such a field is an Option, one of the enums
+-- that DDIR knows without a declaration. An enum crosses the boundary as the
+-- position of its variant, called a lane, and the payload of that variant.
+--
+--   variant   lane   payload        a usage field     sent as
+--   None         0   ()             no report         inject(0,tuple())
+--   Some         1   the value      a report of 0     inject(1,0)
+--
+-- An absent field is still part of its row. A lookup that finds the row returns
+-- it with None inside. A lookup that finds no row returns nothing.
+--
+-- DDIR infers the shape of Some from its payload, as in 60 inject Some. A bare
+-- None has no payload to infer it from. (0, 0) branch Option builds the sum
+-- from a sample value and a lane number, here lane 0. map_variant then replaces
+-- the sample by (). The result is None in a column whose Some holds an int.
+--
+--   (0, 0) branch Option map_variant None (_ -> ())      None : Option(int)
+--
+-- The payload of an Option can contain another Option, directly or inside a
+-- struct. If a struct or an enum declares such a field, the inner shape needs a
+-- name first. Any enum above it whose variants have the same payloads will do,
+-- even if no rule uses it. CountResult below gives one to Option(int). Without
+-- it the parser gives both options the same internal name and refuses the
+-- program. Options side by side need no name.
 
 -- 2. Which changes belong together?
 --
@@ -220,12 +248,61 @@ enum Guard = RowRevision RowKey | Readiness Text;
 -- (pallets, West).
 struct Partition = { pool: Text, key: Text };
 
--- A question names a function and the arguments it was asked to use.
--- The workflow's top-level call is the root. Its arguments come from
--- the driver, so its saved question has empty argument bytes. A function
--- called by the workflow is a helper. Even a helper with no arguments
--- has an encoded argument list.
-struct Question = { fn: Text, args: Text };
+-- Asking for that amount can fail. A failure says nothing about the stock and
+-- differs from a reliable count of zero. samples.ddp decides what each one means
+-- for the purchases that are waiting for a count.
+--
+--   variant       lane   payload   the provider
+--   FailedCount      0   ()        refused, or gave a number that rules cannot use
+--   Counted          1   units     counted this many, perhaps none
+enum CountResult = FailedCount | Counted int;
+
+-- Which number does a rule read, and which balance does it change?
+--
+-- A fact is a number that somebody else maintains. The unit is a fact that is
+-- always 1. An account is a balance that the engine keeps for one key of a pool
+-- or counter. Undoing a hold must work even if its pool is used up, so an undo
+-- draws on an account of its own. A rate says what one unit of a change is worth.
+--
+--   variant         lane   payload                    how people see it
+--   Unit               0   ()                         the constant 1
+--   LiveField          1   (desks, seats, 42)         desks.seats/42
+--   SampledCount       2   Partition (drives, West)   @drives/West
+--
+--   PoolUse            0   Partition (seats, 42)      seats/42
+--   UndoUse            1   Partition (seats, 42)      seats/42, marked as an undo
+--   CounterUse         2   (strikes, A)               strikes/A
+--
+--   PricedAt           0   a RuleFact                 Unit for units without a price
+--   ReportedUsage      1   ()                         the provider says how much it was
+--
+-- Joins compare the parts. A name is only for people, because two of them can be
+-- equal. A pool called desks.seats has the same name for key 42 as the live
+-- field above.
+struct FieldKey = { view: Text, field: Text, key: Text };
+struct CounterKey = { counter: Text, key: Text };
+enum RuleFact = Unit | LiveField FieldKey | SampledCount Partition;
+enum Account = PoolUse Partition | UndoUse Partition | CounterUse CounterKey;
+enum Rate = PricedAt RuleFact | ReportedUsage;
+
+-- A question names a function and what it was asked. The workflow's
+-- top-level call is the root. Its argument is the driver row, which can
+-- change while the saved question stays the same, so Root carries just the
+-- function. A function called by the workflow is a helper. Its encoded
+-- arguments are part of the question, even for an empty argument list.
+--
+-- An invocation is what a worker receives. A workflow gets the current
+-- driver row and saves its answer under Root. A repair can run one helper
+-- alone, with the arguments of its question.
+--
+--   variant       lane   payload              example
+--   Root             0   function             quote
+--   Helper           1   function, arguments  (price, ["West"])
+--   RunWorkflow      0   driver row           {"boxes":3,"zone":"West"}
+--   RunHelper        1   function, arguments  (price, ["West"])
+struct HelperCall = { fn: Text, args: Json };
+enum Question = Root Text | Helper HelperCall;
+enum Invocation = RunWorkflow Json | RunHelper HelperCall;
 
 -- The engine saves each answer and the facts that justify it in a
 -- graph. A node represents one question for one owner. An edge records
@@ -239,6 +316,75 @@ struct NodeKey = { owner: Owner, question: Question };
 -- which is also the read pin. A reply for (2, 7) cannot release the next
 -- job on the same slot, (2, 10).
 struct AssignmentId = { slot: int, epoch: Epoch };
+
+-- How did a request end?
+--
+-- An observation only reads. An action can change the world. Both use the
+-- same alternatives, and each one carries the text that explains it. An
+-- empty refusal is still a refusal.
+--
+--   variant   lane   payload
+--   Success      0   JSON. The provider did it, or the engine set it aside
+--   Refusal      1   reason. The provider says that it did not and will not
+--   Unfit        2   reason. A rule failed. A commit is over. A hold is tried again
+--   Unknown      3   reason. It may have happened. doubts.ddp waits to find out
+enum Outcome = Success Json | Refusal Text | Unfit Text | Unknown Text;
+
+-- What does an operation do to its resource?
+--
+-- Workers declare the first three. A hold maintains something while it is
+-- wanted and a commit is for good. The engine derives the others.
+--
+--   variant    lane   what the engine wants
+--   Observe       0   an answer that changes nothing
+--   Maintain      1   a hold, or a hold with another target
+--   Commit        2   a permanent action
+--   Promote       3   an existing hold made permanent
+--   Undo          4   a hold removed
+--   Sample        5   a physical count of one partition
+--   Lookup        6   what became of an earlier operation
+enum Operation = Observe | Maintain | Commit | Promote | Undo | Sample | Lookup;
+
+-- Where does a worker find the answer to a request?
+--
+-- The receipts output maps a ReceiptKey to an Answer. A commit has one answer
+-- for everybody, and a hold has one for its owner. A worker that wants several
+-- answers at once asks for them through waits.ddp, with the same keys.
+--
+--   (stock, West, Commit, Shared)            what everybody reads
+--   (stock, West, Maintain, Private A17)     what only A17 reads
+--
+-- acquired_by names the saga that obtained a success and may still give it back.
+-- It is None for every other answer. The operation keeps its ID when an unknown
+-- outcome is settled, and only the outcome changes.
+enum Audience = Shared | Private Owner;
+struct ReceiptKey = { resource: Text, target: Text, kind: Operation, audience: Audience };
+struct Answer = { operation: Text, outcome: Outcome, acquired_by: Option(Owner) };
+
+-- Which rules belong to a request, and has it been refused before?
+--
+-- A RequestKey says exactly what one owner asked for. The rules of a declaration
+-- and an earlier refusal apply to an offer only if all four fields match. An undo
+-- has no target, so its key has None there.
+--
+--   (stock/West, A17, Maintain, Some 2)   the rules for holding two units
+--   (stock/West, A17, Maintain, Some 3)   another request, with rules of its own
+--   (stock/West, A17, Undo, None)         giving back whatever A17 holds
+struct RequestKey = { resource: Text, owner: Owner, kind: Operation, target: Option(Json) };
+
+-- Where does a request stand in line?
+--
+-- Its place is its arrival plus the deferral that its rules chose. A request
+-- that waits can also hold its place, which keeps later ones from taking the
+-- room it needs. reserve_ms says how long after the arrival that starts.
+--
+--   arrival   defer_ms   reserve_ms   place   holds it
+--      7          0      Some 0          7    from 7 on, at once
+--      7          5      Some 20        12    from 27 on
+--      7          0      None            7    never, so others may pass it for good
+--
+-- The arrival stays the same when a request is tried again.
+struct QueueEntry = { arrival: Millis, defer_ms: Millis, reserve_ms: Option(Millis) };
 
 -- How does work get out of DDIR?
 --
@@ -340,7 +486,7 @@ struct AssignmentId = { slot: int, epoch: Epoch };
 --   bindings, releases         permanent decisions and review alternatives
 --   balances, history          limits, use and operation records
 --   allocations                local results due to enter the next epoch
---   invalid                    faults that prevent normal processing
+--   invalid                    why a reply was rejected, by ticket
 --
 --   LOOKUPS
 --   rows, blocked              read a row or determine source readiness

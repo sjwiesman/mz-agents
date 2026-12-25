@@ -217,8 +217,8 @@ def test_commit_refusal_is_shared(mz):
 
 def test_receipt_visibility():
     """A fresh lookup and a saved dependency see the same exact receipt."""
-    from mz_workflows_runtime.codec import Update
-    from mz_workflows_runtime.inputs import COMMIT, MAINTAIN, OBSERVE, PROMOTE
+    from mz_workflows_runtime.codec import NONE, Update, optional, some
+    from mz_workflows_runtime.inputs import Audience, Operation, Outcome, ReceiptKey
     from mz_workflows_runtime.server import pulse, server
 
     # Inject independent records and readers at the two sides of the
@@ -228,27 +228,16 @@ def test_receipt_visibility():
         .replace(
             "let settled = external + local_records;",
             """
-struct WireRecord = {
-    owner: Owner, request: WireRequest, operation: Text,
-    answer: Text, success: int, since: Millis, expires: Millis
-};
-
-let probes = input "probe_records" : (Text, WireRecord);
-let settled = external + local_records + (probes
-    | map((r, (owner, (kind, name, key, target, update, delay), op, answer, ok, since, expires)) ->
-        (r, Record { owner, request = (((), kind) branch Operation, name, key, target, update, delay),
-            operation = op, outcome = (ok, answer inject Success, answer inject Refusal) select, since, expires })));
+let probes = input "probe_records" : (Text, Record);
+let settled = external + local_records + probes;
 """,
         )
         .replace(
-            "let awaited = by_resource |",
+            "let personal = awaited |",
             """
-let readers = input "probe_readers" : (Text, (Owner, int, int, Text, Text, int));
-let awaited = by_resource + (readers | map((r, (o, pos, kind, target, v, tag)) ->
-    let answer = ((tag, 1) eq, v inject Success, v inject Refusal) select in
-    let evidence = (tag, answer inject Observed, v inject Applied) select in
-    (r, ((o, ("fn", "")), pos, (((), kind) branch Operation, "fn", "", target, 0, 0),
-         evidence inject Consumed)))) |""",
+let readers = input "probe_readers" : (Text, (Owner, int, Operation, Text, Evidence));
+let personal = awaited + (readers | map((r, (o, pos, kind, target, evidence)) ->
+    (r, ((o, "fn" inject Root), pos, kind, target, evidence inject Consumed)))) |""",
         )
     )
     program += (
@@ -257,56 +246,56 @@ let awaited = by_resource + (readers | map((r, (o, pos, kind, target, v, tag)) -
 
     async def run():
         a, b = ("fn", "a"), ("fn", "b")
-        shared = ("", "")
+        shared, private = Audience.SHARED(), Audience.PRIVATE
+        observe, maintain, commit = Operation.OBSERVE, Operation.MAINTAIN, Operation.COMMIT
+        done, refused = Outcome.SUCCESS("null"), Outcome.REFUSAL("null")
 
-        def record(r, kind, target, ok=1, op="op", end=0):
-            return r, (a, (kind, "fn", "", target, 0, 0), op, "null", ok, 1, end)
+        def record(r, kind, target, outcome=done, op="op", end=None):
+            return r, (a, (kind(), "fn", "", some(target), 0, NONE, NONE), op, outcome, 1, optional(end))
 
         records = [
-            record("buy", COMMIT, "x"),
-            record("transfer", PROMOTE, "x"),
-            record("deny", COMMIT, "x", 0),
-            record("hold", MAINTAIN, "y", 0),
-            record("obs", OBSERVE, "x", end=4),
+            record("buy", commit, "x"),
+            record("transfer", Operation.PROMOTE, "x"),
+            record("deny", commit, "x", refused),
+            record("hold", maintain, "y", refused),
+            record("obs", observe, "x", end=4),
         ]
         rows = [change for rec in records for change in pulse("probe_records", *rec, 2)]
         cases = [
-            ("buy", b, MAINTAIN, "x", shared),
-            ("transfer", b, COMMIT, "x", shared),
-            ("deny", b, COMMIT, "x", shared),
-            ("deny", a, MAINTAIN, "x", None),
-            ("hold", a, MAINTAIN, "x", a),
-            ("hold", a, MAINTAIN, "y", a),
-            ("hold", b, MAINTAIN, "y", None),
-            ("hold", b, MAINTAIN, "x", None),
-            ("hold", a, COMMIT, "x", None),
-            ("buy", a, COMMIT, "y", None),
-            ("obs", a, OBSERVE, "x", a),
+            ("buy", b, maintain, "x", shared),
+            ("transfer", b, commit, "x", shared),
+            ("deny", b, commit, "x", shared),
+            ("deny", a, maintain, "x", None),
+            ("hold", a, maintain, "x", private(a)),
+            ("hold", a, maintain, "y", private(a)),
+            ("hold", b, maintain, "y", None),
+            ("hold", b, maintain, "x", None),
+            ("hold", a, commit, "x", None),
+            ("buy", a, commit, "y", None),
+            ("obs", a, observe, "x", private(a)),
         ]
         for pos, (resource, owner, kind, target, _) in enumerate(cases):
-            observed = int(kind == OBSERVE)
-            rows.append(
-                ("probe_readers", Update(resource, (owner, pos, kind, target, "null" if observed else "op", observed)))
-            )
+            evidence = direct.Evidence.OBSERVED(done) if kind is observe else direct.Evidence.APPLIED("op")
+            rows.append(("probe_readers", Update(resource, (owner, pos, kind(), target, evidence))))
         async with server(program, (*direct.INPUTS, "probe_records", "probe_readers")) as db:
-            await db.advance(pulse("probe_records", *record("hold", MAINTAIN, "x"), 1))
+            await db.advance(pulse("probe_records", *record("hold", maintain, "x"), 1))
             await db.advance(rows)
             for pos, (resource, owner, kind, target, scope) in enumerate(cases):
-                for check in (shared, owner):
-                    hit = await db.peek("receipts", 2, (resource, target, kind, check))
+                for check in (shared, private(owner)):
+                    hit = await db.peek("receipts", 2, ReceiptKey(resource, target, kind(), check))
                     assert bool(hit) == (scope == check), (resource, kind, target, scope, check)
                 assert bool(await db.peek("valid", 2, pos)) == (scope is not None)
             await db.advance(
                 [
-                    *pulse("probe_records", *record("obs", OBSERVE, "x", op="fresh", end=5), 3),
-                    *pulse("probe_records", *record("hold", MAINTAIN, "x", op="new"), 3),
+                    *pulse("probe_records", *record("obs", observe, "x", op="fresh", end=5), 3),
+                    *pulse("probe_records", *record("hold", maintain, "x", op="new"), 3),
                 ]
             )
             assert await db.peek("valid", 3, 10)
             assert not await db.peek("valid", 3, 4)
-            await db.advance(pulse("probe_records", *record("obs", OBSERVE, "x", 0, op="refusal"), 4))
+            await db.advance(pulse("probe_records", *record("obs", observe, "x", refused, op="refusal"), 4))
             assert not await db.peek("valid", 4, 10)
-            await db.advance(pulse("probe_records", *record("obs", OBSERVE, "x", op="again", end=6), 5))
+            await db.advance(pulse("probe_records", *record("obs", observe, "x", op="again", end=6), 5))
             assert await db.peek("valid", 5, 10)
             await db.advance([], 6)
             assert not await db.peek("valid", 6, 10)
@@ -315,21 +304,24 @@ let awaited = by_resource + (readers | map((r, (o, pos, kind, target, v, tag)) -
 
 
 def test_count_overlapping_purchase():
-    """A late sample cannot clear a purchase settled after sampling began."""
+    """A sample clears a purchase unless it failed or began before the settlement. It can find nothing."""
     from mz_workflows_runtime.codec import Update
+    from mz_workflows_runtime.identities import Account, RuleFact
+    from mz_workflows_runtime.inputs import CountResult
     from mz_workflows_runtime.server import pulse, server
 
     program = (
         direct.program(1)
         .replace(
             "let awaiting = unsettled + newly_due;",
-            'let due = input "due" : (Partition, (int,int,Text,Text,int)); let awaiting = unsettled + newly_due + due;',
+            'let due = input "due" : (Partition, PendingDebit); let awaiting = unsettled + newly_due + due;',
         )
         .replace(
             "let valid_reports = reports(",
-            'let count_probe = input "counts" : (Partition,(int,int,int)); let valid_reports = count_probe + (reports(',
+            'let count_probe = input "counts" : (Partition, (int, CountResult, int)); '
+            "let valid_reports = count_probe + (reports(",
         )
-        .replace("|- (k, (start, amount, end));", "|- (k, (start, amount, end)));")
+        .replace("|- (k, (start, result, end));", "|- (k, (start, result, end)));")
         + """
 output "corrections" = reconcile;
 output "supply" = sampled;
@@ -338,45 +330,112 @@ output "supply" = sampled;
 
     async def run():
         async with server(program, (*direct.INPUTS, "due", "counts")) as db:
-            await db.advance(pulse("due", ("cap", "stock"), (2, 5, "count", "x", 10), 5), 5)
-            for t, start, n in [(6, 4, 8), (7, 5, -1), (8, 5, 0)]:
+            await db.advance(pulse("due", ("cap", "stock"), (2, 5, ("count", "x", 10)), 5), 5)
+            for t, start, n in [
+                (6, 4, CountResult.COUNTED(8)),
+                (7, 5, CountResult.FAILED_COUNT()),
+                (8, 5, CountResult.COUNTED(0)),
+            ]:
                 await db.advance(pulse("counts", ("cap", "stock"), (start, n, t + 10), t), t)
-                assert await db.peek("corrections", t) == ([Update(("cap/stock", ""), -2)] if t == 8 else [])
-                assert await db.peek("supply", t) == ([Update("cap/stock", 0)] if t == 8 else [])
+                debited = Account.POOL_USE(("cap", "stock")), RuleFact.UNIT()
+                assert await db.peek("corrections", t) == ([Update(debited, -2)] if t == 8 else [])
+                assert await db.peek("supply", t) == ([Update(("cap", "stock"), 0)] if t == 8 else [])
 
     asyncio.run(run())
 
 
-@pytest.mark.parametrize(
-    "operation,usage,error", [("late", 1, "wrong invocation"), ("op", 6, "reservation"), ("op", -1, "reservation")]
-)
-def test_invalid_reply_cannot_settle(operation, usage, error):
+async def settlement(operation: str, usage: int | None, limit: int | None):
+    """Answer one observation through the provider adapter, and return what it hands to the pump."""
     from unittest.mock import AsyncMock
 
     from mz_workflows_contracts.protocol import runtime_pb2 as pb
-    from mz_workflows_contracts.protocol.session import ProtocolError
+    from mz_workflows_runtime.codec import NONE, optional, some
     from mz_workflows_runtime.deployment import load
-    from mz_workflows_runtime.inputs import OBSERVE, AssignmentId, Authorize, Command, Service, Slot
+    from mz_workflows_runtime.inputs import AssignmentId, Authorize, Command, Operation, Service, Slot
 
-    async def run():
-        app = App("meter")
+    app = App("meter")
 
-        @app.observable()
-        async def ask(zone: str) -> str:
-            return zone
+    @app.observable()
+    async def ask(zone: str) -> str:
+        return zone
 
-        socket = AsyncMock()
-        socket.recv.return_value = pb.Frame(
-            id=operation, assignment=pb.AssignmentId(slot=1, epoch=3), outcome=pb.Outcome(result='"West"', usage=usage)
-        ).SerializeToString()
-        events = asyncio.Queue()
-        job = Service(AssignmentId(1, 3))
-        slot = Slot(1)
-        call = asyncio.create_task(engine.deliver(socket, load(app.build_artifact()), events, job, slot))
-        assert await events.get() == Authorize(job.id)
-        slot.delivery.put_nowait(Command("op", ("quote", "A"), OBSERVE, "ask", "", '["West"]', "", "", "", 5))
-        with pytest.raises(ProtocolError, match=error):
-            await call
+    socket = AsyncMock()
+    outcome = pb.Outcome(result='"West"')
+    if usage is not None:
+        outcome.usage = usage
+    socket.recv.return_value = pb.Frame(
+        id=operation, assignment=pb.AssignmentId(slot=1, epoch=3), outcome=outcome
+    ).SerializeToString()
+    events = asyncio.Queue()
+    job = Service(AssignmentId(1, 3))
+    slot = Slot(1)
+    call = asyncio.create_task(engine.deliver(socket, load(app.build_artifact()), events, job, slot))
+    assert await events.get() == Authorize(job.id)
+    kind, args = Operation.OBSERVE(), some('["West"]')
+    slot.delivery.put_nowait(Command("op", ("quote", "A"), kind, "ask", "", args, NONE, NONE, NONE, optional(limit)))
+    try:
+        return await call
+    finally:
         assert events.empty()
 
-    asyncio.run(run())
+
+@pytest.mark.parametrize(
+    "operation,usage,limit,error",
+    [
+        ("late", 1, 5, "wrong invocation"),
+        ("op", 6, 5, "reservation"),
+        ("op", 1, 0, "reservation"),
+        ("op", -1, 5, "reservation"),
+        ("op", -1, None, "reservation"),
+    ],
+)
+def test_invalid_reply_cannot_settle(operation, usage, limit, error):
+    from mz_workflows_contracts.protocol.session import ProtocolError
+
+    with pytest.raises(ProtocolError, match=error):
+        asyncio.run(settlement(operation, usage, limit))
+
+
+@pytest.mark.parametrize("usage,limit", [(None, 5), (None, None), (0, 5), (5, 5), (0, 0), (0, None), (6, None)])
+def test_a_reply_keeps_whether_usage_was_reported(usage, limit):
+    from mz_workflows_runtime.codec import NONE, some
+    from mz_workflows_runtime.inputs import Outcome, ProviderReply
+
+    reported = NONE if usage is None else some(usage)
+    assert asyncio.run(settlement("op", usage, limit)).outcome == ProviderReply(Outcome.SUCCESS('"West"'), reported)
+
+
+@pytest.mark.parametrize(
+    "reply,count",
+    [
+        ({"result": "0"}, 0),
+        ({"result": "8"}, 8),
+        ({"result": str(10**15)}, 10**15),
+        ({"result": str(10**15 + 1)}, None),
+        ({"result": "-1"}, None),
+        ({"refusal": ""}, None),
+    ],
+)
+def test_a_count_of_zero_differs_from_a_failed_one(reply, count):
+    from unittest.mock import AsyncMock
+
+    from mz_workflows_contracts.protocol import runtime_pb2 as pb
+    from mz_workflows_runtime.codec import NONE, some
+    from mz_workflows_runtime.deployment import load
+    from mz_workflows_runtime.inputs import AssignmentId, Command, CountResult, Operation, Service, Settlement, Slot
+
+    app = App("warehouse")
+
+    @app.observable()
+    async def free(part: str) -> int:
+        return 0
+
+    socket, job, slot = AsyncMock(), Service(AssignmentId(1, 3)), Slot(1)
+    frame = pb.Frame(id="op", assignment=pb.AssignmentId(slot=1, epoch=3), outcome=pb.Outcome(**reply))
+    socket.recv.return_value = frame.SerializeToString()
+    # The engine asks in its own name, with the pool as the key and the part as the target.
+    owner, kind = ("", "drives/West"), Operation.SAMPLE()
+    slot.delivery.put_nowait(Command("op", owner, kind, "free", "drives", some("West"), NONE, NONE, NONE, NONE))
+    found = asyncio.run(engine.deliver(socket, load(app.build_artifact()), asyncio.Queue(), job, slot))
+    expected = CountResult.FAILED_COUNT() if count is None else CountResult.COUNTED(count)
+    assert found == Settlement(job.id, expected)

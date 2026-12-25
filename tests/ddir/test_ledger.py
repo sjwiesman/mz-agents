@@ -13,14 +13,14 @@ from mz_workflows.sdk.rules import Pool
 from mz_workflows_contracts.application import MAX_NUMBER
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_runtime.bridge import publish
-from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.codec import Update, present, some
 from mz_workflows_runtime.deployment import load as load_artifact
 from mz_workflows_runtime.evidence import Policy
-from mz_workflows_runtime.rules import UNIT, account
+from mz_workflows_runtime.identities import Account
 from tests.rules import allocation_policy, request as supplied
 
 from .desk import drive
-from .functions.serial import Serial, request
+from .functions.serial import UNIT, Serial, request
 
 
 class Limit(BaseModel):
@@ -644,7 +644,7 @@ def test_a_negative_price_makes_a_balance_unknown():
 
     async def used(desk):
         rows = await desk.db.peek("balances", desk.db.epoch)
-        return {row.key[0]: row.value for row in rows if row.key == ("used", "room/h")}
+        return {row.key[0]: row.value for row in rows if row.key == ("used", Account.POOL_USE(("room", "h")))}
 
     async def scenario(desk):
         desk.live(limits, "h", units=10, price=1)
@@ -679,7 +679,7 @@ def test_a_live_expression_holds_what_it_adds_up_to(kind):
         return {
             m: n
             for (m, a), n in [(r.key, r.value) for r in await desk.db.peek("balances", desk.db.epoch)]
-            if a == "seats/h"
+            if a == Account.POOL_USE(("seats", "h"))
         }
 
     async def scenario(desk):
@@ -855,7 +855,7 @@ def test_a_recount_clears_the_quantity_that_was_booked(held):
     async def scenario(desk):
         desk.pending += [
             ("sample_sources", Update("stock", "count")),
-            ("capabilities", Update((1, "count"), (0, 1000))),
+            ("observables", Update("count", some(1000))),
         ]
         desk.live(items, "k", units=5)
         desk.bind("order", bind("seat", "maintain" if held else "commit"))
@@ -881,7 +881,15 @@ def test_a_recount_clears_the_quantity_that_was_booked(held):
         assert await desk.cut() == ["stock/k"]
         await desk.cut()
         assert await desk.balance("stock/k") == 5
-        desk.count("stock/k", 5)
+        # A failed count clears nothing. It is kept like any other, so the next one waits until it expires.
+        desk.count("stock/k", None)
+        assert await desk.cut() == []
+        failed = desk.db.epoch
+        assert await desk.cut(failed + 999) == [] and await desk.balance("stock/k") == 5
+        assert await desk.cut(failed + 1000) == ["stock/k"]
+        await desk.cut()
+        # A count of zero is as good as any other.
+        desk.count("stock/k", 0)
         await desk.cut()
         await desk.cut()
         assert await desk.balance("stock/k") == 0
@@ -995,6 +1003,39 @@ def test_a_decision_without_a_place_can_be_passed():
         assert await desk.cut(6) == ["early"]
         desk.decide("late", [pool.take("h", 1)])
         assert await desk.cut(7) == [] and desk.refused == ["late"]
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("kind", ["decision", "allocation", "call"])
+@pytest.mark.parametrize("place", [0, 5, None])
+def test_only_a_missing_delay_never_holds_a_place(kind, place):
+    """The delay counts from the first attempt, even if the request has a new target since."""
+    pool = seats()
+
+    async def scenario(desk):
+        def ask(target):
+            line = {"wait": True, "reserve_after_ms": place}
+            if kind == "decision":
+                desk.decide("large", [pool.take("h", 6)], **line)
+            elif kind == "allocation":
+                desk.allocate("large", [pool.take("h", 6)], target=target, **line)
+            else:
+                desk.ask("large", lambda: [pool.take("h", 6)], target=target, reserve_after_ms=place)
+
+        desk.decide("held", [pool.take("h", 6)], review=("yes", "no"))
+        await desk.cut(1)
+        ask("1")
+        assert await desk.cut(2) == []
+        if kind != "decision":
+            ask("2")
+        assert await desk.cut(4) == []
+        for t in (6, 7, 5000):
+            name = f"small{t}"
+            desk.decide(name, [pool.take("h", 1)])
+            passes = place is None or t < 2 + place
+            assert await desk.cut(t) == ([name] if passes else []), t
+            assert desk.refused == ([] if passes else [name]), t
 
     drive(scenario)
 
@@ -1276,9 +1317,10 @@ def test_random_cuts_against_one_queue(seed):
                 takes = [pool.take("k", n) for pool, n in zip(source, units, strict=True) if n]
                 line: dict = {"defer_ms": random.choice([0, 0, 4]), "reserve_after_ms": random.choice([0, 3, None])}
                 if kind == "1":
-                    line |= {"wait": random.random() < 0.7, "deadline": random.choice([0, t + 6])}
-                    desk.decide(name, takes, **line)
-                    rows = request(name, takes, **line)
+                    line["wait"], deadline = random.random() < 0.7, random.choice([None, t + 6])
+                    desk.decide(name, takes, deadline=deadline, **line)
+                    # The serial model writes no deadline as zero.
+                    rows = request(name, takes, deadline=deadline or 0, **line)
                 elif kind == "2":
                     desk.allocate(name, takes, wait=True, **line)
                     rows = request(name, takes, wait=True, **line)
@@ -1286,7 +1328,7 @@ def test_random_cuts_against_one_queue(seed):
                     desk.ask(name, lambda takes=takes: takes, **line)
                     rows = request(name, takes, wait=True, settles_on="done", **line)
                 load(serial, name, rows)
-                takes_of[name] = [(account(pool.name, "k"), n) for pool, n in zip(pools, units, strict=True) if n]
+                takes_of[name] = [(f"{pool.name}/k", n) for pool, n in zip(pools, units, strict=True) if n]
             for name in sorted(held - fresh):
                 if random.random() < 0.4:
                     held.remove(name)
@@ -1323,7 +1365,7 @@ def test_no_mix_of_options_exceeds_a_limit(seed):
                 line: dict = {"defer_ms": random.choice([0, 4]), "reserve_after_ms": random.choice([0, 3, None])}
                 if kind == "1":
                     # A review that is turned down gives everything back.
-                    line |= {"wait": random.random() < 0.7, "deadline": random.choice([0, t + 5])}
+                    line |= {"wait": random.random() < 0.7, "deadline": random.choice([None, t + 5])}
                     desk.decide(name, takes, review=("yes", "no"), **line)
                 elif kind == "2":
                     desk.allocate(name, takes, wait=True, **line)
@@ -1359,4 +1401,4 @@ def load(serial: Serial, name: str, rows):
             posts.append(row.value)
         else:
             terms.append((channel.split("_")[0], *row.value))
-    serial.asks[name] = defer, deadline, terms, posts, None if reserve < 0 else reserve, timeout
+    serial.asks[name] = defer, deadline, terms, posts, present(reserve), timeout

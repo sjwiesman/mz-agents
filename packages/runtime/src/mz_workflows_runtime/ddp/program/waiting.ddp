@@ -3,13 +3,14 @@
 -- Someone looks at an order that has not moved for an hour. ledger.ddp knows
 -- why, but its verdicts disappear with the cut. This file turns them into rows that an application can query. Nothing here affects a decision.
 --
--- West has 10 seats and 8 are in use. Four requests are left over.
+-- West has 10 seats and 8 are in use. Five requests are left over.
 --
 --   request   rules                          why it waits
 --   sale      take 3 seats                   balance   seats/West      needs 3
 --   pay       wait until the rate is <= 120  field     rates.ask/EUR
 --   group     take seats in East             missing   halls.seats/East
 --   call      none, but no worker is free    worker
+--   probe     wait until errors/West is 0    balance   errors/West     needs 0
 --
 -- One more reason is never, for a rule that compares constants and fails.
 
@@ -28,20 +29,21 @@ let their_rules = rules_now(p, rule) * left_behind(p, _) |- (p, rule);
 -- It moves whenever anyone else is served, and each change would rewrite the
 -- row of every request in line. A condition that reads a balance is about
 -- that balance, and any other is about the fields it reads. So is an amount
--- that is below zero.
+-- that is below zero. The constant Unit is not a subject.
 --
---   terms_failing    (request, condition) -> (part, name)
---   short_balances   (request, account) -> ()
---   short_fields     (request, field) -> ()
+--   terms_failing    (request, condition) -> the Operand of one of its terms
+--   short_balances   (request, Account) -> ()
+--   short_fields     (request, RuleFact) -> ()
 let failing_now = (ruling::reasons | map((p, (c, _)) -> ((p, c), ()))) + (terms::negative | map((p, c) -> ((p, c), ()))) | distinct;
-let terms_by_condition = their_rules | filter((_, rule : Rule) -> (rule.part, 1) le)
-    | map((p, rule : Rule) -> ((p, rule.condition), (rule.part, rule.name)));
+let terms_by_condition = (their_rules(p, Tests(ConditionTerm { condition, operand, .. })) |- ((p, condition), operand))
+    + (their_rules(p, Sizes(SizeTerm { number, fact, .. })) |- ((p, number), fact inject FactValue));
 let terms_failing = terms_by_condition(k, v) * failing_now(k, _) |- (k, v);
-let about_something = terms_failing | filter((_, (_, name)) -> (name len, 0) gt) | map((k, _) -> (k, ())) | distinct;
-let about_balances = terms_failing(k, (1, a)) |- (k, a);
+let about_balances = terms_failing(k, Balance(a)) |- (k, a);
+let fields_failing = terms_failing(k, FactValue(fact)) |- (k, fact) | filter((_, fact) -> (fact, () inject Unit) ne);
+let about_something = (about_balances | map((k, _) -> (k, ()))) + (fields_failing | map((k, _) -> (k, ()))) | distinct;
 let short_balances = about_balances | map(((p, _), a) -> ((p, a), ())) | distinct;
-let short_fields = terms_failing(k, (0, name)) * !about_balances(k, _) |- (k, name)
-    | filter((_, name) -> (name len, 0) gt) | map(((p, _), name) -> ((p, name), ())) | distinct;
+let short_fields = fields_failing(k, fact) * !about_balances(k, _) |- (k, fact)
+    | map(((p, _), fact) -> ((p, fact), ())) | distinct;
 
 --   hopeless   request -> () if a condition compares nothing but constants
 --
@@ -49,13 +51,12 @@ let short_fields = terms_failing(k, (0, name)) * !about_balances(k, _) |- (k, na
 -- what is left of the same pool. Nothing that happens later can make it pass.
 let hopeless = failing_now((p, c), _) * left_behind(p, _) * !about_something((p, c), _) |- (p, ()) | distinct;
 
---   units_wanted   (request, account) -> what it would take from that account
+--   units_wanted   (request, Account) -> what it would take from that account
 --
 -- A request that only reads a counter takes nothing from it and needs 0. The
 -- amount depends on its own rules and prices, so it stays put while others
 -- come and go.
-let wanted_moves = terms::moves | filter((_, (cause, _, side, _)) -> ((cause, (1, 0)) eq, (side, 0) eq) all)
-    | map((p, (_, a, _, n)) -> ((p, a), n));
+let wanted_moves = terms::moves(p, (Reserved(), a, High(), n)) |- ((p, a), n);
 let units_wanted = wanted_moves(k, n) * short_balances(k, _) |- (k, n) | sum;
 let why_balance = units_wanted + (short_balances(k, _) * !units_wanted(k, _) |- (k, 0));
 
@@ -64,12 +65,12 @@ let why_balance = units_wanted + (short_balances(k, _) * !units_wanted(k, _) |- 
 -- A rule can cite a field in a test, or as the price of something it takes.
 -- The usage of a call arrives later and is not missing.
 --
---   numbers_cited    field -> request
---   missing_number   (request, name) -> ()
-let numbers_cited = (their_rules | filter((_, rule : Rule) -> (rule.part, 0) eq) | map((p, rule : Rule) -> (rule.name, p)))
-    + (their_rules | filter((_, rule : Rule) -> ((rule.part, 1) gt, (rule.rate, "@usage") ne) all)
-        | map((p, rule : Rule) -> (rule.rate, p)));
-let missing_number = numbers_cited(name, p) * !facts(name, _) |- ((p, name), ()) | distinct;
+--   numbers_cited    RuleFact -> request
+--   missing_number   (request, RuleFact) -> ()
+let numbers_cited = (their_rules(p, Tests(ConditionTerm { operand = FactValue(fact), .. })) |- (fact, p))
+    + (their_rules(p, Sizes(SizeTerm { fact, .. })) |- (fact, p))
+    + (their_rules(p, Posts(PostingRule { rate = PricedAt(fact), .. })) |- (fact, p));
+let missing_number = numbers_cited(fact, p) * !facts(fact, _) |- ((p, fact), ()) | distinct;
 
 -- 4. Is it only waiting for a worker?
 --
@@ -82,8 +83,10 @@ let unstaffed = call_applicants(r, p) * short_staffed(r, _) * !left_behind(p, _)
 
 -- 5. Whose request is it?
 --
---   request_names   request -> (lasting name, owner, action, action key)
---   request_places  request -> its place, 0 for a call that is not in line
+--   request_names   request -> (lasting name, owner, optional ActionName)
+--   request_places  request -> its place, None for a call that is not in line
+--
+-- A decision has no action. Its owner already says which one it is.
 --
 -- A bid is named by its proposal. All members of a page wait together under one
 -- name. Several owners can wait for one resource, so an allocation or a call is
@@ -91,29 +94,51 @@ let unstaffed = call_applicants(r, p) * short_staffed(r, _) * !left_behind(p, _)
 -- identifier, so a colon in the key is never ambiguous. A refused hold has no
 -- name here, which keeps it out of the list even while nobody could decide it
 -- again. A lookup is the engine's own request, so it has no name either.
+struct ActionName = { name: Text, key: Text };
 let named_calls = offers(k, offer) * !call_backorders(k, _) |- (k, offer)
     | filter((_, offer : Offer) -> (offer.request.kind, () inject Lookup) ne);
 let request_names = (entries(b, v) * left_bids(b, _) |- (b, v)
-        | map((b, v : Entry) -> (b inject Proposed, (v.id, v.body.owner, "", ""))) | distinct)
+        | map((b, v : Entry) -> (b inject Proposed,
+            (v.id, v.owner, (ActionName { name = "", key = "" }, 0) branch Option map_variant None (_ -> ())))) | distinct)
     + ((local_offers | map((k, offer) -> (k, (k inject Allocating, offer))))
         + (named_calls | map((k, offer) -> (k, (k inject Calling, offer)))) | map((k : Applicant, (p, offer : Offer)) ->
         let who = ((k.owner.workflow, ":") append, k.owner.key) append in
-        (p, (((k.resource, ":") append, who) append, k.owner, offer.request.name, offer.request.key))));
-let request_places = places + (offers(k, _) * !call_line(k, _) |- (k inject Calling, 0));
+        (p, (((k.resource, ":") append, who) append, k.owner,
+            ActionName { name = offer.request.name, key = offer.request.key } inject Some))));
+let request_places = (places | map((p, at) -> (p, at inject Some)))
+    + (offers(k, _) * !call_line(k, _) |- (k inject Calling, ()) | map((p, _) -> (p, (0, 0) branch Option map_variant None (_ -> ()))));
 
---   why_waiting   request -> (reason, name, units needed)
---   waiting       (lasting name, reason:name) -> what the mirror publishes
+--   why_waiting   request -> WaitReason
+--   waiting       (lasting name, WaitReason) -> WaitingRequest
+--
+--   variant         lane   payload       the request
+--   ShortBalance       0   WaitBalance   lacks room in this account
+--   UnmetField         1   RuleFact      has a rule that this field fails
+--   MissingNumber      2   RuleFact      needs a number that nobody supplies
+--   NoWorker           3   ()            only lacks a worker
+--   Impossible         4   ()            has a rule that can never pass
+--
+-- Only a balance has a quantity. The probe takes nothing, so its 0 is an answer
+-- and not a missing one. Two of the rows above come out as
+--
+--   sale    ShortBalance (seats/West, 3)   (owner, None, Some 7)
+--   call    NoWorker                       (owner, Some (pay, A17), None)
 --
 -- A pool can have the same name as a live field, and one request can be short
 -- of the one and wait for the other. The reason keeps their rows apart.
-let why_waiting = (why_balance | map(((p, a), n) -> (p, ("balance", a, n))))
-    + (short_fields | map(((p, name), _) -> (p, ("field", name, 0))))
-    + (missing_number | map(((p, name), _) -> (p, ("missing", name, 0))))
-    + (hopeless | map((p, _) -> (p, ("never", "", 0))))
-    + (unstaffed | map((p, _) -> (p, ("worker", "", 0))));
+-- bridge.py names each identity and gives each reason its columns in
+-- waiting_requests.
+struct WaitBalance = { account: Account, needs: int };
+enum WaitReason = ShortBalance WaitBalance | UnmetField RuleFact | MissingNumber RuleFact | NoWorker | Impossible;
+struct WaitingRequest = { owner: Owner, action: Option(ActionName), place: Option(Millis) };
+let why_waiting = (why_balance((p, account), needs) |- (p, WaitBalance { account, needs } inject ShortBalance))
+    + (short_fields((p, fact), _) |- (p, fact inject UnmetField))
+    + (missing_number((p, fact), _) |- (p, fact inject MissingNumber))
+    + (hopeless(p, _) |- (p, () inject Impossible))
+    + (unstaffed(p, _) |- (p, () inject NoWorker));
 output "waiting" = why_waiting | join(request_names, (p, (why, who)) -> (p, (why, who)))
-    | join(request_places, (_, (((reason, name, n), (id, owner, action, key)), at)) ->
-        ((id, ((reason, ":") append, name) append), (owner, action, key, reason, name, n, at)));
+    | join(request_places, (_, ((why, (id, owner, action)), place)) ->
+        ((id, why), WaitingRequest { owner, action, place }));
 
 -- Place in the program
 --   ledger                          supplies the verdicts, rules and places

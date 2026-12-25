@@ -5,9 +5,19 @@ from unittest.mock import AsyncMock
 
 from mz_workflows.sdk.worker import evaluate
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from mz_workflows_runtime.codec import Tagged, optional
 from mz_workflows_runtime.deployment import load
-from mz_workflows_runtime.inputs import AssignmentId, Evaluation
+from mz_workflows_runtime.inputs import AssignmentId, Audience, Evaluation
+from mz_workflows_runtime.providers import Answer
 from mz_workflows_runtime.stream import Stream
+
+# The audiences of a scripted receipt.
+SHARED, PRIVATE = Audience.SHARED(), Audience.PRIVATE
+
+
+def receipt(outcome: Tagged, acquired_by: tuple[str, str] | None = None, operation: str = "op") -> Answer:
+    """What the receipts lookup returns. A saga that may give the success back is its grantee."""
+    return Answer(operation, outcome, optional(acquired_by))
 
 
 class Relay:

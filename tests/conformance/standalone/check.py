@@ -1,250 +1,137 @@
-"""Run a worker that knows only the protobuf messages against an installed runtime.
+"""Run the scenarios of a worker without an SDK against an installed runtime.
 
 scripts/check_standalone.sh runs this where only the wheels of the contracts and the runtime are
 installed. It is a script and not a pytest module, because the environment of the other tests has the
-SDK. The version, the artifact and its ID are spelled out here instead of taken from the helpers of the
-contracts package, so a change to the wire format has to change this file.
+SDK. scenarios.py says what a runtime has to do. This file starts one and checks what is specific to
+the Python runtime: its wheels, the deployment it stores, its exit status and its error messages.
+
+Another runtime needs a command that supports two calls:
+
+    COMMAND install ARTIFACT --url URL    install the artifact file in this database and exit with 0
+    COMMAND run --port 0 --url URL        print ws://HOST:PORT/PATH as the first line and serve until SIGTERM
+
+Pass it as arguments, with a path that is absolute or relative to the root of the checkout:
+
+    bash scripts/check_standalone.sh COMMAND [ARGUMENT...]
+
+Then the runtime wheel is not installed, and the scenarios alone decide.
 """
 
 import asyncio
 import hashlib
-import json
-import os
 import subprocess
 import sys
-from collections.abc import Generator
-from contextlib import asynccontextmanager, contextmanager
-from importlib.util import find_spec
+from contextlib import asynccontextmanager
+from importlib.util import find_spec, module_from_spec, spec_from_file_location
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, LiteralString
-from uuid import uuid4
 
 import psycopg
-from psycopg import sql
-from psycopg.conninfo import make_conninfo
-from websockets.asyncio.client import ClientConnection, connect
-from websockets.exceptions import ConnectionClosed
 
 import mz_workflows_contracts
-from mz_workflows_contracts import application_pb2 as app, rules_pb2 as rules, schema_pb2 as schema
-from mz_workflows_contracts.protocol import runtime_pb2 as pb
 
-URL = os.environ.get("MZ_URL", "postgresql://materialize@localhost:16875/materialize")
 RUNTIME = [sys.executable, "-I", "-m", "mz_workflows_runtime.cli"]
-ABSENT = ["mz_workflows", "mz_workflows_core", "greenlet", "pydantic", "examples", "tests"]
+ABSENT = [
+    "mz_workflows",
+    "mz_workflows_core",
+    "mz_sdk_python",
+    "mz_workflows_host",
+    "greenlet",
+    "pydantic",
+    "examples",
+    "tests",
+]
 CHECKOUT = Path(__file__).resolve().parents[3]
-VERSION = 5
-
-TEXT = schema.Type(text=schema.Text())
-INTEGER = schema.Type(integer=schema.Integer())
 
 
-def record(**fields: schema.Type) -> schema.Schema:
-    columns = [schema.Field(name=name, type=fields[name]) for name in sorted(fields)]
-    return schema.Schema(root=schema.Type(record=schema.Record(fields=columns)))
-
-
-# Each order books a truck for its zone. The trucks have room for five boxes in total.
-ARTIFACT = app.Application(
-    version=1,
-    build="conformance",
-    views=[
-        app.View(name="app.orders", key_column="id", row=record(boxes=INTEGER, zone=TEXT)),
-        app.View(name="app.rates", key_column="zone", row=record(price=INTEGER)),
-    ],
-    functions=[
-        app.Function(
-            name="ship",
-            workflow=app.Workflow(over="app.orders"),
-            result=schema.Schema(root=TEXT),
-            views=["app.rates"],
-            commit=["book"],
-        )
-    ],
-    actions=[
-        app.Action(
-            name="book",
-            target=schema.Schema(root=TEXT),
-            identity=schema.Identity(),
-            provider=app.Provider(receipt=schema.Schema(root=TEXT), timeout_ms=5000, rules=app.RuleSettings()),
-        )
-    ],
-    pools=[app.Pool(name="trucks", fixed=5)],
-).SerializeToString(deterministic=True)
-MANIFEST = hashlib.sha256(ARTIFACT).hexdigest()
-
-OUTPUT = "SELECT row_key, value FROM mw.workflow_outputs ORDER BY row_key"
-HISTORY = "SELECT owner, action, subkey, result, status FROM mw.operation_history"
-POOLS = "SELECT pool, pool_key, pool_limit, used FROM mw.pool_balances"
-WAITING = "SELECT row_key, action, reason, name, needs, available FROM mw.waiting_requests"
-
-
-def check_environment():
-    present = [name for name in ABSENT if find_spec(name)]
+def check_environment(absent: list[str]):
+    present = [name for name in absent if find_spec(name)]
     assert not present, f"not isolated: {present}"
     installed = Path(mz_workflows_contracts.__path__[0]).resolve()
     assert not installed.is_relative_to(CHECKOUT / "packages"), "this checks installed wheels, not the checkout"
 
 
-@contextmanager
-def installation(artifact: Path) -> Generator[tuple[psycopg.Connection, str]]:
-    """A scratch database where the CLI of the runtime has installed the artifact."""
-    name = f"conformance_{uuid4().hex}"
-    with psycopg.connect(URL, autocommit=True, connect_timeout=10) as admin:
-        admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+class Command:
+    """A runtime behind a command line. It gets a database URL and nothing about the application."""
+
+    def __init__(self, command: list[str]):
+        self.command = command
+
+    def install(self, url: str, artifact: bytes):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "app.pb"
+            path.write_bytes(artifact)
+            subprocess.run([*self.command, "install", str(path), "--url", url], check=True, timeout=60)
+
+    @asynccontextmanager
+    async def start(self, url: str, stderr: int | None = None):
+        process = await asyncio.create_subprocess_exec(
+            *self.command, "run", "--port", "0", "--url", url, stdout=asyncio.subprocess.PIPE, stderr=stderr
+        )
         try:
-            url = make_conninfo(URL, dbname=name)
-            with psycopg.connect(url, autocommit=True) as db:
-                db.execute("CREATE SCHEMA app")
-                db.execute("CREATE TABLE app.orders (id text, boxes int, zone text)")
-                db.execute("CREATE TABLE app.rates (zone text, price int)")
-                db.execute("INSERT INTO app.orders VALUES ('A', 3, 'West')")
-                db.execute("INSERT INTO app.rates VALUES ('West', 4), ('East', 8)")
-                subprocess.run([*RUNTIME, "install", str(artifact), "--url", url], check=True, timeout=60)
-                stored = db.execute("SELECT artifact, fingerprint FROM mw.deployment").fetchall()
-                assert stored == [(ARTIFACT, MANIFEST)]
-                yield db, url
+            assert process.stdout
+            address = (await process.stdout.readline()).decode().strip()
+            assert address.startswith("ws://"), "the runtime did not start"
+            yield address, process
         finally:
-            admin.execute(sql.SQL("DROP DATABASE {} CASCADE").format(sql.Identifier(name)))
+            if process.returncode is None:
+                process.terminate()
+            await process.wait()
+
+    @asynccontextmanager
+    async def run(self, url: str):
+        async with self.start(url) as (address, _):
+            yield address
 
 
-@asynccontextmanager
-async def running(url: str, stderr: int | None = None):
-    """The runtime in a process of its own. It gets a database URL and nothing about the application."""
-    process = await asyncio.create_subprocess_exec(
-        *RUNTIME, "run", "--port", "0", "--url", url, stdout=asyncio.subprocess.PIPE, stderr=stderr
-    )
-    try:
-        assert process.stdout
-        address = (await process.stdout.readline()).decode().strip()
-        assert address.startswith("ws://"), "the runtime did not start"
-        yield address, process
-    finally:
-        if process.returncode is None:
-            process.terminate()
-        await process.wait()
+class Python(Command):
+    """The installed wheel. With an error, the runtime has to stop on its own and say why."""
+
+    def __init__(self, error: str = ""):
+        super().__init__(RUNTIME)
+        self.error = error
+
+    def install(self, url: str, artifact: bytes):
+        super().install(url, artifact)
+        with psycopg.connect(url, autocommit=True) as db:
+            stored = db.execute("SELECT artifact, fingerprint FROM mw.deployment").fetchall()
+        assert stored == [(artifact, hashlib.sha256(artifact).hexdigest())]
+
+    @asynccontextmanager
+    async def run(self, url: str):
+        async with self.start(url, asyncio.subprocess.PIPE if self.error else None) as (address, process):
+            yield address
+            if self.error:
+                _, stderr = await process.communicate()
+                assert process.returncode and self.error in stderr.decode(), (process.returncode, stderr.decode())
 
 
-async def receive(socket: ClientConnection) -> pb.Frame:
-    raw = await socket.recv()
-    assert isinstance(raw, bytes)
-    return pb.Frame.FromString(raw)
-
-
-async def send(socket: ClientConnection, pin: pb.Frame, **message: Any):
-    """Every response echoes the ID and the assignment of its request."""
-    await socket.send(pb.Frame(id=pin.id, assignment=pin.assignment, **message).SerializeToString())
-
-
-async def evaluate(socket: ClientConnection, pin: pb.Frame, fault: str):
-    """Read the rate, book a truck under a rule and return the receipt with the price."""
-    assert (pin.invoke.fn, pin.invoke.owner.partition(":")[0]) == ("ship", "ship")
-    order = json.loads(pin.invoke.args)
-    boxes, zone = order["boxes"], order["zone"]
-
-    read = pb.Fact(fetch=pb.Fetch(fn="ship", source="app.rates", key=zone))
-    await send(socket, pin, batch=pb.Batch(first=1, facts=[read]))
-    rate = json.loads((await receive(socket)).values.payload)
-
-    take = rules.Take(pool="trucks", key="all", units=rules.Amount(constant=boxes))
-    declaration = pb.Declaration(
-        action="book", kind="commit", payload=json.dumps(zone), rules=rules.Rules(rules=[rules.Rule(take=take)])
-    )
-    # The declaration is fact 2, and the wait names it by that number.
-    wait = pb.Fact(fetch=pb.Fetch(fn="ship", effects=[2]))
-    await send(socket, pin, batch=pb.Batch(first=2, facts=[pb.Fact(declare=declaration), wait]))
-    [receipt] = (await receive(socket)).values.answers
-
-    if receipt.HasField("result") or fault == "forged result":
-        truck = json.loads(receipt.result or '"forged"')
-        end = pb.End(result=json.dumps(f"{truck}/{boxes * rate['price']}"))
+async def check(command: list[str]):
+    if __package__:
+        from . import scenarios
     else:
-        end = pb.End(suspended=True)
-    first = 5 if fault == "skipped fact" else 4
-    await send(socket, pin, batch=pb.Batch(first=first, facts=[pb.Fact(end=end)]))
-    await send(socket, pin, finish=pb.Finish(count=first))
+        # Isolated mode leaves out the directory of the script. Loading the one file by its path keeps
+        # everything else in the checkout out of reach.
+        spec = spec_from_file_location("scenarios", Path(__file__).with_name("scenarios.py"))
+        assert spec and spec.loader
+        scenarios = module_from_spec(spec)
+        # Dataclasses look up their module by name while the file runs.
+        sys.modules[spec.name] = scenarios
+        spec.loader.exec_module(scenarios)
 
-
-async def serve(address: str, calls: list[tuple[str, ...]], fault: str = ""):
-    """Answer the runtime until it closes the connection."""
-    async with connect(address) as socket:
-        await socket.send(pb.Frame(hello=pb.Hello(manifest=MANIFEST, version=VERSION)).SerializeToString())
-        while True:
-            pin = await receive(socket)
-            match pin.WhichOneof("message"):
-                case "invoke":
-                    await evaluate(socket, pin, fault)
-                case "act":
-                    calls.append((pin.act.owner, pin.act.action, pin.act.key, pin.act.target))
-                    await send(socket, pin, outcome=pb.Outcome(result=f'"truck-{len(calls)}"'))
-                case other:
-                    raise AssertionError(f"unexpected message: {other}")
-
-
-async def expect(db: psycopg.Connection, query: LiteralString, expected: list[tuple]):
-    rows = []
-    for _ in range(400):
-        rows = db.execute(query).fetchall()
-        if rows == expected:
-            return
-        await asyncio.sleep(0.05)
-    raise AssertionError((query, rows, expected))
-
-
-async def rejects(address: str, hello: pb.Hello):
-    async with connect(address) as socket:
-        await socket.send(pb.Frame(hello=hello).SerializeToString())
-        try:
-            await socket.recv()
-        except ConnectionClosed as closed:
-            assert closed.rcvd and closed.rcvd.code == 1008, closed
-        else:
-            raise AssertionError("the runtime gave work to a worker it should reject")
-
-
-async def check_outputs(artifact: Path):
-    calls: list[tuple[str, ...]] = []
-    with installation(artifact) as (db, url):
-        async with asyncio.timeout(90), running(url) as (address, _):
-            await rejects(address, pb.Hello(manifest="0" * 64, version=VERSION))
-            await rejects(address, pb.Hello(manifest=MANIFEST, version=VERSION - 1))
-            async with asyncio.TaskGroup() as group:
-                worker = group.create_task(serve(address, calls))
-                await expect(db, OUTPUT, [("A", "truck-1/12")])
-                await expect(db, HISTORY, [("ship:A", "book", "West", '"truck-1"', "result")])
-                await expect(db, POOLS, [("trucks", "all", 5, 3)])
-                # Two boxes still fit, so the rule keeps this order from the provider.
-                db.execute("INSERT INTO app.orders VALUES ('B', 3, 'East')")
-                await expect(db, WAITING, [("B", "book", "balance", "trucks/all", 3, 2)])
-                await expect(db, OUTPUT, [("A", "truck-1/12")])
-                worker.cancel()
-    assert calls == [("ship:A", "book", "West", '"West"')]
-
-
-async def check_rejected(artifact: Path, fault: str, error: str):
-    """Bad evidence stops the runtime before it publishes anything or calls the provider."""
-    calls: list[tuple[str, ...]] = []
-    with installation(artifact) as (db, url):
-        async with asyncio.timeout(60), running(url, asyncio.subprocess.PIPE) as (address, process):
-            try:
-                await serve(address, calls, fault)
-            except ConnectionClosed:
-                pass
-            _, stderr = await process.communicate()
-        assert process.returncode and error in stderr.decode(), (fault, process.returncode, stderr.decode())
-        assert db.execute(OUTPUT).fetchall() == db.execute(HISTORY).fetchall() == calls == []
+    # The relay sees the gap. Only DDIR can tell that the result ignores a pending receipt.
+    errors = {"skipped fact": "invalid fact sequence", "forged result": "invalid invocation facts"}
+    runtime = Command(command) if command else Python()
+    await scenarios.outputs(runtime)
+    for fault, error in errors.items():
+        await scenarios.rejected(runtime if command else Python(error), fault)
+    await scenarios.evidence(runtime)
 
 
 def main():
-    check_environment()
-    with TemporaryDirectory() as directory:
-        artifact = Path(directory) / "app.pb"
-        artifact.write_bytes(ARTIFACT)
-        asyncio.run(check_outputs(artifact))
-        # The relay sees the gap. Only DDIR can tell that the result ignores a pending receipt.
-        asyncio.run(check_rejected(artifact, "skipped fact", "invalid fact sequence"))
-        asyncio.run(check_rejected(artifact, "forged result", "invalid invocation facts"))
+    command = sys.argv[1:]
+    check_environment([*ABSENT, "mz_workflows_runtime"] if command else ABSENT)
+    asyncio.run(check(command))
     print("standalone conformance: ok")
 
 

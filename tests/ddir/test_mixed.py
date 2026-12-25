@@ -15,9 +15,14 @@ from pydantic import BaseModel
 
 from mz_workflows import App, Live, require, wait_for
 from mz_workflows_runtime.bridge import publish
-from mz_workflows_runtime.inputs import DONE, REFUSED, UNKNOWN
+from mz_workflows_runtime.codec import checked
+from mz_workflows_runtime.identities import account_name
+from mz_workflows_runtime.inputs import DECISION, Decision, Outcome
 
-from .desk import drive
+from .desk import drive, status
+
+# How often each call ends each way. The two in the middle can also settle an unknown outcome.
+ENDINGS = [Outcome.SUCCESS] * 3 + [Outcome.REFUSAL] * 2 + [Outcome.UNKNOWN]
 
 
 class Item(BaseModel):
@@ -128,7 +133,7 @@ class Request:
     wait: bool = False
     defer: int = 0
     reserve: int | None = 0
-    deadline: int = 0
+    deadline: int | None = None
     keys: tuple = ()
     absent: tuple = ()
     review: bool = False
@@ -322,27 +327,29 @@ class Model:
             for leg in legs if label == "yes" else ():
                 self.post(leg, now)
             self.count(request, label, now)
-        for name, (ok, usage) in settled.items():
+        for name, (ended, usage) in settled.items():
             del self.held[name]
             request = self.later.pop(name)
-            if ok == UNKNOWN:
+            if ended is Outcome.UNKNOWN:
                 self.doubts[name] = request, now
-            if not ok:
+            if ended is Outcome.REFUSAL:
                 del self.caller[request.resource]
             for rule, units in self.sized[name]:
                 match rule:
                     case Take(pool="win"):
-                        self.post(Leg(f"win/{rule.key}", "", usage if rule.estimate and usage >= 0 else units), now)
+                        self.post(
+                            Leg(f"win/{rule.key}", "", usage if rule.estimate and usage is not None else units), now
+                        )
                     case Add():
                         rate = fact("price", rule.key) if rule.pool == "cash" else ""
                         self.post(Leg(f"{rule.pool}/{rule.key}", rate, -units), now)
             # What a call counts stands however it ends. What it took from a reusable pool comes back.
             self.count(request, "", now)
-            self.count(request, "done" if ok else "failed", now)
+            self.count(request, "failed" if ended is Outcome.REFUSAL else "done", now)
         for name, happened in found.items():
             # An unknown outcome counted as done. A failure is counted from the time the call ended.
             request, ended = self.doubts.pop(name)
-            if not happened:
+            if happened is Outcome.REFUSAL:
                 self.seen["corrected"] += 1
                 del self.caller[request.resource]
                 self.count(request, "failed", ended)
@@ -438,7 +445,7 @@ class Model:
 
         lost = []
         for request in sorted(line, key=lambda r: r.order):
-            late = request.deadline and now >= request.deadline
+            late = request.deadline is not None and now >= request.deadline
             reading = Reading([Condition(True, 1)], [], set(), set()) if late else self.read(request)
             if reading.missing or reading.negative:
                 # A negative amount means nothing until every amount of the request is known.
@@ -716,15 +723,15 @@ def check_everything(seed, cuts):
                 del reviews[name]
                 desk.vote(name, label)
             settled = {
-                n: (random.choice([DONE, DONE, DONE, REFUSED, REFUSED, UNKNOWN]), random.choice([-1, 0, 1]))
+                n: (random.choice(ENDINGS), random.choice([None, 0, 1]))
                 for n, at in running.items()
                 if at < t - 1 and random.random() < 0.4
             }
-            for name, (ok, usage) in settled.items():
+            for name, (ended, usage) in settled.items():
                 del running[name]
                 metered = any(isinstance(rule, Take) and rule.estimate for rule in kinds[name].spec)
-                desk.settle(kinds[name].resource, success=ok, usage=usage if metered else -1)
-            found = {n: random.choice([DONE, REFUSED]) for n in model.doubts if random.random() < 0.3}
+                desk.settle(kinds[name].resource, ended, usage=usage if metered else None)
+            found = {n: random.choice(ENDINGS[2:4]) for n in model.doubts if random.random() < 0.3}
             for name, happened in found.items():
                 desk.find(kinds[name].resource, happened)
             withdrawn = [
@@ -755,7 +762,7 @@ def check_everything(seed, cuts):
                     request.spec = (random.choice(returns),)
                 line: dict = {"defer_ms": request.defer, "reserve_after_ms": request.reserve}
                 if kind == "sale":
-                    request.deadline = random.choice([0, 0, t + 5])
+                    request.deadline = random.choice([None, None, t + 5])
                     page = ()
                     if not review and random.random() < 0.4:
                         page = tuple(f"k{k}" for k in random.sample(range(t // 2, t // 2 + 3), 2))
@@ -843,7 +850,9 @@ async def compare(desk, model, t, old, busy):
     async def peek(name):
         return await desk.db.peek(name, t)
 
-    now = {row.key: (row.value[3], row.value[4]) for row in await peek("bindings")}
+    bindings = await peek("bindings")
+    decided = {row.key: Decision(*checked(DECISION, row.value)) for row in bindings}
+    now = {key: (found.value, status(found)) for key, found in decided.items()}
     assert now == model.decided, t
     won = {row.key for row in await peek("won_now") if not row.value}
     wins = {(model_resource(model, n), n) for n in model.granted if model_resource(model, n)}
@@ -860,9 +869,9 @@ async def compare(desk, model, t, old, busy):
     listed = {n: why for n, why in model.waiting.items() if n in model.requests and n not in model.unlisted}
     assert rows == listed, t
     balances = await peek("balances")
-    assert {row.key[1]: row.value for row in balances if row.key[0] == "used"} == model.used(), t
+    assert {account_name(row.key[1]): row.value for row in balances if row.key[0] == "used"} == model.used(), t
     # The mirror takes every row.
-    for kind, found in ("balances", balances), ("waiting", await peek("waiting")), ("bindings", []):
+    for kind, found in ("balances", balances), ("waiting", await peek("waiting")), ("bindings", bindings):
         await publish(AsyncMock(), t, {kind: [replace(row, time=t) for row in found]})
 
 
