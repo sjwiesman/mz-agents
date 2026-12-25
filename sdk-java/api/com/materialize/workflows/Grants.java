@@ -45,35 +45,15 @@ record Grants(
             this.where = where;
         }
 
-        void reads(View<?>... granted) {
-            for (View<?> view : granted) {
-                Checks.add(where, views, view);
-            }
-        }
-
-        void reads(Workflow<?, ?>... granted) {
-            for (Workflow<?, ?> workflow : granted) {
-                Checks.add(where, outputs, workflow);
-            }
-        }
-
-        void reads(Decision<?, ?>... granted) {
-            for (Decision<?, ?> decision : granted) {
-                Checks.add(where, outputs, decision);
-            }
-        }
-
-        void reads(Saga<?, ?>... granted) {
-            for (Saga<?, ?> saga : granted) {
-                Checks.add(where, outputs, saga);
-            }
-        }
-
         /** Only an agent over a view has a result for each row. */
-        void reads(Agent<?, ?>... granted) {
-            for (Agent<?, ?> agent : granted) {
-                Checks.add(where, outputs, agent);
-                if (agent.over().isEmpty()) {
+        void reads(ReadSource... granted) {
+            for (ReadSource source : granted) {
+                if (source instanceof View<?> view) {
+                    Checks.add(where, views, view);
+                } else {
+                    Checks.add(where, outputs, source);
+                }
+                if (source instanceof Agent<?, ?> agent && agent.over().isEmpty()) {
                     throw new IllegalArgumentException(
                             where + ": " + agent + " works on a case, so list it in agents and run it");
                 }

@@ -94,7 +94,7 @@ final class ContextTest {
                 .build();
     }
 
-    private static Workflow.Builder<Order, String> main() {
+    private static FunctionBuilder<Workflow<Order, String>> main() {
         return Workflow.builder("main", ORDERS, String.class);
     }
 
@@ -126,9 +126,7 @@ final class ContextTest {
     /** An application whose compute, loop and tool each have every kind of grant that they can have. */
     private static ApplicationDefinition everything() {
         var loop = Loop.builder("steps", Long.class, Order.class)
-                .reads(ORDERS)
-                .reads(PRICE)
-                .reads(CLAIM)
+                .reads(ORDERS, PRICE, CLAIM)
                 .calls(HOLDER)
                 .observes(RATE)
                 .loops(EACH)
@@ -137,8 +135,7 @@ final class ContextTest {
                 .commits(PING)
                 .build();
         var tool = Tool.builder("work", "Work.", Order.class, String.class)
-                .reads(PRICE)
-                .reads(CLAIM)
+                .reads(PRICE, CLAIM)
                 .observes(RATE)
                 .loops(loop)
                 .agents(HELPER)
@@ -146,8 +143,7 @@ final class ContextTest {
                 .commits(PING)
                 .build();
         var compute = Compute.builder("part", Order.class, String.class)
-                .reads(PRICE)
-                .reads(CLAIM)
+                .reads(PRICE, CLAIM)
                 .observes(RATE)
                 .loops(loop)
                 .agents(agent("worker", tool))
@@ -157,7 +153,7 @@ final class ContextTest {
         var next = Decision.builder("next", ORDERS, String.class).reads(CLAIM).build();
         return ApplicationDefinition.of(
                 "everything",
-                main().calls(compute).reads(PRICE).reads(CLAIM).maintains(SEAT).commits(PING).build(),
+                main().calls(compute).reads(PRICE, CLAIM).maintains(SEAT).commits(PING).build(),
                 next);
     }
 
@@ -366,7 +362,7 @@ final class ContextTest {
     }
 
     private static void results() throws Exception {
-        var main = main().reads(PRICE).reads(CLAIM, SCREEN).build();
+        var main = main().reads(PRICE, CLAIM, SCREEN).build();
         var app = Application.builder(ApplicationDefinition.of("results", main));
         app.bind(PRICE).handle((_, _) -> 1L);
         app.bind(CLAIM).handle((_, _) -> Proposal.of(""));

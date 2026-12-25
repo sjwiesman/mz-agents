@@ -21,7 +21,7 @@ import java.util.TreeMap;
  * <p>Every turn and every tool call keeps its own result. A changed row then repeats only the calls that
  * read it and the turns after them.
  *
- * <p>A workflow lists it in {@link Workflow.Builder#agents} and runs it with {@link WorkflowContext#run}.
+ * <p>A workflow lists it in {@link FunctionBuilder#agents} and runs it with {@link WorkflowContext#run}.
  *
  * <p>An agent {@linkplain #over over a view} needs no workflow. Each row starts a run, and the result of a
  * row is its {@link AgentRun}. Nothing can call such an agent.
@@ -38,7 +38,7 @@ import java.util.TreeMap;
  * @param <C> the case that it works on, or the row that starts it
  * @param <O> the final answer
  */
-public final class Agent<C, O> implements Definition {
+public final class Agent<C, O> implements ReadSource {
     private final String name;
     private final Class<C> subject;
     private final Optional<View<C>> over;
@@ -254,7 +254,7 @@ public final class Agent<C, O> implements Definition {
          * Lists the actions that the tools of an agent over a view can commit. An agent with a case has no
          * such list, because whatever runs it has one.
          *
-         * @param actions every action in {@link Tool.Builder#commits} of a tool
+         * @param actions every action in {@link FunctionBuilder#commits} of a tool
          * @return this builder
          */
         public Builder<C, O> commits(Action<?, ?>... actions) {
@@ -266,7 +266,7 @@ public final class Agent<C, O> implements Definition {
          * Lists the actions that the tools of an agent over a view can hold. An agent with a case has no such
          * list, because whatever runs it has one.
          *
-         * @param actions every action in {@link Tool.Builder#maintains} of a tool
+         * @param actions every action in {@link FunctionBuilder#maintains} of a tool
          * @return this builder
          * @throws IllegalArgumentException if an action cannot be undone
          */

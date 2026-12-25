@@ -57,8 +57,7 @@ final class OutputTest {
             .build();
 
     private static final Workflow<Order, String> MAIN = Workflow.builder("main", ORDERS, String.class)
-            .reads(SELL)
-            .reads(TRIAGE)
+            .reads(SELL, TRIAGE)
             .agents(HELPER)
             .build();
     private static final ApplicationDefinition DEFINITION = ApplicationDefinition.of("outputs", MAIN);
@@ -85,12 +84,15 @@ final class OutputTest {
     private static void granted() {
         List<Definition> outputs = List.of(SELL, TRIAGE);
         equal(outputs, MAIN.grants().outputs());
-        var compute = Compute.builder("c", Order.class, String.class).reads(SELL).reads(TRIAGE).build();
-        equal(outputs, compute.grants().outputs());
-        var loop = Loop.builder("l", Long.class, Order.class).reads(SELL).reads(TRIAGE).build();
-        equal(outputs, loop.grants().outputs());
-        var tool = Tool.builder("t", "Try.", Order.class, String.class).reads(SELL).reads(TRIAGE).build();
-        equal(outputs, tool.grants().outputs());
+        // One list can mix views and results in any order.
+        for (Grants grants : List.of(
+                Workflow.builder("w", ORDERS, String.class).reads(TRIAGE, ORDERS, SELL).build().grants(),
+                Compute.builder("c", Order.class, String.class).reads(TRIAGE, ORDERS, SELL).build().grants(),
+                Loop.builder("l", Long.class, Order.class).reads(TRIAGE, ORDERS, SELL).build().grants(),
+                Tool.builder("t", "Try.", Order.class, String.class).reads(TRIAGE, ORDERS, SELL).build().grants())) {
+            equal(outputs, grants.outputs());
+            equal(List.of(ORDERS), grants.views());
+        }
 
         // A read brings the definition into the application.
         equal(true, DEFINITION.contains(SELL));
@@ -100,7 +102,8 @@ final class OutputTest {
 
     private static void kinds() {
         var workflow = Workflow.builder("w", ORDERS, String.class);
-        fails(IllegalArgumentException.class, "agent helper works on a case", () -> workflow.reads(HELPER));
+        fails(IllegalArgumentException.class, "agent helper works on a case", () -> workflow.reads(ORDERS, HELPER));
+        fails(IllegalArgumentException.class, "a definition is null", () -> workflow.reads(ORDERS, null));
         fails(IllegalArgumentException.class, "agent triage works on a view", () -> workflow.agents(TRIAGE));
     }
 

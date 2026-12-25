@@ -29,7 +29,7 @@ package com.materialize.workflows;
  * @param <I> the row to decide
  * @param <O> the result
  */
-public final class Decision<I, O> implements Definition {
+public final class Decision<I, O> implements ReadSource {
     private final String name;
     private final View<I> over;
     private final Class<O> output;

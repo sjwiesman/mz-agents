@@ -26,7 +26,7 @@ import java.util.TreeMap;
  * @param <I> the row that starts it
  * @param <O> the result if every step goes through
  */
-public final class Saga<I, O> implements Definition {
+public final class Saga<I, O> implements ReadSource {
     private final String name;
     private final View<I> over;
     private final Class<O> output;

@@ -66,6 +66,7 @@ try {
 | Let a model choose the steps | `Agent.over(name, view, Answer.class)` | `prompt`, `tool` |
 
 - **Grants are explicit.** `reads`, `calls`, `observes`, `loops`, `agents`, `maintains` and `commits` list everything a function can reach. A caller also lists the actions of the computes, loops and agents that it uses.
+- **One `reads` can mix sources.** `reads(RATES, SHIP, CLAIM)` lists a view, a workflow and a decision. Sagas and agents over a view work too. A decision can read only views and other decisions, each kind in a `reads` call of its own.
 - **`ApplicationDefinition.of(build, SHIP)` collects what `SHIP` refers to.** One name has one definition, and a lookalike is an error. Refer to the constant and do not build it twice.
 - **Refused and unknown are separate checked exceptions.** Only an unknown outcome can leave a workflow. `catch (Exception e)` would treat both alike, so do not use it around `await`.
 - **A handler can run again from the top.** Keep I/O in the handlers of actions, observables and models. Use `ctx.readAt()` and `ctx.sleepUntil(instant)` for time.

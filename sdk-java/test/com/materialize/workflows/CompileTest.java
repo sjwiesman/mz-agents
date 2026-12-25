@@ -49,7 +49,7 @@ final class CompileTest {
                     PaymentReceipt mistaken(ActionContext request, String payment);
                 }
 
-                static void declare(Workflow.Builder<Order, String> workflow) {
+                static void declare(FunctionBuilder<Workflow<Order, String>> workflow) {
                     /* declare */
                 }
 
@@ -109,6 +109,9 @@ final class CompileTest {
                         + ".review(Review.of(VOTES, \"approved\", java.util.Map.of(\"expired\", \"late\"))"
                         + ".timeout(Duration.ofHours(1)));");
 
+        accepts(tests, "reads of several kinds in one list", "declare",
+                "Workflow<Order, String> next = workflow.reads(RATES, SHIP, CLAIM).calls(QUOTE).build();");
+
         rejects(tests, "a commit in a decision", "decide", "ctx.commit(BOOK, order);", ABSENT);
         rejects(tests, "a call in a decision", "decide", "ctx.call(QUOTE, order);", ABSENT);
         rejects(tests, "the clock in a decision", "decide", "ctx.readAt();", ABSENT);
@@ -146,6 +149,10 @@ final class CompileTest {
                 "app.bind(BOOK).rules(order -> List.of(order.boxes()));", INCOMPATIBLE);
         rejects(tests, "code on a definition", "bind", "CHARGE.apply(payments::charge);", ABSENT);
 
+        rejects(tests, "an action listed in reads", "declare", "workflow.reads(BOOK);", MISMATCH);
+        rejects(tests, "a pool listed in reads", "declare", "workflow.reads(RATES, TRUCKS);", MISMATCH);
+        rejects(tests, "a decision that reads a workflow", "declare",
+                "Decision.builder(\"d\", ORDERS, String.class).reads(SHIP);", MISMATCH);
         rejects(tests, "an action listed as a compute", "declare", "workflow.calls(BOOK);", MISMATCH);
         rejects(tests, "a view listed as an action", "declare", "workflow.commits(RATES);", MISMATCH);
         rejects(tests, "an action limited by an action", "declare",

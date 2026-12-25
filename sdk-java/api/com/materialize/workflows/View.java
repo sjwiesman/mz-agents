@@ -16,7 +16,7 @@ import java.util.stream.Stream;
  *
  * @param <R> the record that a row becomes
  */
-public final class View<R> implements RuleSource {
+public final class View<R> implements ReadSource, RuleSource {
     private static final Pattern RELATION = Pattern.compile("[^.]+\\.[^.]+");
 
     private final String name;
