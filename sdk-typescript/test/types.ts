@@ -2,7 +2,17 @@
 //
 // A line after @ts-expect-error has to be an error, or the compilation fails.
 import { application } from "../src/application.js";
-import { action, compute, pool, view, workflow } from "../src/definitions.js";
+import {
+  action,
+  allocation,
+  compute,
+  decision,
+  observable,
+  pool,
+  view,
+  workflow,
+} from "../src/definitions.js";
+import { type Effect, type Outcome, measured } from "../src/effects.js";
 import { type Infer, t } from "../src/schema.js";
 
 type Equal<A, B> =
@@ -95,6 +105,116 @@ export function options(): void {
   workflow("hold", { over: orders, output: t.text, maintains: [book] });
   // @ts-expect-error a workflow is not callable
   compute("nested", { input: t.text, output: t.text, calls: [ship] });
+  // @ts-expect-error the grant is called commits
+  compute("misspelled", { input: t.text, output: t.text, commit: [book] });
+}
+
+const Batch = t.record({ id: t.text, orders: t.list(Order) });
+const batches = view("app.batches", { key: "id", row: Batch });
+const approvals = view("app.approvals", { key: "admission_id", row: t.record({ outcome: t.text }) });
+const price = observable("price", { input: t.text, output: t.integer, version: "1", timeoutMs: 1 });
+const slot = allocation("slot", { target: Order, key: ["id", "zone"], limitedBy: [trucks] });
+const claim = decision("claim", { over: orders, output: t.text, reads: [rates, approvals], limitedBy: [trucks] });
+const greet = decision("greet", { over: orders, output: t.text });
+const rank = decision("rank", {
+  over: batches,
+  output: t.list(t.integer),
+  page: { items: "orders", key: "id", limit: 10 },
+});
+const plan = workflow("plan", {
+  over: orders,
+  output: t.text,
+  reads: [claim, rank],
+  observes: [price],
+  commits: [reserve, book],
+  maintains: [reserve, slot],
+});
+
+export function allocationsAndDecisions(): void {
+  allocation("applied", { target: Order, appliedBy: book, limitedBy: [trucks] });
+  // @ts-expect-error an allocation needs a key or an action that applies it
+  allocation("keyless", { target: Order, limitedBy: [trucks] });
+  // @ts-expect-error a compound key names fields of the target
+  allocation("missing", { target: Order, key: ["id", "missing"], limitedBy: [trucks] });
+  // @ts-expect-error an allocation has rules
+  allocation("unlimited", { target: Order, key: "id" });
+  // @ts-expect-error a decision cannot read the result of a workflow
+  decision("early", { over: orders, output: t.text, reads: [ship] });
+  // @ts-expect-error a page needs a list as its result
+  decision("scalar", { over: batches, output: t.text, page: { items: "orders", key: "id", limit: 1 } });
+  // @ts-expect-error the items of a page are a list
+  decision("items", { over: batches, output: t.list(t.text), page: { items: "id", key: "id", limit: 1 } });
+}
+
+export function requests(): void {
+  const app = application("types-2", plan).bindings();
+
+  app.bind(plan, async (ctx, order) => {
+    const claimed = await ctx.read(claim, order.id);
+    same<Equal<typeof claimed, string | undefined>>(true);
+    const ranked = await ctx.readItem(rank, order.id);
+    same<Equal<typeof ranked, number | undefined>>(true);
+    const cost = await ctx.observe(price, order.zone);
+    same<Equal<typeof cost, number>>(true);
+    const held = await ctx.maintain(slot, order);
+    same<Equal<typeof held, Order>>(true);
+    await ctx.maintain(reserve, order, 60_000);
+
+    const truck = await ctx.declare.commit(book, order);
+    same<Equal<typeof truck, Effect<string>>>(true);
+    const question = await ctx.declare.observe(price, order.zone);
+    const both = await ctx.all(truck, question);
+    same<Equal<typeof both, [string, number]>>(true);
+    const known = await truck.outcome();
+    same<Equal<typeof known, Outcome<string> | undefined>>(true);
+
+    // @ts-expect-error a decision with a page has a result for each item
+    await ctx.read(rank, order.id);
+    // @ts-expect-error a decision without a page has one result
+    await ctx.readItem(claim, order.id);
+    // @ts-expect-error only an action that the workflow also commits can stay for good
+    await ctx.maintain(slot, order, 60_000);
+    // @ts-expect-error await each declare before all
+    await ctx.all(ctx.declare.commit(book, order));
+    // @ts-expect-error a time is a Date
+    await ctx.sleepUntil(5_000);
+    return both[0];
+  });
+}
+
+export function providersAndDecisions(): void {
+  const app = application("types-3", claim, greet, price, slot).bindings();
+  const rules = () => [];
+
+  app.bind(claim, {
+    async handle(ctx, order) {
+      const rate = await ctx.read(rates, order.zone);
+      same<Equal<typeof rate, Rate | undefined>>(true);
+      // @ts-expect-error a decision only reads
+      void ctx.commit;
+      return {
+        result: "yes",
+        otherwise: "no",
+        deadline: new Date(),
+        review: { view: approvals, accept: "yes", release: { no: "rejected" } },
+      };
+    },
+    rules: (order) => [trucks.take("all", order.boxes)],
+  });
+  app.bind(greet, { handle: () => ({ result: "yes" }) });
+  app.bind(price, { handle: async (zone) => measured(zone.length, 1) });
+  app.bind(slot, { rules });
+
+  // @ts-expect-error the rules can refuse, so the decision needs another result
+  app.bind(claim, { handle: () => ({ result: "yes" }), rules });
+  // @ts-expect-error nothing can refuse this decision
+  app.bind(greet, { handle: () => ({ result: "yes", otherwise: "no" }) });
+  // @ts-expect-error the decision has no limitedBy
+  app.bind(greet, { handle: () => ({ result: "yes" }), rules });
+  // @ts-expect-error the answer is an integer
+  app.bind(price, { handle: () => "12" });
+  // @ts-expect-error the runtime carries out an allocation itself
+  app.bind(slot, { rules, apply: () => ({}) });
 }
 
 export function contexts(): void {

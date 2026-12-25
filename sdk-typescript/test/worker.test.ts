@@ -12,9 +12,25 @@ import { type TestContext, test } from "node:test";
 import protobuf from "protobufjs";
 import type { Application, Bindings } from "../src/application.js";
 import type { Implementation } from "../src/handlers.js";
-import { Refused, Unknown, action, application, compute, pool, serve, t, view, workflow } from "../src/index.js";
+import {
+  ObservationFailed,
+  Refused,
+  Retryable,
+  Unknown,
+  action,
+  application,
+  compute,
+  decision,
+  measured,
+  observable,
+  pool,
+  serve,
+  t,
+  view,
+  workflow,
+} from "../src/index.js";
 import { MessageType, pack, unpack } from "../src/internal/wire.js";
-import { type Connection, ConnectionClosed, runWorker } from "../src/worker.js";
+import { type Connection, ConnectionClosed, type WorkerOptions, runWorker } from "../src/worker.js";
 
 // A worker that hangs loses its connection after this time, which fails the test.
 const LIMIT_MS = 5_000;
@@ -105,6 +121,63 @@ const reserving: Implementation<typeof reserve> = {
 const slow = action("slow", { target: Order, receipt: t.text, key: "id", timeoutMs: 20 });
 const impatient = application("slow-1", slow);
 
+const price = observable("price", {
+  input: t.text,
+  output: t.integer,
+  version: "1",
+  timeoutMs: 5_000,
+  limitedBy: [trucks],
+});
+const notify = action("notify", { target: t.text, receipt: t.null, key: "self", timeoutMs: 5_000 });
+const approvals = view("app.approvals", { key: "admission_id", row: t.record({ outcome: t.text }) });
+const claim = decision("claim", { over: orders, output: t.text, reads: [rates, approvals], limitedBy: [trucks] });
+const ask = workflow("ask", { over: orders, output: t.text, observes: [price], commits: [notify] });
+const wake = workflow("wake", { over: orders, output: t.integer });
+const trial = workflow("trial", { over: orders, output: t.text, commits: [reserve], maintains: [reserve] });
+const desk = application("desk-1", claim, ask, wake, trial);
+
+const pricing: Implementation<typeof price> = {
+  handle: (zone) => zone.length,
+  rules: (zone) => [trucks.take(zone, 1)],
+};
+
+function deskWith(handlers: Implementation<typeof price>): Bindings {
+  return desk
+    .bindings()
+    .bind(price, handlers)
+    .bind(reserve, reserving)
+    .bind(notify, { apply: () => null })
+    .bind(claim, {
+      async handle(ctx, order) {
+        const rate = await ctx.read(rates, order.zone);
+        return {
+          result: `at ${rate?.price}`,
+          otherwise: "none",
+          deadline: new Date(5_000),
+          review: { view: approvals, accept: "yes", release: { no: "rejected", expired: "late" }, timeoutMs: 1_000 },
+        };
+      },
+      rules: (order) => [trucks.take("all", order.boxes)],
+    })
+    .bind(ask, async (ctx, order) => {
+      const question = await ctx.declare.observe(price, order.zone);
+      const sent = await ctx.declare.commit(notify, order.id);
+      try {
+        const [cost] = await ctx.all(question, sent);
+        return `costs ${cost}`;
+      } catch (error) {
+        if (error instanceof ObservationFailed) return "no price";
+        throw error;
+      }
+    })
+    .bind(wake, async (ctx) => {
+      const now = await ctx.readAt();
+      await ctx.sleepUntil(new Date(2));
+      return now.getTime();
+    })
+    .bind(trial, async (ctx, { id, boxes }) => (await ctx.maintain(reserve, { id, boxes }, 60_000)).reservation);
+}
+
 // The scripted runtime
 
 const PROTO = resolve(import.meta.dirname, "../../../proto");
@@ -118,30 +191,46 @@ type Fact =
   | { readonly site: "lookup"; readonly lookup: { readonly fn: string; readonly args: string } }
   | { readonly site: "end"; readonly end: End };
 
+interface SentRules {
+  readonly rules: readonly {
+    readonly take?: { readonly pool: string; readonly key: string; readonly units: { readonly constant: string } };
+  }[];
+}
+
 interface Declaration {
   readonly action: string;
   readonly payload: string;
   readonly kind: string;
-  readonly rules?: {
-    readonly rules: readonly {
-      readonly take?: { readonly pool: string; readonly key: string; readonly units: { readonly constant: string } };
-    }[];
-  };
+  readonly promoteAfterMs?: string;
+  readonly rules?: SentRules;
 }
 
 interface Fetch {
   readonly source?: string;
   readonly key?: string;
   readonly effects: readonly number[];
+  readonly observations: readonly { readonly name: string; readonly args: string; readonly rules?: SentRules }[];
+}
+
+interface Final {
+  readonly result: string;
+  readonly otherwise?: string;
+  readonly deadlineMs?: string;
+  readonly pending?: object;
+  readonly rules?: SentRules;
 }
 
 type End =
   | { readonly outcome: "result"; readonly result: string }
+  | { readonly outcome: "deadlineMs"; readonly deadlineMs: string }
+  | { readonly outcome: "final"; readonly final: Final }
   | { readonly outcome: "suspended" }
+  | { readonly outcome: "gap" }
   | { readonly outcome: "paused" };
 
 type Outcome =
-  | { readonly status: "result"; readonly result: string }
+  | { readonly status: "result"; readonly result: string; readonly usage?: string }
+  | { readonly status: "retryable"; readonly retryable: string }
   | { readonly status: "refusal"; readonly refusal: string }
   | { readonly status: "unknown"; readonly unknown: string };
 
@@ -167,7 +256,8 @@ interface Act {
 type Assignment =
   | { readonly invoke: { readonly owner: string; readonly fn: string; readonly args: string } }
   | { readonly act: Act }
-  | { readonly inquire: Act };
+  | { readonly inquire: Act }
+  | { readonly observe: { readonly query: { readonly name: string; readonly args: string } } };
 
 type Reply = { readonly found: object } | { readonly values: object };
 
@@ -237,7 +327,13 @@ class Peer implements Connection {
     );
   }
 
-  /** How each call ended: the JSON of its result, or `suspended` or `paused`. */
+  finals(): Final[] {
+    return this.facts().flatMap((fact) =>
+      fact.site === "end" && fact.end.outcome === "final" ? [fact.end.final] : [],
+    );
+  }
+
+  /** How each call ended: the JSON of its result, or the kind of any other end, such as `suspended`. */
   ends(): string[] {
     return this.facts().flatMap((fact) => {
       if (fact.site !== "end") return [];
@@ -260,11 +356,11 @@ class Peer implements Connection {
 }
 
 /** Run a worker until it ends, and return the error that ended it. */
-async function run(definition: Application, app: Bindings, peer: Peer): Promise<unknown> {
+async function run(definition: Application, app: Bindings, peer: Peer, options?: WorkerOptions): Promise<unknown> {
   // The timer also keeps the process alive, which is what the socket does for a real worker.
   const limit = setTimeout(() => peer.end(new Error("the worker is stuck")), LIMIT_MS);
   try {
-    return await runWorker(app, definition.build().artifact, peer).then(
+    return await runWorker(app, definition.build().artifact, peer, options).then(
       () => assert.fail("the worker ended without an error"),
       (error: unknown) => error,
     );
@@ -274,8 +370,13 @@ async function run(definition: Application, app: Bindings, peer: Peer): Promise<
 }
 
 /** Run a worker that has to go on until the connection closes normally. */
-async function runToClose(definition: Application, app: Bindings, peer: Peer): Promise<void> {
-  const error = await run(definition, app, peer);
+async function runToClose(
+  definition: Application,
+  app: Bindings,
+  peer: Peer,
+  options?: WorkerOptions,
+): Promise<void> {
+  const error = await run(definition, app, peer, options);
   assert.ok(error instanceof ConnectionClosed, `unexpected end: ${String(error)}`);
   assert.equal(error, peer.closed.reason);
 }
@@ -699,6 +800,143 @@ test("a lost connection ends a function that waits, even if it catches the error
   await runToClose(shipping, app, peer);
   assert.deepEqual(peer.sent.map(({ message }) => message), ["hello", "batch"]);
   assert.deepEqual(peer.ends(), []);
+});
+
+test("a workflow waits for an observation and an action together", async () => {
+  const together = (observation: object, notified: object): Reply => ({
+    values: { observations: [observation], answers: [notified] },
+  });
+  const sent = { result: "null" };
+  const peer = new Peer(
+    invoke("ask"),
+    together({ result: "7" }, sent),
+    invoke("ask"),
+    together({ refusal: "closed" }, sent),
+    invoke("ask"),
+    // Nobody has sent the notice yet, so the price does not count either.
+    together({ result: "7" }, {}),
+  );
+  await runToClose(desk, deskWith(pricing), peer);
+  assert.deepEqual(peer.ends(), ['"costs 7"', '"no price"', "suspended"]);
+
+  const [fetch, ...others] = peer.fetches();
+  assert.equal(others.length, 2);
+  assert.equal(fetch?.effects.length, 1);
+  const query = fetch?.observations[0];
+  assert.equal(query?.name, "price");
+  assert.equal(query?.args, '["West"]');
+  const take = query?.rules?.rules[0]?.take;
+  assert.equal(take?.key, "West");
+  assert.equal(take?.units.constant, "1");
+});
+
+test("a decision sends its proposal with its rules", async () => {
+  const peer = new Peer(invoke("claim"), row('{"price": 4}'));
+  await runToClose(desk, deskWith(pricing), peer);
+  const [final, ...others] = peer.finals();
+  assert.ok(final);
+  assert.deepEqual(others, []);
+  assert.equal(final.result, '"at 4"');
+  assert.equal(final.otherwise, '"none"');
+  assert.equal(final.deadlineMs, "5000");
+  const { pending } = final;
+  assert.ok(pending);
+  // The decoder also names the optional fields that are set.
+  assert.partialDeepStrictEqual(pending, {
+    source: "app.approvals",
+    accept: "yes",
+    release: { no: '"rejected"', expired: '"late"' },
+    timeoutMs: "1000",
+  });
+  const take = final.rules?.rules[0]?.take;
+  assert.equal(take?.pool, "trucks");
+  assert.equal(take?.units.constant, "3");
+});
+
+test("a sleep ends the job, and a job at that time goes on", async () => {
+  // The peer counts its jobs from 1, and that number is the time of a job in milliseconds.
+  const peer = new Peer(invoke("wake"), invoke("wake"));
+  await runToClose(desk, deskWith(pricing), peer);
+  assert.deepEqual(peer.ends(), ["deadlineMs", "2"]);
+  const [asleep] = peer.facts().flatMap((fact) => (fact.site === "end" ? [fact.end] : []));
+  assert.ok(asleep?.outcome === "deadlineMs");
+  assert.equal(asleep.deadlineMs, "2");
+});
+
+test("a hold can say when it stays for good", async () => {
+  const peer = new Peer(invoke("trial"), answer({ result: RECEIPT_1 }));
+  await runToClose(desk, deskWith(pricing), peer);
+  assert.deepEqual(peer.ends(), ['"r-A"']);
+  const [held] = peer.declarations();
+  assert.equal(held?.kind, "maintain");
+  assert.equal(held?.promoteAfterMs, "60000");
+});
+
+test("an observable answers, fails or asks for another attempt", async (t) => {
+  silenceLog(t);
+  const question: Assignment = { observe: { query: { name: "price", args: '["West"]' } } };
+  const outcomeOf = async (handle: Implementation<typeof price>["handle"]) => {
+    const peer = new Peer(question);
+    await runToClose(desk, deskWith({ ...pricing, handle }), peer);
+    return peer.outcomes()[0];
+  };
+  const plain = await outcomeOf((zone) => zone.length);
+  assert.ok(plain?.status === "result");
+  assert.equal(plain.result, "4");
+  assert.equal(plain.usage, undefined);
+  const used = await outcomeOf(() => measured(4, 7));
+  assert.ok(used?.status === "result");
+  assert.equal(used.result, "4");
+  assert.equal(used.usage, "7");
+  assert.deepEqual(await outcomeOf(throwing(new ObservationFailed("closed"))), { status: "refusal", refusal: "closed" });
+  assert.deepEqual(await outcomeOf(throwing(new Retryable("busy"))), { status: "retryable", retryable: "busy" });
+  // Refused is about an action, so here it is an error like any other.
+  assert.equal((await outcomeOf(throwing(new Refused("full"))))?.status, "unknown");
+});
+
+test("an action reports its usage, and can ask for another attempt", async (t) => {
+  silenceLog(t);
+  const outcomeOf = async (apply: Implementation<typeof reserve>["apply"]) => {
+    const peer = new Peer(applyHold);
+    await runToClose(inventory, inventoryWith({ ...reserving, apply }), peer);
+    return peer.outcomes()[0];
+  };
+  const used = await outcomeOf(() => measured({ reservation: "r-A", version: 1 }, 3));
+  assert.ok(used?.status === "result");
+  assert.equal(used.result, RECEIPT_1);
+  assert.equal(used.usage, "3");
+  assert.deepEqual(await outcomeOf(throwing(new Retryable("busy"))), { status: "retryable", retryable: "busy" });
+  // This does not say what the action did.
+  assert.equal((await outcomeOf(throwing(new ObservationFailed("closed"))))?.status, "unknown");
+});
+
+test("a start handler finishes before the worker says hello", async () => {
+  const peer = new Peer();
+  const sent: number[] = [];
+  const start = async () => {
+    await Promise.resolve();
+    sent.push(peer.sent.length);
+  };
+  await runToClose(desk, deskWith({ ...pricing, start }), peer);
+  assert.deepEqual(sent, [0]);
+  assert.deepEqual(peer.sent.map(({ message }) => message), ["hello"]);
+
+  const failure = new Error("no client");
+  const unused = new Peer();
+  assert.equal(await run(desk, deskWith({ ...pricing, start: throwing(failure) }), unused), failure);
+  assert.deepEqual(unused.sent, []);
+});
+
+test("a call budget limits the nested calls of a job", async () => {
+  const peer = new Peer(invoke("ship"), missing);
+  await runToClose(shipping, shippingWith(), peer, { callBudget: 0 });
+  assert.deepEqual(peer.ends(), ["gap", "suspended"]);
+
+  for (const callBudget of [-1, 0.5, 1_025]) {
+    const unused = new Peer();
+    assert.ok((await run(shipping, shippingWith(), unused, { callBudget })) instanceof RangeError);
+    assert.deepEqual(unused.sent, []);
+  }
 });
 
 /** A WebSocket server that closes each connection with this code after the first message. */
