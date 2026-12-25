@@ -18,10 +18,16 @@ from tests.conformance.embedded.mixed import launched, until
 
 @asynccontextmanager
 async def paired(
-    python: str, java: str, *, export: Path | None = None
+    python: str | tuple[str, ...], java: str, *, export: Path | None = None
 ) -> AsyncGenerator[tuple[ServerConnection, ServerConnection]]:
-    """Export independently, then serve the same bytes. Connections are returned in argument order."""
-    commands = (("sdk-core/python/launch.sh", python), ("sdk-java/launch.sh", "example.shipping/shipping." + java))
+    """Export independently, then serve the same bytes. Connections are returned in argument order.
+
+    Python is the name of an example, or a command that takes the arguments of launch.sh after its name.
+    """
+    commands = (
+        ("sdk-core/python/launch.sh", python) if isinstance(python, str) else python,
+        ("sdk-java/launch.sh", "example.shipping/shipping." + java),
+    )
     with TemporaryDirectory() as directory:
         artifacts = [Path(directory) / name for name in ("python.pb", "java.pb")]
         for command, path in zip(commands, artifacts, strict=True):

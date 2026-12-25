@@ -25,7 +25,7 @@ from typing import (
 from mz_sdk_python import values
 from pydantic import BaseModel, TypeAdapter
 
-from mz_workflows.sdk.policy import NO_RULES, Observable, Place, RuleSet, integer, milliseconds, receipt_type
+from mz_workflows.sdk.policy import NO_RULES, Measured, Observable, Place, RuleSet, integer, milliseconds, receipt_type
 from mz_workflows.sdk.rules import Counter, Pool, Row, Rule, logical, sources
 from mz_workflows.sdk.schemas import identity, plain, wire
 from mz_workflows_contracts import dumps
@@ -411,6 +411,15 @@ class Decision[R](Function):
         def _produces(self) -> R: ...
 
 
+class Observe(Protocol):
+    """Only a provider sees the measurement. Its callers get the value inside."""
+
+    @overload
+    def __call__[**P, R](self, body: Callable[P, Awaitable[Measured[R]]]) -> Observable[P, R]: ...
+    @overload
+    def __call__[**P, R](self, body: Callable[P, Awaitable[R]]) -> Observable[P, R]: ...
+
+
 class Decide[M](Protocol):
     @overload
     def __call__[R](self, body: Callable[[ReadCtx, M], Proposal[R]]) -> Decision[R]: ...
@@ -696,7 +705,7 @@ class App:
 
         return register
 
-    def observable[**P, R](
+    def observable(
         self,
         *,
         version: str = "1",
@@ -704,7 +713,7 @@ class App:
         timeout: timedelta = DEFAULT_TIMEOUT,
         rules: Callable[..., Iterable[Rule]] | None = None,
         place: Place | None = None,
-    ) -> Callable[[Callable[P, Awaitable[R]]], Observable[P, R]]:
+    ) -> Observe:
         """Register a call to a service that only reads. Use app.action for anything that writes.
 
             @app.observable(ttl=timedelta(minutes=1), rules=one_call)
