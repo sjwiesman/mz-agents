@@ -11,7 +11,7 @@ from pathlib import Path
 
 from mz_workflows.sdk.rules import EXPIRED, Amount, Check, Move, Pool, Row, Rule, Take
 from mz_workflows_contracts.rules import RESERVED
-from mz_workflows_runtime.codec import Change, Update
+from mz_workflows_runtime.codec import Change, Update, optional, present
 from mz_workflows_runtime.programs import source
 from mz_workflows_runtime.rules import UNIT, USAGE
 from mz_workflows_runtime.server import pulse, server
@@ -121,8 +121,8 @@ def request(
             facts.update(worth(pool, key, take.units))
         conditions.append((facts, accounts, not wait, failure))
 
-    reserve = -1 if reserve_after_ms is None else reserve_after_ms
-    rows: list[Change] = [("asks", Update(name, (defer_ms, deadline, reserve, timeout_ms or 0)))]
+    line = defer_ms, deadline, optional(reserve_after_ms), timeout_ms or 0
+    rows: list[Change] = [("asks", Update(name, line))]
     for c, (facts, accounts, firm, _) in enumerate(conditions):
         for channel, terms in (("fact_terms", facts), ("account_terms", accounts)):
             rows.extend((channel, Update(name, (c, int(firm), k, n))) for k, n in terms.items() if n)
@@ -294,7 +294,7 @@ class Desk:
             values[channel].append(row.value)
         [(defer, deadline, reserve, timeout)] = values["asks"]
         terms = [(kind, *v) for kind in ("fact", "account") for v in values[f"{kind}_terms"]]
-        self.serial.asks[name] = defer, deadline, terms, values["posts"], None if reserve < 0 else reserve, timeout
+        self.serial.asks[name] = defer, deadline, terms, values["posts"], present(reserve), timeout
 
     def withdraw(self, name):
         self.pending.extend((ch, Update(u.key, u.value, -1)) for ch, u in self.rows.pop(name))

@@ -71,6 +71,12 @@ class Audience(Variant):
     SHARED, PRIVATE = range(2)
 
 
+class CountResult(Variant):
+    """What a stock sample found. A failed one says nothing about the stock, and a count of zero is reliable."""
+
+    FAILED_COUNT, COUNTED = range(2)
+
+
 class ReceiptKey(NamedTuple):
     resource: str
     target: str
@@ -237,7 +243,7 @@ class Settlement:
     """A provider reply, a stock count or no outcome for a skipped delivery."""
 
     id: AssignmentId
-    outcome: ProviderReply | int | None = None
+    outcome: ProviderReply | Tagged | None = None  # a stock count is a CountResult
 
 
 type WorkerEvent = Slot | Authorize | Completion | Settlement
@@ -276,7 +282,7 @@ def changes(event: WorkerEvent, ticket: int, epoch: int):
             yield from pulse("finish", key, (ticket, count), epoch)
         case Settlement(key, outcome):
             yield from pulse("service_done", key, (), epoch)
-            if isinstance(outcome, int):
+            if isinstance(outcome, Tagged):
                 yield from pulse("reports", key, outcome, epoch)
             elif outcome is not None:
                 yield from pulse("settlements", key, outcome, epoch)
@@ -383,6 +389,14 @@ class StockInput(NamedTuple):
     pool: str
     key: str
     provider: str
+
+
+class PoolBinding(NamedTuple):
+    """The field of a view that gives a pool its limit or price. A key follows each prefix."""
+
+    measure: Literal["limit", "price"]
+    account_prefix: str
+    field_prefix: str
 
 
 class Reference(NamedTuple):

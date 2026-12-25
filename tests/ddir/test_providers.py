@@ -304,21 +304,23 @@ let personal = awaited + (readers | map((r, (o, pos, kind, target, evidence)) ->
 
 
 def test_count_overlapping_purchase():
-    """A late sample cannot clear a purchase settled after sampling began."""
+    """A sample clears a purchase unless it failed or began before the settlement. It can find nothing."""
     from mz_workflows_runtime.codec import Update
+    from mz_workflows_runtime.inputs import CountResult
     from mz_workflows_runtime.server import pulse, server
 
     program = (
         direct.program(1)
         .replace(
             "let awaiting = unsettled + newly_due;",
-            'let due = input "due" : (Partition, (int,int,Text,Text,int)); let awaiting = unsettled + newly_due + due;',
+            'let due = input "due" : (Partition, PendingDebit); let awaiting = unsettled + newly_due + due;',
         )
         .replace(
             "let valid_reports = reports(",
-            'let count_probe = input "counts" : (Partition,(int,int,int)); let valid_reports = count_probe + (reports(',
+            'let count_probe = input "counts" : (Partition, (int, CountResult, int)); '
+            "let valid_reports = count_probe + (reports(",
         )
-        .replace("|- (k, (start, amount, end));", "|- (k, (start, amount, end)));")
+        .replace("|- (k, (start, result, end));", "|- (k, (start, result, end)));")
         + """
 output "corrections" = reconcile;
 output "supply" = sampled;
@@ -327,8 +329,12 @@ output "supply" = sampled;
 
     async def run():
         async with server(program, (*direct.INPUTS, "due", "counts")) as db:
-            await db.advance(pulse("due", ("cap", "stock"), (2, 5, "count", "x", 10), 5), 5)
-            for t, start, n in [(6, 4, 8), (7, 5, -1), (8, 5, 0)]:
+            await db.advance(pulse("due", ("cap", "stock"), (2, 5, ("count", "x", 10)), 5), 5)
+            for t, start, n in [
+                (6, 4, CountResult.COUNTED(8)),
+                (7, 5, CountResult.FAILED_COUNT()),
+                (8, 5, CountResult.COUNTED(0)),
+            ]:
                 await db.advance(pulse("counts", ("cap", "stock"), (start, n, t + 10), t), t)
                 assert await db.peek("corrections", t) == ([Update(("cap/stock", ""), -2)] if t == 8 else [])
                 assert await db.peek("supply", t) == ([Update("cap/stock", 0)] if t == 8 else [])
@@ -395,3 +401,39 @@ def test_a_reply_keeps_whether_usage_was_reported(usage, limit):
 
     reported = NONE if usage is None else some(usage)
     assert asyncio.run(settlement("op", usage, limit)).outcome == ProviderReply(Outcome.SUCCESS('"West"'), reported)
+
+
+@pytest.mark.parametrize(
+    "reply,count",
+    [
+        ({"result": "0"}, 0),
+        ({"result": "8"}, 8),
+        ({"result": str(10**15)}, 10**15),
+        ({"result": str(10**15 + 1)}, None),
+        ({"result": "-1"}, None),
+        ({"refusal": ""}, None),
+    ],
+)
+def test_a_count_of_zero_differs_from_a_failed_one(reply, count):
+    from unittest.mock import AsyncMock
+
+    from mz_workflows_contracts.protocol import runtime_pb2 as pb
+    from mz_workflows_runtime.codec import NONE, some
+    from mz_workflows_runtime.deployment import load
+    from mz_workflows_runtime.inputs import AssignmentId, Command, CountResult, Operation, Service, Settlement, Slot
+
+    app = App("warehouse")
+
+    @app.observable()
+    async def free(part: str) -> int:
+        return 0
+
+    socket, job, slot = AsyncMock(), Service(AssignmentId(1, 3)), Slot(1)
+    frame = pb.Frame(id="op", assignment=pb.AssignmentId(slot=1, epoch=3), outcome=pb.Outcome(**reply))
+    socket.recv.return_value = frame.SerializeToString()
+    # The engine asks in its own name, with the pool as the key and the part as the target.
+    owner, kind = ("", "drives/West"), Operation.SAMPLE()
+    slot.delivery.put_nowait(Command("op", owner, kind, "free", "drives", some("West"), NONE, NONE, NONE, NONE))
+    found = asyncio.run(engine.deliver(socket, load(app.build_artifact()), asyncio.Queue(), job, slot))
+    expected = CountResult.FAILED_COUNT() if count is None else CountResult.COUNTED(count)
+    assert found == Settlement(job.id, expected)

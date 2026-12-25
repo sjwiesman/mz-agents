@@ -47,19 +47,22 @@ let busy_resources = provider_slots | map((_, r) -> (r, ()));
 --
 -- Any busy resource with a pending acquisition can be changing the physical
 -- count. Collapse witnesses so several purchases block the partition only once.
-let in_flight = acquisitions | map(((r, _), (k, _, _, _, _)) -> (r, k))
+let in_flight = acquisitions | map(((r, _), request : SampleRequest) -> (r, request.partition))
     | join(busy_resources, (_, (k, _)) -> (k, ())) | distinct;
 
 -- 2. Remember when the warehouse could have changed.
 --
---   unsettled   partition -> (units, settlement, sampler, args, lifetime in ms)
---   newly_due   West -> (2, 12, count, West, 50)
+--   unsettled   partition -> PendingDebit
+--   newly_due   West -> 2 units, settled at 12, Sampler (count, West, 50)
 --   awaiting    old and new debits still awaiting a reliable count
 --
--- The time that matters is settlement, even if the purchase began long ago.
-var unsettled : (Partition, (int, int, Text, Text, int));
+-- The time that matters is settlement, even if the purchase began long ago. The
+-- debit carries the Sampler that can retire it, see allocations.ddp.
+struct PendingDebit = { units: int, settled_at: Millis, sampler: Sampler };
+var unsettled : (Partition, PendingDebit);
 let newly_due = applied_stock | map((_, v) -> ((), v))
-    | join(settle_time, (_, ((k, n, name, args, ttl), e)) -> (k, (n, e, name, args, ttl)));
+    | join(settle_time, (_, (request : SampleRequest, settled_at)) ->
+        (request.partition, PendingDebit { units = request.units, settled_at, sampler = request.sampler }));
 let awaiting = unsettled + newly_due;
 
 -- 3. Does the measurement cover every debit?
@@ -72,21 +75,20 @@ let awaiting = unsettled + newly_due;
 -- valid_reports checks the assignment and resource together. A single later
 -- settlement puts the whole partition in overlap. At equality the purchase
 -- was visible at the count's pin. unsafe_sample also excludes a busy writer.
-let valid_reports = reports((slot, start), (r, k, amount, end)) * provider_slots((slot, start), r)
-    |- (k, (start, amount, end));
+--
+--   valid_reports   partition -> (start of the count, CountResult, expiry)
+let valid_reports = reports((slot, start), (r, k, result, end)) * provider_slots((slot, start), r)
+    |- (k, (start, result, end));
 let overlap = valid_reports | join(awaiting)
-    | filter((_, ((start, _, _), (_, settled_at, _, _, _))) -> (settled_at, start) gt)
+    | filter((_, ((start, _, _), debit : PendingDebit)) -> (debit.settled_at, start) gt)
     | map((k, _) -> (k, ()));
 let unsafe_sample = overlap + in_flight | distinct;
 
 --   clean   partition -> (CountResult, expiry)
 --
--- Negative amounts signal a failed measurement. Keep that failure distinct
--- from a reliable count of zero, which can settle outstanding debits.
-enum CountResult = FailedCount | Counted int;
-let clean = valid_reports(k, v) * !unsafe_sample(k, _) |- (k, v)
-    | map((k, (_, amount, end)) ->
-        (k, (((amount, 0) lt, () inject FailedCount, amount inject Counted) select, end)));
+-- The provider adapter already told a failed measurement from a reliable count
+-- of zero. Both can be clean. Only the second can settle outstanding debits.
+let clean = valid_reports(k, (_, result, end)) * !unsafe_sample(k, _) |- (k, (result, end));
 
 -- 4. Reconcile once.
 --
@@ -103,7 +105,8 @@ let good = clean(k, (Counted(_), _)) |- (k, ());
 let covered = awaiting | join(good, (k, (v, _)) -> (k, v));
 let remaining_stock = awaiting - covered;
 set unsettled = remaining_stock;
-let reconcile = covered | map(((pool, key), (n, _, _, _, _)) -> ((((pool, "/") append, key) append, ""), (0, n) sub));
+let reconcile = covered | map((p : Partition, debit : PendingDebit) ->
+    (PostingKey { account = ((p.pool, "/") append, p.key) append, rate = "" }, (0, debit.units) sub));
 
 -- 5. How long can another purchase rely on this count?
 --
@@ -129,7 +132,7 @@ set samples = current_counts;
 -- an offer of zero supply.
 --
 --   sampled     drives/West -> 8
---   reconcile   (drives/West, price) -> -2, for the units the count covers
+--   reconcile   PostingKey for drives/West -> -2, for the units the count covers
 let usable_counts = current_counts(k, v) * !in_flight(k, _) |- (k, v);
 let sampled = usable_counts((pool, key), (Counted(n), _)) |- ((pool, key), n)
     | map(((pool, key), n) -> (((pool, "/") append, key) append, n));

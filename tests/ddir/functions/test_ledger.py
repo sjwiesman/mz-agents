@@ -11,7 +11,7 @@ from random import Random
 import pytest
 
 from mz_workflows.sdk.rules import Check, Counter, Pool, Test, require, wait_for
-from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.codec import Update, present
 from mz_workflows_runtime.programs import source
 from mz_workflows_runtime.server import server
 
@@ -651,7 +651,7 @@ def drive(serial, work, until):
                 values[channel].append(row.value)
             defer, _, reserve, timeout = values["asks"][0]
             tests = [(kind, *v) for kind in ("fact", "account") for v in values[f"{kind}_terms"]]
-            serial.asks[name] = defer, 0, tests, values["posts"], None if reserve < 0 else reserve, timeout
+            serial.asks[name] = defer, 0, tests, values["posts"], present(reserve), timeout
             ends[name] = duration
         done = [(k, "done", 0) for k, (_, at) in serial.decided.items() if at + ends[k] == t]
         serial.step(t, done)

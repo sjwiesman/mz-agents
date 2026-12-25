@@ -14,6 +14,8 @@ from mz_workflows_contracts.application_pb2 import Application, Pool, RuleSettin
 from mz_workflows_contracts.rules import MAX_COUNTED, RESERVED
 from mz_workflows_contracts.rules_pb2 import Add, Amount, Check, Rules, Take
 
+from .codec import Tagged, optional
+
 # The unit fact makes a constant one more term in the sum.
 UNIT = ""
 # The usage a settlement reports. A posting at this rate carries the estimate.
@@ -42,10 +44,10 @@ class Term(NamedTuple):
 
 
 class Compiled(NamedTuple):
-    """The rules of one exact request. A reserve_ms of -1 never holds a place."""
+    """The rules of one exact request. Without a reserve_ms it never holds a place, and zero holds one at once."""
 
     defer_ms: int
-    reserve_ms: int
+    reserve_ms: Tagged
     terms: tuple[Term, ...]
 
 
@@ -217,8 +219,8 @@ class Terms:
             raise ContractError("a number in a rule is at most 10**15, and a balance counts at most 1000 times")
         if not rows:
             return None
-        reserve_ms = settings.reserve_after_ms if settings.HasField("reserve_after_ms") else -1
-        return Compiled(settings.defer_ms, reserve_ms, tuple(rows))
+        reserve_ms = settings.reserve_after_ms if settings.HasField("reserve_after_ms") else None
+        return Compiled(settings.defer_ms, optional(reserve_ms), tuple(rows))
 
 
 class Compiler:

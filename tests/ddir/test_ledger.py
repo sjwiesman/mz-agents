@@ -13,7 +13,7 @@ from mz_workflows.sdk.rules import Pool
 from mz_workflows_contracts.application import MAX_NUMBER
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_runtime.bridge import publish
-from mz_workflows_runtime.codec import Update, some
+from mz_workflows_runtime.codec import Update, present, some
 from mz_workflows_runtime.deployment import load as load_artifact
 from mz_workflows_runtime.evidence import Policy
 from mz_workflows_runtime.rules import UNIT, account
@@ -881,7 +881,15 @@ def test_a_recount_clears_the_quantity_that_was_booked(held):
         assert await desk.cut() == ["stock/k"]
         await desk.cut()
         assert await desk.balance("stock/k") == 5
-        desk.count("stock/k", 5)
+        # A failed count clears nothing. It is kept like any other, so the next one waits until it expires.
+        desk.count("stock/k", None)
+        assert await desk.cut() == []
+        failed = desk.db.epoch
+        assert await desk.cut(failed + 999) == [] and await desk.balance("stock/k") == 5
+        assert await desk.cut(failed + 1000) == ["stock/k"]
+        await desk.cut()
+        # A count of zero is as good as any other.
+        desk.count("stock/k", 0)
         await desk.cut()
         await desk.cut()
         assert await desk.balance("stock/k") == 0
@@ -995,6 +1003,39 @@ def test_a_decision_without_a_place_can_be_passed():
         assert await desk.cut(6) == ["early"]
         desk.decide("late", [pool.take("h", 1)])
         assert await desk.cut(7) == [] and desk.refused == ["late"]
+
+    drive(scenario)
+
+
+@pytest.mark.parametrize("kind", ["decision", "allocation", "call"])
+@pytest.mark.parametrize("place", [0, 5, None])
+def test_only_a_missing_delay_never_holds_a_place(kind, place):
+    """The delay counts from the first attempt, even if the request has a new target since."""
+    pool = seats()
+
+    async def scenario(desk):
+        def ask(target):
+            line = {"wait": True, "reserve_after_ms": place}
+            if kind == "decision":
+                desk.decide("large", [pool.take("h", 6)], **line)
+            elif kind == "allocation":
+                desk.allocate("large", [pool.take("h", 6)], target=target, **line)
+            else:
+                desk.ask("large", lambda: [pool.take("h", 6)], target=target, reserve_after_ms=place)
+
+        desk.decide("held", [pool.take("h", 6)], review=("yes", "no"))
+        await desk.cut(1)
+        ask("1")
+        assert await desk.cut(2) == []
+        if kind != "decision":
+            ask("2")
+        assert await desk.cut(4) == []
+        for t in (6, 7, 5000):
+            name = f"small{t}"
+            desk.decide(name, [pool.take("h", 1)])
+            passes = place is None or t < 2 + place
+            assert await desk.cut(t) == ([name] if passes else []), t
+            assert desk.refused == ([] if passes else [name]), t
 
     drive(scenario)
 
@@ -1360,4 +1401,4 @@ def load(serial: Serial, name: str, rows):
             posts.append(row.value)
         else:
             terms.append((channel.split("_")[0], *row.value))
-    serial.asks[name] = defer, deadline, terms, posts, None if reserve < 0 else reserve, timeout
+    serial.asks[name] = defer, deadline, terms, posts, present(reserve), timeout

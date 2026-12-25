@@ -17,7 +17,7 @@ from mz_workflows_contracts.application_pb2 import RuleSettings
 from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_contracts.rules_pb2 import Rules
 from mz_workflows_contracts.schema_pb2 import Schema
-from mz_workflows_runtime.codec import Update, some
+from mz_workflows_runtime.codec import NONE, Update, some
 from mz_workflows_runtime.deployment import load, registration
 from mz_workflows_runtime.evidence import canonical
 from mz_workflows_runtime.rules import ACCOUNT, FACT, POST, Compiled, Term
@@ -145,9 +145,17 @@ TAKE = Term(ACCOUNT, 0, "gpus/a", 1)
     ],
 )
 def test_a_row_outside_the_format_is_an_error(row):
-    assert ROWS.policy(Compiled(0, -1, (TAKE,)))
+    assert ROWS.policy(Compiled(0, NONE, (TAKE,)))
     with pytest.raises(ValueError, match="no place"):
-        ROWS.policy(Compiled(0, -1, (row,)))
+        ROWS.policy(Compiled(0, NONE, (row,)))
+
+
+def test_a_reserve_delay_is_an_option():
+    found = [ROWS.policy(Compiled(0, delay, (TAKE,))) for delay in (NONE, some(0), some(5))]
+    assert [policy and policy["reserve_ms"] for policy in found] == [None, 0, 5]
+    for delay in (-1, some(-1), some("5")):
+        with pytest.raises(ValueError):
+            ROWS.policy(Compiled(0, delay, (TAKE,)))  # ty: ignore[invalid-argument-type]
 
 
 @pytest.mark.parametrize(

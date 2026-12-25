@@ -16,7 +16,7 @@
 
 -- 1. What can a request say?
 --
---   asks      request -> (defer, deadline or zero, reserve delay or -1, hold timeout or zero)
+--   asks      request -> (defer, deadline or zero, optional reserve delay, hold timeout or zero)
 --   terms     request -> one multiplier in one condition, see decide.ddp
 --   posts     request -> (event, account, units, rate, live bit, lifetime, condition)
 --   facts     fact -> value. The empty name always has the value 1.
@@ -35,7 +35,7 @@ type Id = Text;
 type Account = Text;
 type Fact = Text;
 struct Post = { event: Text, account: Account, units: int, rate: Fact, live: int, lasts: Millis, cond: int };
-let asks = input "asks" : (Id, (Millis, Millis, Millis, Millis));
+let asks = input "asks" : (Id, (Millis, Millis, Option(Millis), Millis));
 let fact_terms = input "fact_terms" : (Id, (int, int, Fact, int));
 let account_terms = input "account_terms" : (Id, (int, int, Account, int));
 let posts = input "posts" : (Id, Post);
@@ -138,8 +138,10 @@ set arrivals = arrived;
 let places = current | join(arrived, (i, ((defer, _, _, _), t)) -> (i, (t, defer) add));
 
 --   reservers   request -> () once its reserve delay has passed
-let reservers = current | join(arrived) | filter((_, ((_, _, after, _), _)) -> (after, 0) ge)
-    | map((i, ((_, _, after, _), t)) -> (i, (t, after) add)) | delay((_, at) -> (at)) | map((i, _) -> (i, ()));
+--
+-- A delay of Some 0 has passed on arrival. None never does.
+let reservers = current(i, (_, _, Some(after), _)) * arrived(i, t) |- (i, (t, after))
+    | delay((_, (t, after)) -> ((t, after) add)) | map((i, _) -> (i, ()));
 
 -- Fix the terms of each posting at today's rate. A live posting keeps its
 -- rate and so does a measured one. Its price arrives with the settlement.

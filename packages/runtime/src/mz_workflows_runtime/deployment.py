@@ -10,6 +10,7 @@ from mz_workflows_contracts import application_id
 from mz_workflows_contracts.protocol.session import ProtocolError
 
 from .codec import Change, Update, optional
+from .inputs import PoolBinding
 from .install import adapter
 from .registry import Deployed, driver, load
 from .rules import UNIT, account, fact
@@ -110,8 +111,8 @@ def registration(deployed: Deployed) -> Iterator[Change]:
         live = pool.live
         for measure, field in (("limit", live.field), ("price", live.price_field)):
             if field:
-                prefixes = account(pool.name, ""), fact(live.view, field, "")
-                yield "pools", Update(live.view, (measure, *prefixes))
+                binding = PoolBinding(measure, account(pool.name, ""), fact(live.view, field, ""))
+                yield "pools", Update(live.view, binding)
         if pool.sampled_by:
             yield "sample_sources", Update(pool.name, pool.sampled_by)
     for fn in app.functions:

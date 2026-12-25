@@ -189,7 +189,7 @@ def test_policy_rows():
     estimate = rules("an estimate, a live limit and a failure count")
     assert compiler.call(estimate, RuleSettings(defer_ms=5, reserve_after_ms=0)) == Compiled(
         5,
-        0,
+        some(0),
         (
             Term(0, 0, "", -120, "", "", 0),
             Term(0, 0, "app.limits.price/EUR", 1, "", "", 0),
@@ -204,7 +204,7 @@ def test_policy_rows():
     trade = rules("a trade moves two sides of a priced pool")
     assert compiler.decision(trade, RuleSettings(wait=True)) == Compiled(
         0,
-        -1,
+        NONE,
         (
             Term(0, 0, "app.limits.ceiling/ABC/buy", -1, "", "", 0),
             Term(0, 0, "app.limits.price/ABC/buy", 20, "", "", 0),
@@ -218,7 +218,7 @@ def test_policy_rows():
     bought = rules("an assignment stays within what was bought")
     assert compiler.decision(bought, RuleSettings()) == Compiled(
         0,
-        -1,
+        NONE,
         (
             Term(0, 0, "", 300, "refuse", "", 0),
             Term(0, 1, "app.accounts.limit_cents/ann", -1, "refuse", "", 0),
@@ -235,7 +235,7 @@ def test_policy_rows():
     limit = 10**15
     assert compiler.allocation(stock, RuleSettings(), applied=True) == Compiled(
         0,
-        -1,
+        NONE,
         (
             Term(0, 0, "", 10, "refuse", "", 0),
             Term(0, 0, "@stock/drive", -1, "refuse", "", 0),

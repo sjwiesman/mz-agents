@@ -17,6 +17,7 @@ from .inputs import (
     OUTCOME,
     Audience,
     Authorize,
+    CountResult,
     Operation,
     Outcome,
     ProviderReply,
@@ -131,7 +132,8 @@ async def deliver(
         canonical(schema, reply.result, f"result of {name}")
     if kind is Operation.SAMPLE:
         # A count that rules cannot use is no count at all.
-        return Settlement(job.id, count if succeeded and abs(count := int(reply.result)) <= MAX_NUMBER else -1)
+        usable = succeeded and 0 <= int(reply.result) <= MAX_NUMBER
+        return Settlement(job.id, CountResult.COUNTED(int(reply.result)) if usable else CountResult.FAILED_COUNT())
     return Settlement(job.id, ProviderReply(outcome, optional(reported)))
 
 

@@ -12,6 +12,7 @@ from mz_workflows.sdk.app import encode
 from mz_workflows.sdk.worker import evaluate
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError
+from mz_workflows_runtime.codec import NONE
 from mz_workflows_runtime.deployment import load
 from mz_workflows_runtime.evidence import final_values
 from tests.protocol.relay import terminal
@@ -185,7 +186,7 @@ def test_a_waiting_decision():
     item = Item(units=4, price=5)
     raw = item.model_dump_json()
     found = policy(app, sale, item)
-    assert found and (found.defer_ms, found.reserve_ms) == (7, -1)
+    assert found and (found.defer_ms, found.reserve_ms) == (7, NONE)
     assert not any(term.event == "refuse" for term in found.terms)
 
     trace = terminal(app, pb.Invoke(owner="sale:A", fn="sale", args=raw)).final

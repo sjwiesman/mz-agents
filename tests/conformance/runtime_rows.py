@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterable
 from typing import Any
 
 from mz_workflows_contracts.application_pb2 import Application
-from mz_workflows_runtime.codec import NONE, Tagged, Update, present, some
+from mz_workflows_runtime.codec import NONE, Tagged, Update, checked, option, present, some
 from mz_workflows_runtime.rules import ACCOUNT, FACT, LIVE_POST, LOWER, POST, Compiled, Term
 
 type Fact = dict[str, Any]
@@ -28,6 +28,13 @@ def optional(value: int, absent: int) -> int | None:
     """A number that the rows replace with a sentinel when there is none."""
     expect(type(value) is int and value >= min(absent, 0), value)
     return None if value == absent else value
+
+
+def delay(value: Any) -> int | None:
+    """An optional number of milliseconds, where zero is a number like any other."""
+    found = present(checked(option(int), value))
+    expect(found is None or found >= 0, value)
+    return found
 
 
 def flag(value: Any) -> bool:
@@ -148,7 +155,7 @@ class Rows:
         conditions, sizes = self.tests(tests)
         return {
             "defer_ms": compiled.defer_ms,
-            "reserve_ms": optional(compiled.reserve_ms, -1),
+            "reserve_ms": delay(compiled.reserve_ms),
             "conditions": conditions,
             "sizes": sizes,
             "postings": [self.posting(group) for group in postings.values()],
