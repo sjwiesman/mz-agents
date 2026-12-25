@@ -4,6 +4,14 @@
 
 Follow the [DDIR runtime plan](docs/plans/2026-12-15-ddir-runtime.md) on `ddir-runtime` only. Never merge this branch into `main`. Use a separate checkout of [`a63416b`](https://github.com/sjwiesman/mz-agents/tree/a63416b7f4b2678349b2f11915764d234c78bd30) for SQL comparisons. Keep Materialize for application inputs and public outputs.
 
+### Testing and reliability
+
+The [testing strategy](docs/plans/2026-12-24-testing-strategy.md) starts with missing CI coverage and a reproducible check for stalled work. It maps runtime guarantees to tests, failure injection, formal checks and rollout criteria.
+
+### DDIR types
+
+The [DDIR type plan](docs/plans/2026-12-24-ddir-types.md) fixes zero quantities in waiting requests and introduces native options, enums and named records inside the runtime. The DDIR codec stays private to the runtime. SDKs in any language use the unchanged [portable contracts](docs/contracts.md) and [worker protocol](docs/protocol.md).
+
 ### Pinned reads and grouped waits
 
 [Resolve pinned questions in DDIR](docs/plans/2026-12-17-ddir-pinned-queries.md) separates the indexed answers needed by the worker from the dependency decisions at finish. The [tests](tests/ddir/test_pinned.py) exercise the same scalar program at interleaved assignment pins. The [wait query](src/mz_workflows/runtime/ddp/waits.ddp) imports receipts for two or more members. One member still uses direct peeks. [Measurements](docs/ddir-ephemeral-queries.md) and [lifecycle tests](tests/ddir/test_waits.py) cover the tradeoff and slot reuse. The remaining pump work includes quiescence, usage enforcement and publication.
