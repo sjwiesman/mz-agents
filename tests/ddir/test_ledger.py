@@ -1276,9 +1276,10 @@ def test_random_cuts_against_one_queue(seed):
                 takes = [pool.take("k", n) for pool, n in zip(source, units, strict=True) if n]
                 line: dict = {"defer_ms": random.choice([0, 0, 4]), "reserve_after_ms": random.choice([0, 3, None])}
                 if kind == "1":
-                    line |= {"wait": random.random() < 0.7, "deadline": random.choice([0, t + 6])}
-                    desk.decide(name, takes, **line)
-                    rows = request(name, takes, **line)
+                    line["wait"], deadline = random.random() < 0.7, random.choice([None, t + 6])
+                    desk.decide(name, takes, deadline=deadline, **line)
+                    # The serial model writes no deadline as zero.
+                    rows = request(name, takes, deadline=deadline or 0, **line)
                 elif kind == "2":
                     desk.allocate(name, takes, wait=True, **line)
                     rows = request(name, takes, wait=True, **line)
@@ -1323,7 +1324,7 @@ def test_no_mix_of_options_exceeds_a_limit(seed):
                 line: dict = {"defer_ms": random.choice([0, 4]), "reserve_after_ms": random.choice([0, 3, None])}
                 if kind == "1":
                     # A review that is turned down gives everything back.
-                    line |= {"wait": random.random() < 0.7, "deadline": random.choice([0, t + 5])}
+                    line |= {"wait": random.random() < 0.7, "deadline": random.choice([None, t + 5])}
                     desk.decide(name, takes, review=("yes", "no"), **line)
                 elif kind == "2":
                     desk.allocate(name, takes, wait=True, **line)

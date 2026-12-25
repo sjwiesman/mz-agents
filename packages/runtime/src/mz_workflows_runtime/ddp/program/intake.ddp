@@ -71,16 +71,20 @@ set evaluating = eval_starts + (evaluating(id, v) * !wire_done(id, _) |- (id, v)
 -- points back to the original site in this call.
 --
 -- A permanent decision can leave out most of its terms. Each term that the
--- worker may omit is an option, so none of them needs a reserved value.
+-- worker may omit is an option, so none of them needs a reserved value. A
+-- deadline belongs to a shortage and a timeout to a review.
+-- admission.ddp declares Shortage.
 --
---   field       None                          Some
---   otherwise   nothing to give in a shortage the JSON to give instead
---   deadline    wait for as long as it takes  give up at this time
---   review      bind the result at once       the vote's source, the label that accepts
---   timeout     the review never expires      how long the review may take
+--   field         None                             Some
+--   shortage      the proposal cannot fall short   the JSON to give instead
+--     deadline    wait for as long as it takes     give up at this time
+--   review        bind the result at once          the vote's source, the label that accepts
+--     timeout     the review never expires         how long the review may take
+struct ReviewTerms = { source: Text, accept: Text, timeout: Option(Millis) };
+-- This names the shape of the option for the planner, as in admission.ddp.
+enum OptionalReviewTerms = NoReviewTerms | HasReviewTerms ReviewTerms;
 struct DecisionSite = {
-    id: Text, size: int, otherwise: Option(Json), deadline: Option(Millis),
-    review: Option((Text, Text)), timeout: Option(Millis)
+    id: Text, size: int, shortage: Option(Shortage), review: Option(ReviewTerms)
 };
 struct RepeatedRead = { position: int, prior: int };
 
@@ -174,7 +178,7 @@ let inverse_sites = input "reverse" : (AssignmentId, (int, Handle, Reversal))
 -- Permanent decisions. Keep each result, quantity and alternative separate
 -- so admission can check membership and aggregate across the whole page.
 --
---   deciding     one proposal and its review terms
+--   deciding     one proposal with its shortage and review terms
 --   items_in     a result per business position
 --   choices_in   alternatives a later reviewer may select
 let deciding = input "proposal" : (AssignmentId, (int, Handle, DecisionSite))
@@ -384,26 +388,19 @@ let wire_compensations = reversals((t, h), (p, f)) * acquisitions_at(((t, h), f)
 -- 8. Recover permanent terms from the assignment.
 --
 -- ticket_pins recovers (7, driver row) from closing. The proposal uses the
--- driver row as the request for review only when a review source exists. Page
+-- driver row as the request that a reviewer sees, so only a review keeps it. Page
 -- results, rules and alternatives keep the same ticket throughout admission, so
 -- one conflicting member can defeat the entire proposal.
---
--- Proposal stores an absent term as empty text or zero. No present term can look
--- like that, because the relay accepts only JSON results, positive times and
--- views that exist.
 let ticket_pins = closing((_, pin), ClosingInvocation { ticket, invocation = RunWorkflow(row), .. }) |- (ticket, (pin, row));
 let wire_proposals = final_sites((t, h), site) * selected_sites((t, h), _) * ticket_pins(t, (pin, row)) |- (t, (site, pin, row))
     | map((t, (site : DecisionSite, pin, row)) ->
-        let (source, accept) = site.review match (None (_ -> ("", "")), Some (terms -> terms)) in
         (t, Proposal {
-            id = site.id, pin, size = site.size,
-            review = Review { source, accept, request = (source len, row, "") select },
-            shortage = site.otherwise match (None (_ -> ""), Some (value -> value)),
-            deadline = site.deadline match (None (_ -> 0), Some (at -> at)),
-            timeout = site.timeout match (None (_ -> 0), Some (after -> after))
+            id = site.id, pin, size = site.size, shortage = site.shortage,
+            review = (row, site.review) cap_sum map_variant None (_ -> ()) map_variant Some ((request, terms : ReviewTerms) ->
+                Review { source = terms.source, accept = terms.accept, request, timeout = terms.timeout })
         }));
 
---   wire_proposals   3 -> (X, pin 7, size 2, review terms, shortage)
+--   wire_proposals   3 -> (X, pin 7, size 2, Some shortage, None)
 --   wire_results     3 -> (1, first value), (2, second value)
 --   wire_decision_rules   3 -> Policy
 --   wire_branches    3 -> (release label, alternative value)

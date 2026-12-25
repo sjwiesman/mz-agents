@@ -7,7 +7,7 @@ winning values as well as versions. The guards run the installed resolver by its
 from pathlib import Path
 from typing import NamedTuple
 
-from mz_workflows_runtime.codec import Tagged
+from mz_workflows_runtime.codec import NONE, Tagged
 from mz_workflows_runtime.inputs import DeclarationInput, Invocation, Variant
 from mz_workflows_runtime.programs import DEFINITIONS, PARTS, source
 
@@ -95,6 +95,16 @@ class WireIntent(NamedTuple):
     resource: str
     request: DeclarationInput
     expectation: Tagged = Expectation.DECLARED()
+
+
+class Proposal(NamedTuple):
+    """A decision as intake passes it on. Its review already has the driver row."""
+
+    id: str
+    pin: int
+    size: int
+    shortage: Tagged = NONE  # a Shortage
+    review: Tagged = NONE  # a Review
 
 
 def service(resource: str, owner: tuple[str, str]):

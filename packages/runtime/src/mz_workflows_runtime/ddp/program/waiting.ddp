@@ -95,7 +95,7 @@ let unstaffed = call_applicants(r, p) * short_staffed(r, _) * !left_behind(p, _)
 let named_calls = offers(k, offer) * !call_backorders(k, _) |- (k, offer)
     | filter((_, offer : Offer) -> (offer.request.kind, () inject Lookup) ne);
 let request_names = (entries(b, v) * left_bids(b, _) |- (b, v)
-        | map((b, v : Entry) -> (b inject Proposed, (v.id, v.body.owner, "", ""))) | distinct)
+        | map((b, v : Entry) -> (b inject Proposed, (v.id, v.owner, "", ""))) | distinct)
     + ((local_offers | map((k, offer) -> (k, (k inject Allocating, offer))))
         + (named_calls | map((k, offer) -> (k, (k inject Calling, offer)))) | map((k : Applicant, (p, offer : Offer)) ->
         let who = ((k.owner.workflow, ":") append, k.owner.key) append in

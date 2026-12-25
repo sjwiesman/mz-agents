@@ -157,11 +157,16 @@ def test_reads(row, blocked, expected, reply):
 
 def test_the_options_of_a_decision_keep_their_presence():
     """A zero and an empty text that a worker sent differ from terms that it left out."""
-    assert decision("d", 1, pb.Final()) == ("d", 1, NONE, NONE, NONE, NONE)
+    assert decision("d", 1, pb.Final()) == ("d", 1, NONE, NONE)
     empty = pb.Final(otherwise="", deadline_ms=0, pending=pb.Until(timeout_ms=0))
-    assert decision("d", 0, empty) == ("d", 0, some(""), some(0), some(("", "")), some(0))
+    assert decision("d", 0, empty) == ("d", 0, some(("", some(0))), some(("", "", some(0))))
+    # JSON null is an answer to a shortage.
+    assert decision("d", 1, pb.Final(otherwise="null")) == ("d", 1, some(("null", NONE)), NONE)
     review = pb.Final(pending=pb.Until(source="votes", accept="yes"))
-    assert decision("d", 1, review) == ("d", 1, NONE, NONE, some(("votes", "yes")), NONE)
+    assert decision("d", 1, review) == ("d", 1, NONE, some(("votes", "yes", NONE)))
+    # Without a shortage there would be nothing to settle for.
+    with pytest.raises(ProtocolError, match="deadline"):
+        decision("d", 1, pb.Final(deadline_ms=9))
 
 
 # Each reply below breaks one rule. All payloads contain SECRET, which no message may repeat.

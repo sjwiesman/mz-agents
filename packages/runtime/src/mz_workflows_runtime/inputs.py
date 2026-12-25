@@ -282,10 +282,54 @@ def changes(event: WorkerEvent, ticket: int, epoch: int):
                 yield from pulse("settlements", key, outcome, epoch)
 
 
+class Shortage(NamedTuple):
+    """What a decision binds if a rule refuses it, or once its optional deadline comes."""
+
+    answer: str
+    deadline: Tagged
+
+
+class ReviewTerms(NamedTuple):
+    """The review that a worker asked for: the source of the vote, the label that accepts and an optional timeout."""
+
+    source: str
+    accept: str
+    timeout: Tagged
+
+
 class Review(NamedTuple):
+    """The same terms with the driver row that the reviewer sees."""
+
     source: str
     accept: str
     request: str
+    timeout: Tagged
+
+
+class ResolutionEvidence(Variant):
+    """How a review ended. A vote has its JSON row, whichever label it selected."""
+
+    VOTED, EXPIRED = range(2)
+
+
+class DecisionState(Variant):
+    """A pending decision has its review. A resolved one also has the evidence."""
+
+    DIRECT, PENDING, RESOLVED = range(3)
+
+
+class Decision(NamedTuple):
+    id: str
+    start: int
+    owner: tuple[str, str]
+    value: str
+    state: Tagged
+    end: int
+
+
+REVIEW = (str, str, str, option(int))
+EVIDENCE = OneOf((str, ()))
+DECISION = (str, int, (str, str), str, OneOf(((), REVIEW, (REVIEW, EVIDENCE))), int)
 
 
 class EndSite(NamedTuple):
@@ -295,14 +339,12 @@ class EndSite(NamedTuple):
 
 
 class DecisionSite(NamedTuple):
-    """The terms of a decision. The worker can leave out each of the options."""
+    """The terms of a decision. The worker can leave out the shortage, the review or both."""
 
     id: str
     size: int
-    otherwise: Tagged
-    deadline: Tagged
-    review: Tagged  # the source of the vote and the label that accepts
-    timeout: Tagged
+    shortage: Tagged  # a Shortage
+    review: Tagged  # ReviewTerms
 
 
 class StepAnswer(NamedTuple):

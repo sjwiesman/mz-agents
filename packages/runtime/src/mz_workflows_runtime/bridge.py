@@ -9,8 +9,17 @@ from typing import NamedTuple
 
 from psycopg import AsyncConnection, sql
 
-from .codec import Change, Update, checked
-from .inputs import source_change
+from .codec import Change, Tagged, Update, checked
+from .inputs import (
+    DECISION,
+    EVIDENCE,
+    REVIEW,
+    Decision,
+    DecisionState,
+    ResolutionEvidence,
+    Review,
+    source_change,
+)
 
 
 @dataclass
@@ -56,8 +65,21 @@ async def cuts(stream: AsyncIterator[tuple], initial: tuple[Change, ...] = ()) -
     raise ConnectionError("input subscription ended")
 
 
-# The admission, when it started, its owner and review, the value, the status, the proof and when it ended.
-BINDING = (str, int, ((str, str), (str, str, str)), str, str, str, int)
+def state_columns(state: Tagged) -> tuple[str | None, str | None, str | None, str, str | None]:
+    """The source, accepting label and request of a decision's review, its status and its proof.
+
+    Only a vote has a proof. A vote whose row is JSON null has the text null, unlike a review that expired.
+    """
+    match DecisionState.of(state):
+        case DecisionState.DIRECT:
+            return None, None, None, "direct", None
+        case DecisionState.PENDING:
+            review, status, proof = Review(*checked(REVIEW, state.payload)), "pending", None
+        case DecisionState.RESOLVED:
+            terms, evidence = checked((REVIEW, EVIDENCE), state.payload)
+            voted = ResolutionEvidence.of(evidence) is ResolutionEvidence.VOTED
+            review, status, proof = Review(*terms), "resolved", evidence.payload if voted else None
+    return review.source, review.accept, review.request, status, proof
 
 
 class Waiting(NamedTuple):
@@ -101,10 +123,9 @@ async def publish(db: AsyncConnection, epoch: int, changes: dict[str, list[Updat
         encoded = None
         if row_value is not None:
             if kind == "bindings":
-                admission, start, ((_, driver), (source, accept, request)), encoded, status, proof, end = checked(
-                    BINDING, row_value
-                )
-                binding = (admission, start, driver, source, accept, request, status, proof, end)
+                decided = Decision(*checked(DECISION, row_value))
+                encoded = decided.value
+                binding = (decided.id, decided.start, decided.owner[1], *state_columns(decided.state), decided.end)
             elif kind == "balances":
                 balance = checked(int, row_value)
             elif kind == "waiting":

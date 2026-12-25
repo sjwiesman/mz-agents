@@ -4,7 +4,8 @@
     End.outcome                            CallEnd
     Answer.terminal, Answer.acquired       UseResult for an action, ObservationResult for an observation
     Values.payload, Values.blocked         ReadResult
-    the optional fields of Final           options in DecisionSite
+    Final.otherwise, Final.deadline_ms     an optional Shortage with an optional deadline
+    Final.pending                          optional ReviewTerms with an optional timeout
 
 Each choice of the worker or the engine keeps a variant of its own here. Nothing depends on how an SDK
 represents it. A oneof without a value is an error, and so is a flag that a worker sets to false.
@@ -26,7 +27,9 @@ from .inputs import (
     Outcome,
     ReadResult,
     Reason,
+    ReviewTerms,
     RowAnswer,
+    Shortage,
     UseResult,
     ValidationError,
 )
@@ -115,15 +118,16 @@ def values(position: int, result: Tagged) -> pb.Values:
 
 
 def decision(admission: str, size: int, final: pb.Final) -> DecisionSite:
-    pending = final.pending if final.HasField("pending") else None
-    return DecisionSite(
-        admission,
-        size,
-        optional(final.otherwise if final.HasField("otherwise") else None),
-        optional(final.deadline_ms if final.HasField("deadline_ms") else None),
-        optional(None if pending is None else (pending.source, pending.accept)),
-        optional(pending.timeout_ms if pending is not None and pending.HasField("timeout_ms") else None),
-    )
+    shortage = review = None
+    if final.HasField("otherwise"):
+        shortage = Shortage(final.otherwise, optional(final.deadline_ms if final.HasField("deadline_ms") else None))
+    elif final.HasField("deadline_ms"):
+        raise ProtocolError("invalid decision deadline")
+    if final.HasField("pending"):
+        terms = final.pending
+        timeout = optional(terms.timeout_ms if terms.HasField("timeout_ms") else None)
+        review = ReviewTerms(terms.source, terms.accept, timeout)
+    return DecisionSite(admission, size, optional(shortage), optional(review))
 
 
 def explain(rejected: Iterable[Update]) -> str:

@@ -4,11 +4,14 @@ import asyncio
 from itertools import count
 
 from mz_workflows.sdk.app import View
-from mz_workflows_runtime.codec import NONE, Items, Tagged, Update, checked, optional
+from mz_workflows_runtime.codec import NONE, Items, Tagged, Update, checked, optional, some
 from mz_workflows_runtime.evidence import Binding
 from mz_workflows_runtime.inputs import (
+    DECISION,
     Audience,
     CallEnd,
+    Decision,
+    DecisionState,
     DeclarationInput,
     Operation,
     Outcome,
@@ -16,12 +19,14 @@ from mz_workflows_runtime.inputs import (
     Question,
     ReadResult,
     ReceiptKey,
+    Review,
     RuleInput,
+    Shortage,
 )
 from mz_workflows_runtime.providers import ANSWER, Answer
 from mz_workflows_runtime.rules import fact
 from mz_workflows_runtime.server import pulse, server
-from tests.ddir.programs import INPUTS, Job, WireIntent, program
+from tests.ddir.programs import INPUTS, Job, Proposal, WireIntent, program
 from tests.rules import allocation_policy, call_policy, decision_policy
 
 ROOT = Question.ROOT("claim")
@@ -78,8 +83,8 @@ class Desk:
         rules,
         *,
         review: tuple[str, ...] = (),
-        timeout_ms: int = 0,
-        deadline: int = 0,
+        timeout_ms: int | None = None,
+        deadline: int | None = None,
         reads: tuple[tuple[str, str], ...] = (),
         absent: tuple[str, ...] = (),
         page: tuple[str, ...] = (),
@@ -100,8 +105,9 @@ class Desk:
             self.pulse("final_reads", ticket, (("@book", key), ReadResult.MISSING()))
         self.pulse("done", (99, ticket), ())
         self.pulse("replies", ticket, ("review" if page else "book", name))
-        terms = ("votes", accept, "{}") if review else ("", "", "")
-        self.pulse("proposals", ticket, (name, self.db.epoch, len(page) or 1, terms, "no", deadline, timeout_ms))
+        shortage = some(Shortage("no", optional(deadline)))
+        terms = some(Review("votes", accept, "{}", optional(timeout_ms))) if review else NONE
+        self.pulse("proposals", ticket, Proposal(name, self.db.epoch, len(page) or 1, shortage, terms))
         for position in range(1, (len(page) or 1) + 1):
             self.pulse("results", ticket, (position, "yes"))
         for label in release:
@@ -123,10 +129,12 @@ class Desk:
         """Remove the row that a decision is about."""
         self.subject(name, self.proposed.pop(name), -1)
 
-    def vote(self, name: str, label: str):
+    def vote(self, name: str, label: str, body: str | None = None):
+        """Add the row of a vote. Its JSON is the label unless the test gives another."""
+        body = label if body is None else body
         self.pending += [
-            ("rows", Update(("votes", name), label)),
-            ("labels", Update(("votes", name), (label, label))),
+            ("rows", Update(("votes", name), body)),
+            ("labels", Update(("votes", name), (label, body))),
         ]
 
     def allocate(self, name: str, rules, *, resource: str = "", target: str = "1", commit: bool = False, **line):
@@ -246,12 +254,16 @@ class Desk:
             ahead.append(name)
         return sorted(ahead)
 
+    async def decision(self, name: str) -> Decision | None:
+        """One decision as it stands, or None before it is decided."""
+        for row in await self.db.peek("bindings", self.db.epoch, ("book", name)):
+            return Decision(*checked(DECISION, row.value))
+        return None
+
     async def result(self, name: str) -> tuple[str, str] | None:
         """The value and status of one decision, or None before it is decided."""
-        for row in await self.db.peek("bindings", self.db.epoch, ("book", name)):
-            _, _, _, value, status, _, _ = row.value
-            return value, status
-        return None
+        found = await self.decision(name)
+        return found and (found.value, status(found))
 
     async def settled(self) -> list[str]:
         """The resources that this cut wrote to the history, once for each entry."""
@@ -268,6 +280,10 @@ class Desk:
     async def balance(self, account: str) -> int:
         """The use counted when the last cut opened, including everything held."""
         return sum(row.value for row in await self.db.peek("balances_now", self.db.epoch, account))
+
+
+def status(decision: Decision) -> str:
+    return DecisionState.of(decision.state).name.lower()
 
 
 def drive(scenario, workers: int = 4, *, threads: int = 1, extra: str = ""):
