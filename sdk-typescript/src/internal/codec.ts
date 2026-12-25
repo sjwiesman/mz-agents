@@ -88,7 +88,7 @@ let shared: Core | undefined;
 
 /** A core for work outside a session, such as the metadata of a declaration. */
 export function sharedCore(): Core {
-  shared ??= new Core();
+  if (!shared || shared.trapped) shared = new Core();
   return shared;
 }
 

@@ -199,11 +199,10 @@ class Writer {
     if ("text" in node) return { ...sizes("Length", node.text), type: "string" };
     if ("integer" in node) {
       const { minimum, maximum } = node.integer;
-      return {
-        ...(minimum === undefined ? {} : { minimum: BigInt(minimum) }),
-        ...(maximum === undefined ? {} : { maximum: BigInt(maximum) }),
-        type: "integer",
-      };
+      const out: Keywords = { type: "integer" };
+      if (minimum !== undefined) out["minimum"] = BigInt(minimum);
+      if (maximum !== undefined) out["maximum"] = BigInt(maximum);
+      return out;
     }
     if ("literal" in node) return literal(values, naming, name);
     if ("record" in node) return this.#record(type, name);
@@ -212,22 +211,23 @@ class Writer {
     const elements = parts.map((part) => this.#element(part));
     if ("union" in node) return anyOf(elements);
     if ("tuple" in node) {
-      return {
-        maxItems: elements.length,
-        minItems: elements.length,
-        // JSON Schema does not allow an empty list of elements.
-        ...(elements.length > 0 ? { prefixItems: elements } : {}),
-        type: "array",
-      };
+      const out: Keywords = { maxItems: elements.length, minItems: elements.length, type: "array" };
+      // JSON Schema does not allow an empty list of elements.
+      if (elements.length > 0) out["prefixItems"] = elements;
+      return out;
     }
     if ("list" in node) return { items: elements[0] ?? {}, ...sizes("Items", node.list), type: "array" };
-    const [{ type: _, ...key } = {}, value = {}] = elements;
-    return {
+    const key: Keywords = { ...elements[0] };
+    const value: Keywords = elements[1] ?? {};
+    const out: Keywords = {
       additionalProperties: Object.keys(value).length === 0 ? true : value,
-      ...(Object.keys(key).length > 0 ? { propertyNames: key } : {}),
       ...sizes("Properties", node.map),
       type: "object",
     };
+    // A name is always text.
+    delete key["type"];
+    if (Object.keys(key).length > 0) out["propertyNames"] = key;
+    return out;
   }
 
   #record(type: Type<unknown>, name: string | undefined): Keywords {

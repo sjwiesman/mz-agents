@@ -299,11 +299,19 @@ function tuple<const Items extends readonly Type<unknown>[]>(...items: Items): T
 function union<const Options extends readonly [Type<unknown>, Type<unknown>, ...Type<unknown>[]]>(
   ...options: Options
 ): Type<Infer<Options[number]>, "union"> {
-  return checked(new Type("union", { union: { options: options.map(rootOf) } }, { parts: options }));
+  return checked(
+    new Type<Infer<Options[number]>, "union">("union", { union: { options: options.map(rootOf) } }, { parts: options }),
+  );
 }
 
 function optional<T>(type: Type<T>): Type<T | null, "union"> {
-  return checked(new Type("union", { union: { options: [rootOf(type), rootOf(t.null)] } }, { parts: [type, t.null] }));
+  return checked(
+    new Type<T | null, "union">(
+      "union",
+      { union: { options: [rootOf(type), rootOf(t.null)] } },
+      { parts: [type, t.null] },
+    ),
+  );
 }
 
 // Literals
@@ -336,7 +344,7 @@ function numberLiteral<Value extends number>(...values: readonly [Value, ...Valu
   return literalType(values.map((value) => canonicalJson(new Float(value))), false);
 }
 
-function enumeration<Value extends string>(
+function enumeration<const Value extends string>(
   name: string,
   values: readonly [Value, ...Value[]],
   naming: Omit<Naming, "name"> = {},

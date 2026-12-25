@@ -87,6 +87,10 @@ export class Core {
     if (version !== ABI_VERSION) throw new Error(`the core has ABI version ${version}, not ${ABI_VERSION}`);
   }
 
+  get trapped(): boolean {
+    return this.#trap !== undefined;
+  }
+
   /** Build an artifact from structural declarations, which can be in any order. */
   build(application: object): { artifact: Uint8Array; fingerprint: string } {
     return built(this.#transform("mz_build", pack(Application, application)));

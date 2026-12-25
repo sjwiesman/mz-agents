@@ -256,7 +256,9 @@ test("nothing calls an instance again after a trap", () => {
   const session = broken.open(artifact);
   const other = broken.open(artifact);
   const isTrap = (error: unknown) => error === trap;
+  assert.equal(broken.trapped, false);
   assert.throws(() => session.step({}), isTrap);
+  assert.equal(broken.trapped, true);
   session.close();
   assert.throws(() => other.step({}), isTrap);
   other.close();
