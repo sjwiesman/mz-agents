@@ -155,6 +155,32 @@
 type Text = List(int);
 type Json = Text;
 
+-- How does a row say that a field is absent?
+--
+-- Some fields have no spare value. A provider that reports a usage of 0 differs
+-- from one that reports nothing. Such a field is an Option, one of the enums
+-- that DDIR knows without a declaration. An enum crosses the boundary as the
+-- position of its variant, called a lane, and the payload of that variant.
+--
+--   variant   lane   payload        a usage field     sent as
+--   None         0   ()             no report         inject(0,tuple())
+--   Some         1   the value      a report of 0     inject(1,0)
+--
+-- An absent field is still part of its row. A lookup that finds the row returns
+-- it with None inside. A lookup that finds no row returns nothing.
+--
+-- DDIR infers the shape of Some from its payload, as in 60 inject Some. A bare
+-- None has no payload to infer it from. (0, 0) branch Option builds the sum
+-- from a sample value and a lane number, here lane 0. map_variant then replaces
+-- the sample by (). The result is None in a column whose Some holds an int.
+--
+--   (0, 0) branch Option map_variant None (_ -> ())      None : Option(int)
+--
+-- A struct cannot declare an Option whose payload contains another Option,
+-- even inside a struct or tuple. The parser gives both the same internal name
+-- and refuses the program. Declare an enum for the inner one. Options side by
+-- side are fine.
+
 -- 2. Which changes belong together?
 --
 -- An epoch is one Materialize timestamp, measured in milliseconds. When

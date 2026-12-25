@@ -1,16 +1,29 @@
 """A partial, malformed or superseded invocation cannot publish any graph facts."""
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 
 from mz_workflows import App, Ctx, Stop
-from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.codec import NONE, Tagged, Update, optional, some
 from mz_workflows_runtime.deployment import registration
-from mz_workflows_runtime.engine import INPUTS, program
+from mz_workflows_runtime.engine import INPUTS, dispatch, program
+from mz_workflows_runtime.inputs import (
+    DONE,
+    MAINTAIN,
+    AssignmentId,
+    Command,
+    ProviderReply,
+    RuleInput,
+    Settlement,
+    Slot,
+    changes,
+)
 from mz_workflows_runtime.server import pulse, server
 from tests.protocol.test_contract import Row
+from tests.rules import call_policy
 
 PROBE = (
     program(1)
@@ -394,8 +407,8 @@ def test_authorization_stream(withdraw):
                 await db.advance(done)
                 assert not await db.peek("history", 4)
                 return
-            assert commands(3) == [("send", (1, 2), ("first", owner, 1, "hold", "A", "4", "", "", "", -1))]
-            await db.advance([*done, *pulse("settlements", (1, 2), (1, "null", -1), 4)])
+            assert commands(3) == [("send", (1, 2), ("first", owner, 1, "hold", "A", "4", "", "", "", NONE))]
+            await db.advance([*done, *pulse("settlements", (1, 2), (1, "null", NONE), 4)])
             await db.advance([], 14)
             assert await db.peek("service", 14) == [Update((1, 14), "stock")]
             await db.advance(pulse("authorize", (1, 14), "copy", 15))
@@ -406,3 +419,57 @@ def test_authorization_stream(withdraw):
             assert isinstance(row.value, tuple) and row.value[:3] == ("copy", owner, "promote")
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("usage, charged", [(None, 5), (0, 0), (2, 2), (5, 5)])
+def test_an_estimate_bounds_the_command_until_usage_replaces_it(usage, charged):
+    """The bound leaves the installed program as an option, and the report comes back as one."""
+
+    async def run():
+        pool = App("usage").pool("tokens", limit=10, window=timedelta(milliseconds=20))
+        policy = call_policy([pool.take("A", 5, estimate=True)])
+        assert policy
+        async with server(program(1), INPUTS) as db:
+            sends = await db.tail("send")
+            await db.advance(
+                [
+                    ("constants", Update("", 1)),
+                    ("bindings", Update("orders", ("quote", "@quote"))),
+                    ("rows", Update(("orders", "A"), "4")),
+                    ("slots", Update(1)),
+                    ("capabilities", Update((0, "hold"), (0, -1))),
+                ]
+            )
+            rule = RuleInput.of("stock", MAINTAIN, "4", policy)
+            await db.stage(
+                [
+                    ("intent", Update((1, 1), (1, "", (0, "stock", (MAINTAIN, "hold", "A", "4", -1), 0, "", 0)))),
+                    ("rule", Update((1, 1), (2, "", rule))),
+                    ("end", Update((1, 1), (3, "", (("quote", ""), ("4", 0, 0), 1, 0)))),
+                ]
+            )
+            await db.advance(pulse("finish", (1, 1), (1, 3), 2))
+            assert await db.peek("service", 2) == [Update((1, 2), "stock")]
+            await db.advance(pulse("authorize", (1, 2), "op", 3))
+            slot = Slot(1, epoch=2)
+            dispatch({1: slot}, 3, {"send": sends.drain(3)})
+            command = slot.delivery.get_nowait()
+            assert isinstance(command, Command) and command.limit == some(5)
+            reply = ProviderReply(DONE, "null", optional(usage))
+            await db.advance(changes(Settlement(AssignmentId(1, 2), reply), 1, 4))
+            # A balance of zero has no row.
+            key = ("used", "tokens/A")
+            assert await db.peek("balances", 4, key) == ([Update(key, charged)] if charged else [])
+
+    asyncio.run(run())
+
+
+def test_a_command_without_an_option_is_refused():
+    command = Command("op", ("quote", "A"), MAINTAIN, "hold", "A", "4", "", "", "", NONE)
+    invalid: list[Any] = [-1, 5, Tagged(2), some("5"), None]
+    for limit in invalid:
+        with pytest.raises(ValueError):
+            dispatch({1: Slot(1, epoch=2)}, 3, {"send": [Update((1, 2), (*command[:-1], limit))]})
+    slot = Slot(1, epoch=2)
+    dispatch({1: slot}, 3, {"send": [Update((1, 2), tuple(command))]})
+    assert slot.delivery.get_nowait() == command

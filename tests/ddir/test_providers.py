@@ -347,36 +347,61 @@ output "supply" = sampled;
     asyncio.run(run())
 
 
-@pytest.mark.parametrize(
-    "operation,usage,error", [("late", 1, "wrong invocation"), ("op", 6, "reservation"), ("op", -1, "reservation")]
-)
-def test_invalid_reply_cannot_settle(operation, usage, error):
+async def settlement(operation: str, usage: int | None, limit: int | None):
+    """Answer one observation through the provider adapter, and return what it hands to the pump."""
     from unittest.mock import AsyncMock
 
     from mz_workflows_contracts.protocol import runtime_pb2 as pb
-    from mz_workflows_contracts.protocol.session import ProtocolError
+    from mz_workflows_runtime.codec import optional
     from mz_workflows_runtime.deployment import load
     from mz_workflows_runtime.inputs import OBSERVE, AssignmentId, Authorize, Command, Service, Slot
 
-    async def run():
-        app = App("meter")
+    app = App("meter")
 
-        @app.observable()
-        async def ask(zone: str) -> str:
-            return zone
+    @app.observable()
+    async def ask(zone: str) -> str:
+        return zone
 
-        socket = AsyncMock()
-        socket.recv.return_value = pb.Frame(
-            id=operation, assignment=pb.AssignmentId(slot=1, epoch=3), outcome=pb.Outcome(result='"West"', usage=usage)
-        ).SerializeToString()
-        events = asyncio.Queue()
-        job = Service(AssignmentId(1, 3))
-        slot = Slot(1)
-        call = asyncio.create_task(engine.deliver(socket, load(app.build_artifact()), events, job, slot))
-        assert await events.get() == Authorize(job.id)
-        slot.delivery.put_nowait(Command("op", ("quote", "A"), OBSERVE, "ask", "", '["West"]', "", "", "", 5))
-        with pytest.raises(ProtocolError, match=error):
-            await call
+    socket = AsyncMock()
+    outcome = pb.Outcome(result='"West"')
+    if usage is not None:
+        outcome.usage = usage
+    socket.recv.return_value = pb.Frame(
+        id=operation, assignment=pb.AssignmentId(slot=1, epoch=3), outcome=outcome
+    ).SerializeToString()
+    events = asyncio.Queue()
+    job = Service(AssignmentId(1, 3))
+    slot = Slot(1)
+    call = asyncio.create_task(engine.deliver(socket, load(app.build_artifact()), events, job, slot))
+    assert await events.get() == Authorize(job.id)
+    slot.delivery.put_nowait(Command("op", ("quote", "A"), OBSERVE, "ask", "", '["West"]', "", "", "", optional(limit)))
+    try:
+        return await call
+    finally:
         assert events.empty()
 
-    asyncio.run(run())
+
+@pytest.mark.parametrize(
+    "operation,usage,limit,error",
+    [
+        ("late", 1, 5, "wrong invocation"),
+        ("op", 6, 5, "reservation"),
+        ("op", 1, 0, "reservation"),
+        ("op", -1, 5, "reservation"),
+        ("op", -1, None, "reservation"),
+    ],
+)
+def test_invalid_reply_cannot_settle(operation, usage, limit, error):
+    from mz_workflows_contracts.protocol.session import ProtocolError
+
+    with pytest.raises(ProtocolError, match=error):
+        asyncio.run(settlement(operation, usage, limit))
+
+
+@pytest.mark.parametrize("usage,limit", [(None, 5), (None, None), (0, 5), (5, 5), (0, 0), (0, None), (6, None)])
+def test_a_reply_keeps_whether_usage_was_reported(usage, limit):
+    from mz_workflows_runtime.codec import NONE, some
+    from mz_workflows_runtime.inputs import DONE, ProviderReply
+
+    reported = NONE if usage is None else some(usage)
+    assert asyncio.run(settlement("op", usage, limit)).outcome == ProviderReply(DONE, '"West"', reported)

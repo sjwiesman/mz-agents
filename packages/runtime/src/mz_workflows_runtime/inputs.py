@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from typing import Literal, NamedTuple
 from uuid import uuid4
 
-from .codec import Change, Items, Update
+from .codec import Change, Items, Tagged, Update
 from .rules import Compiled, fact
 from .server import pulse
 
@@ -46,7 +46,7 @@ class Command(NamedTuple):
     old: str
     receipt: str
     prior: str
-    limit: int
+    limit: Tagged  # the usage a provider may report, if the call made an estimate
 
 
 @dataclass
@@ -77,7 +77,7 @@ class Completion:
 class ProviderReply(NamedTuple):
     success: int  # REFUSED, DONE or UNKNOWN
     value: str
-    usage: int
+    usage: Tagged  # what the provider reported, if anything
 
 
 @dataclass
