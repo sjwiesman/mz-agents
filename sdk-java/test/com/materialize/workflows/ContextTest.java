@@ -390,8 +390,10 @@ final class ContextTest {
     }
 
     private static void frozen() throws Exception {
-        var app = helped((ctx, order) ->
-                ctx.freeze(HELPER, order, "Go?").output().orElseThrow().text());
+        var app = helped((ctx, order) -> switch (ctx.freeze(HELPER, order, "Go?")) {
+            case AgentRun.Answered<Advice> answered -> answered.output().text();
+            case AgentRun.Stopped<Advice> stopped -> throw new AssertionError(stopped);
+        });
         var call = Call.newBuilder()
                 .setToken(1)
                 .setFn("helper")

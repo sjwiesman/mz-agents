@@ -63,9 +63,9 @@ public final class Dispatch {
         if (request.history().isEmpty()) {
             return new Measured<>(Scripted.call("hold_dock", Map.of()), 30);
         }
-        // The tool returned text, so its JSON is also that of the message.
-        var told = request.history().getLast().results().getFirst().contentJson();
-        return new Measured<>(ModelReply.answer("{\"message\":" + told + "}"), 50);
+        // The tool returns text, and so does a call that failed.
+        var told = request.history().getLast().results().getFirst().content(String.class);
+        return new Measured<>(Scripted.answer(new Answer(told)), 50);
     }
 
     private static String hold(WorkflowContext ctx, Load load, Dock dock) throws Exception {

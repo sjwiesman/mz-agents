@@ -2,11 +2,13 @@ package shipping;
 
 import com.materialize.workflows.Action;
 import com.materialize.workflows.Agent;
+import com.materialize.workflows.AgentRun;
 import com.materialize.workflows.Application;
 import com.materialize.workflows.ApplicationDefinition;
 import com.materialize.workflows.Key;
 import com.materialize.workflows.Model;
 import com.materialize.workflows.ModelReply;
+import com.materialize.workflows.Scripted;
 import com.materialize.workflows.Tool;
 import com.materialize.workflows.View;
 import com.materialize.workflows.Worker;
@@ -54,10 +56,12 @@ public final class Advice {
         });
         app.bind(MODEL).reply(request -> request.history().isEmpty()
                 ? ModelReply.calls(new ModelReply.ToolCall("first", "suggest", "{\"id\":\"A\"}"))
-                : ModelReply.answer("{\"message\":\"check\"}"));
+                : Scripted.answer(new Answer("check")));
         app.bind(ADVISOR).tool(SUGGEST, (ctx, subject, given) -> subject);
-        app.bind(ADVISE).handle((ctx, row) -> ctx.run(ADVISOR, row, "Where is my order?")
-                .output().map(Answer::message).orElse("unanswered"));
+        app.bind(ADVISE).handle((ctx, row) -> switch (ctx.run(ADVISOR, row, "Where is my order?")) {
+            case AgentRun.Answered<Answer> answered -> answered.output().message();
+            case AgentRun.Stopped<Answer> _ -> "unanswered";
+        });
         try (var worker = Worker.create(app.build(), Files.readAllBytes(path), URI.create(args[1]))) {
             worker.run();
         }

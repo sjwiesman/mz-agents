@@ -293,17 +293,19 @@ final class HigherTest {
             return "noted " + note.text();
         });
         app.bind(MOVE).apply((_, zone) -> "moved to " + zone.zone());
-        app.bind(ADVISE).handle((ctx, order) -> {
-            var run = ctx.run(ADVISOR, order, "Where to?");
-            var out = new StringBuilder(run.output().map(Advice::text).orElseGet(() -> run.stopped().get().name()));
-            for (Zone zone : run.proposed(MOVE)) {
-                try {
-                    out.append(", ").append(ctx.commit(MOVE, zone).await());
-                } catch (EffectRefusedException refused) {
-                    out.append(", ").append(refused.getMessage());
+        app.bind(ADVISE).handle((ctx, order) -> switch (ctx.run(ADVISOR, order, "Where to?")) {
+            case AgentRun.Answered<Advice> answered -> {
+                var out = new StringBuilder(answered.output().text());
+                for (Zone zone : answered.proposed(MOVE)) {
+                    try {
+                        out.append(", ").append(ctx.commit(MOVE, zone).await());
+                    } catch (EffectRefusedException refused) {
+                        out.append(", ").append(refused.getMessage());
+                    }
                 }
+                yield out.toString();
             }
-            return out.toString();
+            case AgentRun.Stopped<Advice> stopped -> stopped.reason().name();
         });
         var peer = new Peer(app.build());
         peer.rows.put("app.rates West", "{\"zone\":\"West\",\"price\":4}");

@@ -157,6 +157,11 @@ final class AgentTest {
         return request.history().getLast().results().getFirst();
     }
 
+    /** Reads a run that has to have an answer. */
+    private static AgentRun.Answered<Plan> answered(String json) {
+        return (AgentRun.Answered<Plan>) AgentRuns.read(json, Plan.class);
+    }
+
     /** Returns the first dock and overwrites it, which no other callback may notice. */
     private static String take(Load load) {
         String first = load.docks()[0];
@@ -191,9 +196,9 @@ final class AgentTest {
             };
         });
         var runtime = new Runtime(app.build());
-        var run = AgentRun.read(runtime.run("dispatcher", ROW), Plan.class);
+        var run = answered(runtime.run("dispatcher", ROW));
 
-        equal(new Plan("A"), run.output().orElseThrow());
+        equal(new Plan("A"), run.output());
         equal(List.of(new Dock("B")), run.proposed(RESERVE));
         equal(List.of("maintain reserve {\"dock\":\"A\"}", "commit notify {\"text\":\"held\"}"), runtime.asked);
         equal(4, seen.size());
@@ -220,10 +225,10 @@ final class AgentTest {
         app.bind(DESK).reply(_ -> {
             throw new AssertionError("the request is too large to send");
         });
-        var run = AgentRun.read(new Runtime(app.build()).run("small", ROW), Plan.class);
-        equal(StopReason.LIMIT, run.stopped().orElseThrow());
-        equal(true, run.detail().startsWith("the request reached "));
-        equal(true, run.output().isEmpty());
+        var run = AgentRuns.read(new Runtime(app.build()).run("small", ROW), Plan.class);
+        var stopped = (AgentRun.Stopped<Plan>) run;
+        equal(StopReason.LIMIT, stopped.reason());
+        equal(true, stopped.detail().startsWith("the request reached "));
     }
 
     private static void toolless() throws Exception {
@@ -238,8 +243,7 @@ final class AgentTest {
             equal("plain", request.account());
             return ModelReply.answer("{\"dock\":\"" + request.prompt() + "\"}");
         });
-        var run = AgentRun.read(new Runtime(app.build()).run("plain", ROW), Plan.class);
-        equal(new Plan("L1"), run.output().orElseThrow());
+        equal(new Plan("L1"), answered(new Runtime(app.build()).run("plain", ROW)).output());
     }
 
     private static void nested() throws Exception {
@@ -260,10 +264,10 @@ final class AgentTest {
                 .tool(HOLD, (ctx, _, dock) -> ctx.maintain(RESERVE, dock).await().dock());
         app.bind(outer)
                 .prompt(Load::id)
-                .tool(ask, (ctx, load, dock) -> ctx.run(inner, load, "Hold " + dock.dock())
-                        .output()
-                        .orElseThrow()
-                        .dock());
+                .tool(ask, (ctx, load, dock) -> switch (ctx.run(inner, load, "Hold " + dock.dock())) {
+                    case AgentRun.Answered<Plan> answered -> answered.output().dock();
+                    case AgentRun.Stopped<Plan> stopped -> throw new AssertionError(stopped);
+                });
         var accounts = new ArrayList<String>();
         app.bind(DESK).reply(request -> {
             accounts.add(request.account());
@@ -273,8 +277,7 @@ final class AgentTest {
             return use(request.agent().equals("outer") ? "ask" : "hold", "{\"dock\":\"B\"}");
         });
         var runtime = new Runtime(app.build());
-        var run = AgentRun.read(runtime.run("outer", ROW), Plan.class);
-        equal(new Plan("B"), run.output().orElseThrow());
+        equal(new Plan("B"), answered(runtime.run("outer", ROW)).output());
         equal(List.of("maintain reserve {\"dock\":\"B\"}"), runtime.asked);
         equal(List.of("outer", "inner-L1", "inner-L1", "outer"), accounts);
     }
@@ -353,7 +356,7 @@ final class AgentTest {
 
         private <O> AgentRun<O> run(Agent<?, O> agent, Object subject, String prompt) throws EffectUnknownException {
             String arguments = Json.array(Json.write(subject, agent.subject()), Json.quote(prompt));
-            return AgentRun.read(run(agent.name(), arguments), agent.output());
+            return AgentRuns.read(run(agent.name(), arguments), agent.output());
         }
 
         private static <I, R> String answer(Callbacks.Observer<I, ?, R> observer, String arguments) throws Exception {

@@ -34,11 +34,14 @@ final class AdaptersTest {
     private static final String TOO_LONG = "123456789012345678901234567890";
     private static final String COUNTED = "{\"input_tokens\":5,\"output_tokens\":7,\"total_tokens\":12}";
 
+    public record Count(long n) {}
+
     private AdaptersTest() {}
 
     static void register(Tests tests) {
         tests.test("a model checks its settings and starts only in the worker", AdaptersTest::binding);
         tests.test("a scripted model plays its replies and keeps the requests", AdaptersTest::scripted);
+        tests.test("what a tool returned is read with its type", AdaptersTest::contents);
         tests.test("requests go out as JSON with the credentials in headers", AdaptersTest::http);
         tests.test("a bad credential does not get into a message", AdaptersTest::credentials);
         tests.test("an adapter checks its settings", AdaptersTest::settings);
@@ -476,5 +479,23 @@ final class AdaptersTest {
         equal(new Measured<>(ModelReply.answer(SCHEMA), 7), measured.reply(request()));
         var echo = Scripted.of(asked -> Scripted.call(asked.tools().getFirst().name(), Map.of()));
         equal("look", echo.reply(request()).value().calls().getFirst().tool());
+    }
+
+    private static void contents() {
+        var counted = new ModelRequest.ToolResult("c1", "look", "{\"n\": 2}", false);
+        equal(new Count(2), counted.content(Count.class));
+        equal("{\"n\": 2}", counted.contentJson());
+        fails(IllegalArgumentException.class, "java.lang.String", () -> counted.content(String.class));
+
+        var failed = new ModelRequest.ToolResult("c1", "look", "\"no \\\"such\\\" dock\"", true);
+        equal("no \"such\" dock", failed.content(String.class));
+        fails(IllegalArgumentException.class, "Count", () -> failed.content(Count.class));
+
+        var nothing = new ModelRequest.ToolResult("c1", "look", "null", false);
+        equal(true, nothing.content(Void.class) == null);
+        fails(IllegalArgumentException.class, "java.lang.String", () -> nothing.content(String.class));
+
+        var broken = new ModelRequest.ToolResult("c1", "look", "{", false);
+        fails(IllegalArgumentException.class, "invalid JSON", () -> broken.content(Count.class));
     }
 }

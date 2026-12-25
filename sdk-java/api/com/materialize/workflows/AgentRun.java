@@ -1,19 +1,20 @@
 package com.materialize.workflows;
 
 import java.util.List;
-import java.util.Optional;
 
 /**
- * How a run of an {@link Agent} ended. It has an answer or a reason why there is none.
+ * How a run of an {@link Agent} ended. A {@code switch} over the two outcomes needs no default.
  *
  * {@snippet :
- * var run = ctx.run(ADVISOR, order, "Advise on order " + order.id());
- * if (run.output().isEmpty()) {
- *     return "needs a person";
- * }
- * for (Upgrade upgrade : run.proposed(UPGRADE)) {
- *     ctx.commit(UPGRADE, upgrade);
- * }
+ * return switch (ctx.run(ADVISOR, order, "Advise on order " + order.id())) {
+ *     case AgentRun.Answered<Advice> answered -> {
+ *         for (Upgrade upgrade : answered.proposed(UPGRADE)) {
+ *             ctx.commit(UPGRADE, upgrade);
+ *         }
+ *         yield answered.output().text();
+ *     }
+ *     case AgentRun.Stopped<Advice>(var reason, var detail) -> "needs a person: " + reason;
+ * };
  * }
  *
  * <p>What the tools committed or held stands either way. An agent over a view publishes its run as the
@@ -21,78 +22,53 @@ import java.util.Optional;
  *
  * @param <O> the final answer
  */
-public final class AgentRun<O> {
-    private record Proposed(String action, String target) {}
-
-    private final Optional<O> output;
-    private final Optional<StopReason> stopped;
-    private final String detail;
-    private final List<Proposed> proposals;
-
-    private AgentRun(
-            Optional<O> output, Optional<StopReason> stopped, String detail, List<Proposed> proposals) {
-        this.output = output;
-        this.stopped = stopped;
-        this.detail = detail;
-        this.proposals = proposals;
-    }
-
-    /** Reads the canonical result of the function of an agent. */
-    static <O> AgentRun<O> read(String json, Class<O> type) {
-        var run = Json.members(json);
-        String output = run.get("output");
-        return new AgentRun<>(
-                output.equals("null") ? Optional.empty() : Optional.of(Json.read(output, type)),
-                Optional.ofNullable(StopReason.read(run.get("stopped"))),
-                Json.text(run.get("detail")),
-                Json.items(run.get("proposals")).stream()
-                        .map(Json::members)
-                        .map(proposal -> new Proposed(Json.text(proposal.get("action")), proposal.get("target")))
-                        .toList());
-    }
-
+public sealed interface AgentRun<O> {
     /**
-     * The final answer.
+     * The model gave its final answer. Only such a run has proposals.
      *
-     * @return the answer, or empty if the run stopped
+     * @param <O> the final answer
      */
-    public Optional<O> output() {
-        return output;
-    }
+    final class Answered<O> implements AgentRun<O> {
+        private final O output;
+        private final List<AgentRuns.Proposed> proposals;
 
-    /**
-     * Why there is no answer.
-     *
-     * @return the reason, or empty if there is an answer
-     */
-    public Optional<StopReason> stopped() {
-        return stopped;
-    }
-
-    /**
-     * More about why the run stopped, for people.
-     *
-     * @return the detail, which can be empty
-     */
-    public String detail() {
-        return detail;
-    }
-
-    /**
-     * The targets that the model proposed for an action. Check them, and commit the ones to carry out. A
-     * later proposal for the same key replaces an earlier one.
-     *
-     * @param action the action of a {@linkplain Tool#proposing proposing} tool
-     * @param <T> the target
-     * @return the targets, or none if the run stopped
-     */
-    public <T> List<T> proposed(Action<T, ?> action) {
-        if (stopped.isPresent()) {
-            return List.of();
+        Answered(O output, List<AgentRuns.Proposed> proposals) {
+            this.output = output;
+            this.proposals = List.copyOf(proposals);
         }
-        return proposals.stream()
-                .filter(proposal -> proposal.action().equals(action.name()))
-                .map(proposal -> Json.read(proposal.target(), action.target()))
-                .toList();
+
+        /**
+         * The final answer.
+         *
+         * @return the answer, which is never null
+         */
+        public O output() {
+            return output;
+        }
+
+        /**
+         * The targets that the model proposed for an action. Check them, and commit the ones to carry out. A
+         * later proposal for the same key replaces an earlier one.
+         *
+         * @param action the action of a {@linkplain Tool#proposing proposing} tool
+         * @param <T> the target
+         * @return the targets, or an empty list if the model proposed none for this action
+         * @throws IllegalArgumentException if a target does not have the type of the action
+         */
+        public <T> List<T> proposed(Action<T, ?> action) {
+            return proposals.stream()
+                    .filter(proposal -> proposal.action().equals(action.name()))
+                    .map(proposal -> Json.read(proposal.targetJson(), action.target()))
+                    .toList();
+        }
     }
+
+    /**
+     * The run ended without an answer. What the model proposed before that is dropped.
+     *
+     * @param reason why there is no answer
+     * @param detail more about it, for people. It can be empty
+     * @param <O> the answer that the run did not reach
+     */
+    record Stopped<O>(StopReason reason, String detail) implements AgentRun<O> {}
 }

@@ -72,6 +72,7 @@ final class OutputTest {
         tests.test("only an agent over a view is read, and only one with a case is called", OutputTest::kinds);
         tests.test("a saga refuses what it cannot reverse", OutputTest::irreversible);
         tests.test("a saga result has one type for each outcome", OutputTest::outcomes);
+        tests.test("a run of an agent has an answer with proposals or a reason to stop", OutputTest::runs);
         tests.test("the result of a saga is read", OutputTest::sagas);
         tests.test("the run of an agent over a view is read", OutputTest::agents);
         tests.test("an agent of the wrong kind is refused before the core hears of it", OutputTest::refused);
@@ -178,8 +179,11 @@ final class OutputTest {
     private static void agents() throws Exception {
         var app = app((ctx, order) -> {
             equal(Optional.empty(), ctx.read(TRIAGE, "gone"));
-            equal(Optional.of(StopReason.LIMIT), ctx.read(TRIAGE, "slow").orElseThrow().stopped());
-            return ctx.read(TRIAGE, order.id()).orElseThrow().output().orElseThrow().text();
+            equal(Optional.of(new AgentRun.Stopped<Advice>(StopReason.LIMIT, "")), ctx.read(TRIAGE, "slow"));
+            return switch (ctx.read(TRIAGE, order.id()).orElseThrow()) {
+                case AgentRun.Answered<Advice> answered -> answered.output().text();
+                case AgentRun.Stopped<Advice>(var reason, var detail) -> reason + detail;
+            };
         });
         new Script("main")
                 .on(reads("@triage", "gone"), Resume.newBuilder())
@@ -189,7 +193,36 @@ final class OutputTest {
     }
 
     private static String run(String output, String stopped) {
-        return Json.object("detail", "\"\"", "output", output, "proposals", "[]", "stopped", stopped);
+        return run(output, stopped, "", "[]");
+    }
+
+    private static String run(String output, String stopped, String detail, String proposals) {
+        return Json.object(
+                "detail", Json.quote(detail), "output", output, "proposals", proposals, "stopped", stopped);
+    }
+
+    private static void runs() {
+        String proposals = """
+                [{"action":"plain","target":{"id":"A"}},{"action":"reserve","target":7},\
+                {"action":"plain","target":{"id":"B"}}]""";
+        var answered = (AgentRun.Answered<Advice>)
+                AgentRuns.read(run("{\"text\":\"go\"}", "null", "", proposals), Advice.class);
+        equal(new Advice("go"), answered.output());
+        equal(List.of(new Order("A"), new Order("B")), answered.proposed(PLAIN));
+        equal(List.of(), answered.proposed(SEAT));
+        // A target is read only once its action is asked for.
+        fails(IllegalArgumentException.class, "Order", () -> answered.proposed(RESERVE));
+
+        equal(
+                new AgentRun.Stopped<Advice>(StopReason.LIMIT, "too many turns"),
+                AgentRuns.read(run("null", "\"limit\"", "too many turns", proposals), Advice.class));
+
+        for (String invalid : List.of(run("null", "null"), run("{\"text\":\"go\"}", "\"limit\""))) {
+            fails(
+                    IllegalArgumentException.class,
+                    "either an output or a reason",
+                    () -> AgentRuns.read(invalid, Advice.class));
+        }
     }
 
     private static void refused() throws Exception {

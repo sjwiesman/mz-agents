@@ -309,7 +309,7 @@ final class WorkerTestKitTest {
                     throw new IllegalArgumentException("unexpected " + request);
                 })
                 .run(ADVISE, ORDER);
-        equal(Optional.of(new Advice("Advise on A")), run.result().output());
+        equal(new Advice("Advise on A"), ((AgentRun.Answered<Advice>) run.result()).output());
         equal(1, run.requests().size());
     }
 

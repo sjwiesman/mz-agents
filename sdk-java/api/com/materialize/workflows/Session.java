@@ -743,7 +743,7 @@ final class Session {
             if (agent.over().isEmpty()) {
                 throw new IllegalArgumentException(agent + ": it works on a case, so run it");
             }
-            return fetch(agent, output(agent), key).map(json -> AgentRun.read(json, agent.output()));
+            return fetch(agent, output(agent), key).map(json -> AgentRuns.read(json, agent.output()));
         }
 
         @Override
@@ -811,7 +811,7 @@ final class Session {
                 throw new IllegalArgumentException(agent + ": it works on a view, so read its run");
             }
             String arguments = Json.array(Json.write(subject, agent.subject()), Json.quote(prompt));
-            return AgentRun.read(invoke(agent.name(), arguments, freeze), agent.output());
+            return AgentRuns.read(invoke(agent.name(), arguments, freeze), agent.output());
         }
 
         @Override

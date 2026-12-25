@@ -283,7 +283,7 @@ public final class WorkerTestKit {
         if (agent.over().isEmpty()) {
             throw new IllegalArgumentException(agent + ": it works on a case, so run a workflow that uses it");
         }
-        return function(agent, Json.write(row, agent.subject())).run(end -> AgentRun.read(end, agent.output()));
+        return function(agent, Json.write(row, agent.subject())).run(end -> AgentRuns.read(end, agent.output()));
     }
 
     /**

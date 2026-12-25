@@ -85,7 +85,7 @@ Both SDKs have each feature in these tables. The last column has the strongest e
 | Agent over a view, with a prompt and an account | `over`, `prompt`, `account` | `Agent.over`, `prompt`, `account` | Live in `agent_workflow` |
 | Agent that a workflow runs on a case | `case` | `Agent.builder`, `ctx.run` | Live in `live_plans` |
 | Tool that changes something | `commit`, `maintain` | `commits`, `maintains` | Live for a hold in `agent_workflow` |
-| Tool that only proposes | `Proposed`, `Run.proposed` | `Tool.proposing`, `AgentRun.proposed` | Live in `live_plans` |
+| Tool that only proposes | `Proposed`, `Run.proposed` | `Tool.proposing`, `AgentRun.Answered.proposed` | Live in `live_plans` |
 | Limits on turns, calls, proposals and request size | `Limits` | Options of `Agent` | Separate |
 | Rules on model turns | `Turn` | `Turn` | Live in `agent_workflow` |
 | Claude and OpenAI | `Claude`, `OpenAI` | `Claude`, `OpenAI` | Separate, without calls to a real provider |
@@ -127,6 +127,7 @@ Python provides `evaluate`, `perform` and `call_provider` in [worker.py](../src/
 - **Waiting.** Python functions are async. Java functions block a virtual thread.
 - **Observables.** Python uses `ctx.call` for computes and observables. In Java `ctx.call` returns the answer of a compute, and `ctx.observe` returns an effect to await.
 - **Failures.** Java uses checked exceptions and can also return an `Outcome` from `effect.outcome()`. Python catches exceptions.
+- **Agent runs.** Java returns `AgentRun.Answered` or `AgentRun.Stopped` for an exhaustive `switch`, and only an answered run has an output and proposals. Python has one `Run` type. If the run stopped, `stopped` has the reason, `output` raises `AgentStopped` and `proposed` returns an empty list.
 - **Rules.** Python compares with operators. Java has methods such as `atMost`.
 - **Generic records.** Java rejects records with type parameters. Declare a record for each use.
 - **Dates and UUIDs.** Both are text in the artifact. Python converts them through pydantic. In Java wrap a `String` in an `@Inline` record.

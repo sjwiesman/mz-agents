@@ -146,7 +146,10 @@ public interface WorkflowContext extends ReadContext {
      * Runs an agent until it answers or stops.
      *
      * {@snippet :
-     * var advice = ctx.run(ADVISOR, order, "Advise on order " + order.id()).output();
+     * String advice = switch (ctx.run(ADVISOR, order, "Advise on order " + order.id())) {
+     *     case AgentRun.Answered<Advice> answered -> answered.output().text();
+     *     case AgentRun.Stopped<Advice>(var reason, var detail) -> "needs a person: " + reason;
+     * };
      * }
      *
      * @param agent an agent that the definition lists in agents

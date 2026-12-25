@@ -152,6 +152,8 @@ Add `.review(Review.of(VOTES, "approved", Map.of("rejected", "no")))` to wait fo
 `Agent.over` starts a run for each row. The definition names the model, the tools and every action that the tools can hold or commit.
 
 ```java
+public record Booking(String dock) {}
+
 static final Tool<DockName, String> HOLD_DOCK =
         Tool.builder("hold_dock", "Hold the dock with this name.", DockName.class, String.class)
                 .maintains(RESERVE)
@@ -181,7 +183,17 @@ app.bind(DISPATCHER)
 
 [Dispatch](example/shipping/Dispatch.java) is a complete version with a scripted model.
 
-- Another workflow lists the agent in `reads` and calls `ctx.read(DISPATCHER, load.id())`. To run an agent from your own code, declare it with `Agent.builder` and call `ctx.run`.
+Another workflow lists the agent in `reads` and switches over how its [run](api/com/materialize/workflows/AgentRun.java) ended. The compiler checks that both outcomes are covered. `ctx.read` is empty if there is no such row.
+
+```java
+return switch (ctx.read(DISPATCHER, load.id()).orElseThrow()) {
+    case AgentRun.Answered<Booking> answered -> answered.output().dock();
+    case AgentRun.Stopped<Booking>(var reason, var detail) -> "needs a person: " + reason + " " + detail;
+};
+```
+
+- To run an agent from your own code, declare it with `Agent.builder` and call `ctx.run`, which returns the same type.
+- Only an answered run has proposals. `answered.proposed(REFUND)` returns the typed targets that a `Tool.proposing` tool suggested, for the workflow to check and commit.
 - [Claude](api/com/materialize/workflows/Claude.java) and [OpenAI](api/com/materialize/workflows/OpenAI.java) wait for the whole response and do not stream it. Only the worker needs a key.
 - Use `@Title` on the argument and answer records for titles like those derived by Pydantic. `@Description` explains a field and `@DefaultJson` supplies an omitted value.
 - [`@SchemaJson`](api/com/materialize/workflows/SchemaJson.java) supplies additional keywords to the model. Enforce custom constraints in the record constructor.
@@ -279,9 +291,11 @@ The [cross-language checks](../tests/conformance/embedded/README.md) run each ex
 
 ## Test your application
 
-Bind fakes to the same definitions. Bindings belong to one `Application`, so a test can use a fake carrier without changing a constant. Give a model a [Scripted](api/com/materialize/workflows/Scripted.java) adapter to play fixed answers. The agent, its tools and its rules stay real.
+Bind fakes to the same definitions. Bindings belong to one `Application`, so a test can use a fake carrier without changing a constant. Give a model a [Scripted](api/com/materialize/workflows/Scripted.java) adapter to play fixed answers. The agent, its tools and its rules stay real. A script that depends on what a tool returned reads it with `result.content(Receipt.class)`.
 
-`Worker.over` takes a [Connection](api/com/materialize/workflows/Connection.java) that you supply, so a worker can run without a socket. The connection carries encoded frames of the [protocol](../docs/protocol.md), as [ServingTest](test/com/materialize/workflows/ServingTest.java) shows. No public helper runs a single handler with plain Java values.
+To run one handler with plain Java values, use `WorkerTestKit` as described in [Test a workflow without a server](#test-a-workflow-without-a-server).
+
+To test the worker protocol instead, give `Worker.over` a [Connection](api/com/materialize/workflows/Connection.java) that you supply, so a whole worker runs without a socket. The connection carries encoded frames of the [protocol](../docs/protocol.md), as [ServingTest](test/com/materialize/workflows/ServingTest.java) shows.
 
 ## Test the SDK
 

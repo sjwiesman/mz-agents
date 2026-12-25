@@ -79,7 +79,7 @@ public final class Tool<A, R> {
 
     /**
      * Defines a tool that only proposes a target. Nothing happens until the workflow that ran the agent
-     * takes the target from {@link AgentRun#proposed} and commits it.
+     * takes the target from {@link AgentRun.Answered#proposed} and commits it.
      *
      * @param name the name that the model uses
      * @param description tells the model when to use it

@@ -59,7 +59,22 @@ public record ModelRequest(
      * @param contentJson what it returned, or a JSON string that says what went wrong
      * @param error whether the call failed
      */
-    public record ToolResult(String id, String tool, String contentJson, boolean error) {}
+    public record ToolResult(String id, String tool, String contentJson, boolean error) {
+        /**
+         * Reads the content. That of a failed call is text, so check {@link #error} before you read another
+         * type.
+         *
+         * @param type the result type of the tool, or {@code String} for a failed call
+         * @param <T> the content
+         * @return the content, which is null only if it is a JSON null and the type is {@code Void} or
+         *     {@code Object}
+         * @throws IllegalArgumentException if the content is not valid JSON or does not have this type, or if
+         *     the type has no portable form
+         */
+        public <T> T content(Class<T> type) {
+            return Json.read(contentJson, type);
+        }
+    }
 
     /** Reads the canonical arguments of a question, an array with the request. */
     static ModelRequest read(String arguments) {

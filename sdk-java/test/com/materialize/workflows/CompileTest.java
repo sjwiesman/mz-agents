@@ -78,6 +78,13 @@ final class CompileTest {
                     return "";
                 }
 
+                public record Advice(String text) {}
+
+                static final Agent<Order, Advice> ADVISOR = Agent.builder("advisor", Order.class, Advice.class)
+                        .model(Model.of("desk", "v1"))
+                        .instructions("Advise.")
+                        .build();
+
                 public record Vote(String outcome) {}
 
                 static final View<Vote> VOTES = View.of("app.votes", Vote.class, "id");
@@ -115,6 +122,11 @@ final class CompileTest {
                         + "case Effect.Returned<String>(var truck) -> truck; "
                         + "case Effect.Refused<String>(var reason) -> reason; "
                         + "case Effect.Unknown<String>(var reason) -> reason; };");
+        accepts(tests, "a switch over the run of an agent", "run",
+                "String how = switch (ctx.run(ADVISOR, order, \"Go?\")) { "
+                        + "case AgentRun.Answered<Advice> answered -> { "
+                        + "List<Order> wanted = answered.proposed(BOOK); yield answered.output().text() + wanted; } "
+                        + "case AgentRun.Stopped<Advice>(StopReason reason, String detail) -> reason + detail; };");
         accepts(tests, "a decision bound with its rules", "bind",
                 "app.bind(CLAIM).rules(order -> List.of(TRUCKS.take(\"all\", order.boxes()))).handle(Consumer::decide);");
         accepts(tests, "a proposal with a review", "decide",
@@ -156,6 +168,20 @@ final class CompileTest {
                 "static final class Fake implements Effect<String> { public String await() { return \"\"; } "
                         + "public java.util.Optional<Outcome<String>> outcome() { return java.util.Optional.empty(); } }",
                 SEALED);
+        rejects(tests, "a switch that forgets a stopped run", "run",
+                "String how = switch (ctx.run(ADVISOR, order, \"Go?\")) { "
+                        + "case AgentRun.Answered<Advice> answered -> answered.output().text(); };",
+                "compiler.err.not.exhaustive");
+        rejects(tests, "an answer without a look at how the run ended", "run",
+                "ctx.run(ADVISOR, order, \"Go?\").output();", ABSENT);
+        rejects(tests, "the answer of a stopped run", "run",
+                "if (ctx.run(ADVISOR, order, \"Go?\") instanceof AgentRun.Stopped<Advice> stopped) { "
+                        + "stopped.output(); }",
+                ABSENT);
+        rejects(tests, "the proposals of a stopped run", "run",
+                "if (ctx.run(ADVISOR, order, \"Go?\") instanceof AgentRun.Stopped<Advice> stopped) { "
+                        + "stopped.proposed(BOOK); }",
+                ABSENT);
         rejects(tests, "a row used as another type", "run",
                 "Order row = ctx.read(RATES, order.zone()).orElseThrow();", INCOMPATIBLE);
         rejects(tests, "a read of an action", "run", "ctx.read(CHARGE, \"A\");", MISMATCH);
