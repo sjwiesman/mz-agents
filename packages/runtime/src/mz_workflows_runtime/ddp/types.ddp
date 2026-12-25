@@ -149,15 +149,15 @@
 -- 1. How does the runtime send a value to DDIR?
 --
 -- The runtime encodes text as a list of UTF-8 bytes and application
--- values as JSON text. Even JSON null takes four bytes. This leaves zero
--- bytes available to signal absence. A struct groups named fields. The
+-- values as JSON text. JSON null is a present value of four bytes. Absence
+-- has a separate type, described below. A struct groups named fields. The
 -- runtime sends their values in the order they are declared here.
 type Text = List(int);
 type Json = Text;
 
 -- How does a row say that a field is absent?
 --
--- Some fields have no spare value. A provider that reports a usage of 0 differs
+-- Some fields can be absent. A provider that reports a usage of 0 differs
 -- from one that reports nothing. Such a field is an Option, one of the enums
 -- that DDIR knows without a declaration. An enum crosses the boundary as the
 -- position of its variant, called a lane, and the payload of that variant.
