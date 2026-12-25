@@ -17,6 +17,7 @@ from mz_workflows_runtime.inputs import (
     AssignmentId,
     CallEnd,
     Command,
+    Decision,
     DecisionSite,
     DeclarationInput,
     DeclarationSite,
@@ -31,8 +32,10 @@ from mz_workflows_runtime.inputs import (
     ReceiptKey,
     Reference,
     Review,
+    ReviewTerms,
     RowAnswer,
     RuleInput,
+    Shortage,
     StepAnswer,
     UseSite,
     ValidationError,
@@ -42,7 +45,7 @@ from mz_workflows_runtime.inputs import (
 from mz_workflows_runtime.providers import Answer, History
 from mz_workflows_runtime.rules import Compiled, Term
 from mz_workflows_runtime.server import binary, point, pulse, server
-from tests.ddir.programs import GENERAL, GUARDS, INPUTS, Evidence, WireIntent, evaluation, program
+from tests.ddir.programs import GENERAL, GUARDS, INPUTS, Evidence, Proposal, WireIntent, evaluation, program
 
 PROGRAM = program(1)
 
@@ -76,7 +79,11 @@ def test_inputs():
         StepAnswer,
         UseSite,
         WaitGroup,
+        Shortage,
+        ReviewTerms,
         Review,
+        Proposal,
+        Decision,
         Answer,
         ReceiptKey,
         DeclarationInput,

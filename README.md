@@ -561,7 +561,7 @@ The view in `Review` must be listed in `uses=`, keyed by the admission ID, and e
 
 The first eligible row in Materialize time wins permanently, even if it disappears before the subscription catches up. [Trading SQL](examples/workflows/trading/inputs.sql) selects authorized votes before the deadline and emits an `expired` row at the deadline. The review service writes to its own database. A vote that reaches Materialize late cannot win on the strength of an earlier timestamp supplied by the reviewer. Without a matching row the hold can remain indefinitely.
 
-To let the engine end the review, pass `timeout=` to `Review` and add a result for `"expired"` to `release`. The time counts from admission, and a vote at that same moment comes too late.
+To let the engine end the review, pass `timeout=` to `Review` and add a result for `"expired"` to `release`. The time counts from admission, and a vote at that same moment comes too late. A review that ends this way has a null `resolution` in `mw.final_bindings`. A vote that selects `expired` keeps its row there.
 
 A timely approval replaces the hold with the booked position at the current price. Rejection or expiration releases it. This policy checks risk at admission. A subsequent price change can take approved exposure over its limit. The [demo](examples/workflows/trading/demo.py) shows how that blocks an additional buy while permitting a sell. Run `uv run python -m examples.workflows.trading.demo`.
 

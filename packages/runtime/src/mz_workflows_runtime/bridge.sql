@@ -6,6 +6,8 @@ CREATE DEFAULT INDEX ON installed;
 
 -- One append-only stream conveys both live answers and diagnostic values.
 -- A null encoded payload removes a key. JSON null is the text 'null'.
+-- The review columns are null for a decision that nobody has to review. proof
+-- is the row of the vote, and null unless a vote resolved the review.
 CREATE TABLE mirror (
     kind text, workflow text, row_key text, epoch bigint, encoded text,
     admission text, admitted_at bigint, driver_key text, review_source text,
@@ -110,10 +112,10 @@ SELECT workflow || ':' || row_key AS k, workflow, row_key,
             jsonb_build_object('status', status, 'source', review_source, 'accept', accept_label,
                                'request', request, 'release', coalesce(alternatives, '{}'::jsonb)) END
        || CASE WHEN status = 'resolved' THEN
-            jsonb_build_object('resolution', nullif(proof,'')::jsonb,
+            jsonb_build_object('resolution', proof::jsonb,
                                'admission_id', admission, 'admitted_at', admitted_at)
           ELSE '{}'::jsonb END AS body,
-       nullif(review_source, '') AS source, nullif(proof,'')::jsonb AS resolution, status
+       review_source AS source, proof::jsonb AS resolution, status
 FROM mirror_heads LEFT JOIN review_releases USING (admission)
 WHERE kind = 'bindings' AND encoded IS NOT NULL;
 CREATE INDEX binding_key ON final_bindings (workflow, row_key);

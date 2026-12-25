@@ -15,9 +15,10 @@ from pydantic import BaseModel
 
 from mz_workflows import App, Live, require, wait_for
 from mz_workflows_runtime.bridge import publish
-from mz_workflows_runtime.inputs import Outcome
+from mz_workflows_runtime.codec import checked
+from mz_workflows_runtime.inputs import DECISION, Decision, Outcome
 
-from .desk import drive
+from .desk import drive, status
 
 # How often each call ends each way. The two in the middle can also settle an unknown outcome.
 ENDINGS = [Outcome.SUCCESS] * 3 + [Outcome.REFUSAL] * 2 + [Outcome.UNKNOWN]
@@ -131,7 +132,7 @@ class Request:
     wait: bool = False
     defer: int = 0
     reserve: int | None = 0
-    deadline: int = 0
+    deadline: int | None = None
     keys: tuple = ()
     absent: tuple = ()
     review: bool = False
@@ -443,7 +444,7 @@ class Model:
 
         lost = []
         for request in sorted(line, key=lambda r: r.order):
-            late = request.deadline and now >= request.deadline
+            late = request.deadline is not None and now >= request.deadline
             reading = Reading([Condition(True, 1)], [], set(), set()) if late else self.read(request)
             if reading.missing or reading.negative:
                 # A negative amount means nothing until every amount of the request is known.
@@ -760,7 +761,7 @@ def check_everything(seed, cuts):
                     request.spec = (random.choice(returns),)
                 line: dict = {"defer_ms": request.defer, "reserve_after_ms": request.reserve}
                 if kind == "sale":
-                    request.deadline = random.choice([0, 0, t + 5])
+                    request.deadline = random.choice([None, None, t + 5])
                     page = ()
                     if not review and random.random() < 0.4:
                         page = tuple(f"k{k}" for k in random.sample(range(t // 2, t // 2 + 3), 2))
@@ -848,7 +849,9 @@ async def compare(desk, model, t, old, busy):
     async def peek(name):
         return await desk.db.peek(name, t)
 
-    now = {row.key: (row.value[3], row.value[4]) for row in await peek("bindings")}
+    bindings = await peek("bindings")
+    decided = {row.key: Decision(*checked(DECISION, row.value)) for row in bindings}
+    now = {key: (found.value, status(found)) for key, found in decided.items()}
     assert now == model.decided, t
     won = {row.key for row in await peek("won_now") if not row.value}
     wins = {(model_resource(model, n), n) for n in model.granted if model_resource(model, n)}
@@ -867,7 +870,7 @@ async def compare(desk, model, t, old, busy):
     balances = await peek("balances")
     assert {row.key[1]: row.value for row in balances if row.key[0] == "used"} == model.used(), t
     # The mirror takes every row.
-    for kind, found in ("balances", balances), ("waiting", await peek("waiting")), ("bindings", []):
+    for kind, found in ("balances", balances), ("waiting", await peek("waiting")), ("bindings", bindings):
         await publish(AsyncMock(), t, {kind: [replace(row, time=t) for row in found]})
 
 

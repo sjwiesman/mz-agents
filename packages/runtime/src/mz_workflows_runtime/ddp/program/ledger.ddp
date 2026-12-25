@@ -68,7 +68,7 @@ enum Holder = Review Text | Running AssignmentId;
 var held_amounts : (Holder, (Text, int));
 var later : (Holder, Rule);
 let outcomes_now = (settled_calls | map((id, v) -> (id inject Running, v)))
-    + (resolutions | map((id, (label, _, _)) -> ((), (id, label)))
+    + (resolutions | map((id, r : Resolution) -> ((), (id, r.label)))
         | join(resolution_time, (_, ((id, label), t)) -> (id inject Review, (label, (0, 0) branch Option map_variant None (_ -> ()), t))));
 let released = (done | map((id, _) -> (id inject Running, ()))) + (resolved | map((id, _) -> (id inject Review, ())));
 let open_amounts = held_amounts(h, v) * !released(h, _) |- (h, v);
