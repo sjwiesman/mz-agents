@@ -4,7 +4,7 @@ import java.util.Optional;
 
 /**
  * What every handler that computes a result can do. A decision gets only this, and a workflow or compute
- * gets a {@link WorkflowContext}, which adds calls, actions, time and the results of workflows.
+ * gets a {@link WorkflowContext}, which adds calls, actions, time and results that can change.
  *
  * <p><b>The handler can run again from the top at any time.</b> Keep it deterministic. Do not use the
  * clock, random numbers, files or the network in it.

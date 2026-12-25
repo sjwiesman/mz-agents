@@ -83,6 +83,10 @@ final class Schemas {
                     list.setMaxLength(size.max());
                 }
             }
+            case ValueType.TupleOf(var items) -> {
+                var tuple = out.getTupleBuilder();
+                items.forEach(item -> tuple.addItems(type(item, definitions)));
+            }
             case ValueType.MapOf(var key, var value, var size) -> {
                 var map = out.getMapBuilder()
                         .setKey(type(key, definitions))

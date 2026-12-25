@@ -277,7 +277,12 @@ final class Session {
     }
 
     private <I, O> Input propose(Run run, Reader context, Callbacks.Decider<I, O> decision) {
-        Proposal<O> proposal = decision.handler().decide(context, decision.subject(run.getArgs()));
+        I row = decision.subject(run.getArgs());
+        Page page = decision.definition().page();
+        if (page != null) {
+            PageKeys.check(page, run.getArgs(), row);
+        }
+        Proposal<O> proposal = decision.handler().decide(context, row);
         Class<O> type = decision.definition().output();
         var end = Decide.newBuilder().setToken(run.getToken()).setResult(Json.write(proposal.result(), type));
         proposal.otherwise().ifPresent(other -> end.setOtherwise(Json.write(other, type)));
@@ -697,6 +702,11 @@ final class Session {
 
         /** Reads a row or a result. One that is null looks like one that is not there. */
         final <R> Optional<R> read(Definition from, String source, String key, Class<R> type) {
+            return fetch(from, source, key).map(json -> Json.read(json, type));
+        }
+
+        /** The JSON of a row or a result, if there is one. */
+        final Optional<String> fetch(Definition from, String source, String key) {
             usable();
             declared(from);
             if (!Checks.unicode(key)) {
@@ -704,7 +714,7 @@ final class Session {
             }
             var read = Read.newBuilder().setToken(token).setSource(source).setKey(key);
             Resume answer = request(this, Input.newBuilder().setRead(read).build());
-            return answer.hasValue() ? Optional.ofNullable(Json.read(answer.getValue(), type)) : Optional.empty();
+            return answer.hasValue() ? Optional.of(answer.getValue()) : Optional.empty();
         }
     }
 
@@ -717,6 +727,19 @@ final class Session {
         @Override
         public <R> Optional<R> read(Workflow<?, R> workflow, String key) {
             return read(workflow, output(workflow), key, workflow.output());
+        }
+
+        @Override
+        public <R> Optional<SagaResult<R>> read(Saga<?, R> saga, String key) {
+            return fetch(saga, output(saga), key).map(json -> SagaResults.read(json, saga.output()));
+        }
+
+        @Override
+        public <R> Optional<AgentRun<R>> read(Agent<?, R> agent, String key) {
+            if (agent.over().isEmpty()) {
+                throw new IllegalArgumentException(agent + ": it works on a case, so run it");
+            }
+            return fetch(agent, output(agent), key).map(json -> AgentRun.read(json, agent.output()));
         }
 
         @Override
@@ -780,6 +803,9 @@ final class Session {
         private <C, O> AgentRun<O> run(Agent<C, O> agent, C subject, String prompt, boolean freeze) {
             usable();
             declared(agent);
+            if (agent.over().isPresent()) {
+                throw new IllegalArgumentException(agent + ": it works on a view, so read its run");
+            }
             String arguments = Json.array(Json.write(subject, agent.subject()), Json.quote(prompt));
             return AgentRun.read(invoke(agent.name(), arguments, freeze), agent.output());
         }
@@ -876,19 +902,9 @@ final class Session {
         @Override
         public void enter(ApplicationOuterClass.Function tool, Map<String, Remembered> effects) {
             usable();
-            // Whoever runs a loop calls its ranges too. The core adds them to the grants in the artifact, but
-            // the grants of a running tool come from here.
-            var grants = tool.toBuilder();
-            for (String called : tool.getCallsList()) {
-                String range = Loops.range(called);
-                if (app.callbacks().generated().containsKey(range)
-                        && !tool.getCallsList().contains(range)) {
-                    grants.addCalls(range);
-                }
-            }
             var enter = EnterTool.newBuilder()
                     .setToken(token)
-                    .setFunction(grants.build().toByteString())
+                    .setFunction(tool.toByteString())
                     .putAllEffects(effects);
             request(this, Input.newBuilder().setEnterTool(enter).build());
         }

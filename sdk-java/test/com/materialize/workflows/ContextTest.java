@@ -80,7 +80,7 @@ final class ContextTest {
         tests.test("an action without a receipt returns null", ContextTest::nothing);
         tests.test("results of workflows, decisions and pages are read", ContextTest::results);
         tests.test("an agent can be frozen", ContextTest::frozen);
-        tests.test("a tool that runs a loop gets its ranges", ContextTest::ranges);
+        tests.test("a tool names its loop and the core resolves its range", ContextTest::ranges);
         if (System.getProperty(NativeCore.LIBRARY) != null) {
             tests.test("the core accepts grants of every kind", ContextTest::accepted);
         }
@@ -419,8 +419,7 @@ final class ContextTest {
         });
         var grants = ApplicationOuterClass.Function.newBuilder()
                 .setName("count")
-                .addCalls("each")
-                .addCalls("each$range");
+                .addCalls("each");
         var enter = EnterTool.newBuilder().setToken(1).setFunction(grants.build().toByteString());
         new Script()
                 .on(Input.newBuilder().setEnterTool(enter), Resume.newBuilder())

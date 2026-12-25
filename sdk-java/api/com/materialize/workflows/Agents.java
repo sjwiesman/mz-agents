@@ -8,17 +8,22 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
 
 /**
- * Runs the functions that the core writes for an agent. {@code NAME} runs the loop {@code NAME$turn}, and
- * each step of that loop asks the model once or runs one tool. The core decides which, and what the model
- * hears.
+ * Runs the functions that the core writes for an agent. {@code NAME} runs the loop {@code NAME$turn}, for a
+ * case that a caller passes or for a row of a view. Each step of that loop asks the model once or runs one
+ * tool. The core decides which, and what the model hears.
+ *
+ * <p>The prompt, the account and each tool get a fresh decoding of the case, so none of them sees what
+ * another did to its own copy.
  */
 final class Agents {
     private static final System.Logger LOG = System.getLogger(Agents.class.getName());
 
-    /** The code of the tools of one agent, by name. */
-    record Bound<C, O>(Agent<C, O> agent, Map<String, BoundTool<C, ?, ?>> tools) {
+    /** The code of one agent, with its tools by name. Without an account the name of the agent stands in. */
+    record Bound<C, O>(
+            Agent<C, O> agent, Map<String, BoundTool<C, ?, ?>> tools, Optional<Function<C, String>> account) {
         Bound {
             tools = Map.copyOf(tools);
         }
@@ -35,8 +40,28 @@ final class Agents {
     /** The function {@code NAME}. Its arguments are the case and the prompt. */
     static String run(Host host, Agent<?, ?> agent, String arguments) {
         var given = Json.items(arguments);
+        return run(host, agent, given.get(0), given.get(1));
+    }
+
+    /** The function {@code NAME} of an agent over a view. Its argument is the row, in any spelling. */
+    static <C> String follow(Host host, Agent<C, ?> agent, Function<C, String> prompt, String row) {
+        // Equal cases have equal text, so a column that the record leaves out does not repeat the turns.
+        String subject = Json.write(Json.read(row, agent.subject()), agent.subject());
+        return run(host, agent, subject, Json.quote(derive(agent, "prompt", prompt, subject)));
+    }
+
+    /** Asks the code of the application for a text about a case. */
+    private static <C> String derive(Agent<C, ?> agent, String what, Function<C, String> from, String subject) {
+        String text = from.apply(Json.read(subject, agent.subject()));
+        if (text == null) {
+            throw new IllegalStateException(agent + ": the " + what + " is null");
+        }
+        return text;
+    }
+
+    private static String run(Host host, Agent<?, ?> agent, String subject, String prompt) {
         Plan fresh = host.plan("agent", "{}");
-        String input = Json.object("case", Json.quote(given.get(0)), "prompt", given.get(1));
+        String input = Json.object("case", Json.quote(subject), "prompt", prompt);
         var end = Json.members(Loops.run(host, turn(agent.name()), state(fresh), input));
         boolean answered = end.get("stopped").equals("null");
         var proposals = Json.members(end.get("proposals")).values();
@@ -53,6 +78,7 @@ final class Agents {
         var given = Json.items(arguments);
         String state = Json.text(given.get(1));
         var input = Json.members(Json.text(given.get(2)));
+        String subject = Json.text(input.get("case"));
 
         var limits = new ArrayList<String>();
         agent.limits().forEach((name, limit) -> limits.addAll(List.of(name, String.valueOf(limit))));
@@ -63,11 +89,16 @@ final class Agents {
         switch (plan.kind()) {
             case "use" -> {
                 var call = Json.members(plan.fields().get("call"));
-                C subject = Json.read(Json.text(input.get("case")), agent.subject());
+                C fresh = Json.read(subject, agent.subject());
                 BoundTool<C, ?, ?> tool = bound.tools().get(Json.text(call.get("tool")));
-                use(host, plan, tool, subject, call.get("arguments"), Json.members(state).get("effects"));
+                use(host, plan, tool, fresh, call.get("arguments"), Json.members(state).get("effects"));
             }
-            case "prepare" -> ask(host, plan, agent, input.get("prompt"));
+            case "prepare" -> {
+                String account = bound.account()
+                        .map(from -> derive(agent, "account", from, subject))
+                        .orElse(agent.name());
+                ask(host, plan, agent, account, input.get("prompt"));
+            }
             default -> {
                 // The core has answered a call that cannot run, or the run is over.
             }
@@ -81,14 +112,14 @@ final class Agents {
         return Json.members(plan.send("state", "{}")).get("state");
     }
 
-    private static <O> void ask(Host host, Plan plan, Agent<?, O> agent, String prompt) throws EffectUnknownException {
+    private static <O> void ask(Host host, Plan plan, Agent<?, O> agent, String account, String prompt)
+            throws EffectUnknownException {
         String[] specs = agent.tools().values().stream().map(Tool::spec).toArray(String[]::new);
-        String name = Json.quote(agent.name());
         plan.send("request", Json.object("task", Json.object(
-                "account", name,
-                "agent", name,
+                "account", Json.quote(account),
+                "agent", Json.quote(agent.name()),
                 "instructions", Json.quote(agent.instructions()),
-                "output", Json.schema(agent.outputType()),
+                "output", agent.outputSchema(),
                 "prompt", prompt,
                 "tools", Json.array(specs))));
         if (!plan.kind().equals("ask")) {
@@ -108,7 +139,8 @@ final class Agents {
         }
         String answer;
         try {
-            answer = Json.write(check(plan.fields().get("output"), agent.outputType(), agent.output()), agent.output());
+            String written = ModelSchema.arguments(agent.output(), plan.fields().get("output"));
+            answer = Json.write(check(written, agent.outputType(), agent.output()), agent.output());
         } catch (IllegalArgumentException invalid) {
             plan.send("rejected", Json.object("reason", Json.quote(message(invalid))));
             return;
@@ -121,41 +153,47 @@ final class Agents {
             Host host, Plan plan, BoundTool<C, A, R> bound, C subject, String arguments, String effects) {
         Tool<A, R> tool = bound.tool();
         host.enter(Export.tool(tool), remembered(effects));
-        String content = "null";
-        String failure = null;
-        String unknown = null;
+        A given;
         try {
-            A given;
-            try {
-                given = check(arguments, tool.argumentsType(), tool.arguments());
-            } catch (IllegalArgumentException invalid) {
-                throw new ToolException("Invalid arguments. " + message(invalid));
-            }
+            String complete = ModelSchema.arguments(tool.arguments(), arguments);
+            given = check(complete, tool.argumentsType(), tool.arguments());
+        } catch (IllegalArgumentException invalid) {
+            used(host, plan, tool, "invalid", Json.quote(message(invalid)));
+            return;
+        }
+        String kind = "content";
+        String value;
+        try {
             String result = Json.write(bound.handler().run(host, subject, given), tool.result());
-            content = tool.proposes().isPresent() ? propose(plan, tool.proposes().get(), result) : result;
+            value = tool.proposes().isPresent() ? propose(plan, tool.proposes().get(), result) : result;
         } catch (Host.Misuse mistake) {
             throw mistake;
         } catch (ToolException | EffectRefusedException told) {
-            failure = message(told);
+            kind = "failure";
+            value = Json.quote(message(told));
         } catch (EffectUnknownException doubt) {
-            unknown = message(doubt);
+            kind = "unknown";
+            value = Json.quote(message(doubt));
         } catch (Exception other) {
             // The message could hold anything, so only the log gets it.
             LOG.log(System.Logger.Level.WARNING, tool + " failed", other);
-            failure = "The tool failed with " + other.getClass().getSimpleName() + ".";
+            kind = "unexpected";
+            value = Json.quote(other.getClass().getSimpleName());
         }
-        // The tool may have asked for more than the part that failed.
+        used(host, plan, tool, kind, value);
+    }
+
+    /** Report both the callback outcome and any effects the callback left pending. */
+    private static void used(Host host, Plan plan, Tool<?, ?> tool, String kind, String value) {
         Left left = host.leave();
-        if (left.hasUnknown()) {
-            unknown = unknown == null ? left.getUnknown() : unknown + "; " + left.getUnknown();
-        }
+        boolean acts = !tool.grants().actions().isEmpty() || !tool.grants().holds().isEmpty();
         plan.send("used", Json.object(
-                "content", content,
-                "failure", text(failure),
+                kind, value,
+                "acts", Boolean.toString(acts),
                 "left", Json.object(
                         "effects", effects(left.getEffectsMap()),
                         "refusal", text(left.hasRefusal() ? left.getRefusal() : null),
-                        "unknown", text(unknown))));
+                        "unknown", text(left.hasUnknown() ? left.getUnknown() : null))));
     }
 
     /** Records a target for the workflow and returns what the model hears. */

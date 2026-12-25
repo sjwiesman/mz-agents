@@ -10,6 +10,7 @@ import java.lang.reflect.Type;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -18,6 +19,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * Derives the {@link ValueType} of one Java type.
@@ -25,8 +28,8 @@ import java.util.TreeMap;
  * <p>A record or sealed interface inside itself becomes a reference. Components are read in the order of
  * their wire names, so which types become references does not depend on the order in the source.
  *
- * <p>An {@link Inline} record has the type of its component. An {@link Arguments} record is only valid as
- * the class token itself.
+ * <p>An {@link Inline} record has the type of its component, and a {@link Tuple} record that of its
+ * components in their order. An {@link Arguments} record is only valid as the class token itself.
  */
 final class TypeReader {
     /** A record or sealed interface, whose reference has a target once it is read. */
@@ -34,9 +37,14 @@ final class TypeReader {
 
     private record Sealed(String where, List<Class<?>> records, List<ValueType> options) {}
 
+    private record Present(String where, ValueType type) {}
+
     private final Map<Class<?>, Named> named = new HashMap<>();
     private final Set<ValueType.Ref> used = new LinkedHashSet<>();
     private final List<Sealed> unions = new ArrayList<>();
+
+    /** The types inside each Optional, except a plain Object. */
+    private final List<Present> optionals = new ArrayList<>();
 
     /** The inline records without a name that are being read since the last type with one. */
     private final Set<Class<?>> unnamed = new HashSet<>();
@@ -57,7 +65,14 @@ final class TypeReader {
             if (!finite(ref, new HashSet<>())) {
                 throw endless(reader.named.get(ref.type()).where(), ref.type());
             }
+            if (!guarded(ref, new HashSet<>())) {
+                throw invalid(
+                        reader.named.get(ref.type()).where(),
+                        ref.type(),
+                        "is an option of itself. Put a record, List or Map in between");
+            }
         }
+        reader.optionals.forEach(TypeReader::present);
         reader.unions.forEach(TypeReader::distinct);
         return found;
     }
@@ -129,13 +144,17 @@ final class TypeReader {
             throw new IllegalArgumentException(where + ": @Range is for long and int");
         }
         if (oneOf != null) {
-            if (!isText && !isInteger) {
-                throw new IllegalArgumentException(where + ": @OneOf is for text, long and int");
+            ValueType.Scalar scalar = isInteger ? ValueType.Scalar.INTEGER : ValueType.SCALARS.get(type);
+            if (!isInteger
+                    && scalar != ValueType.Scalar.TEXT
+                    && scalar != ValueType.Scalar.NUMBER
+                    && scalar != ValueType.Scalar.BOOLEAN) {
+                throw new IllegalArgumentException(where + ": @OneOf is for text, long, int, double and boolean");
             }
             if (length != null || range != null) {
                 throw new IllegalArgumentException(where + ": @OneOf allows no other limit");
             }
-            return literal(where, oneOf, isText, isInt);
+            return literal(where, oneOf, scalar, isInt);
         }
         if (isInteger) {
             return integer(where, range, isInt);
@@ -174,8 +193,10 @@ final class TypeReader {
                 if (inner == Void.class
                         || inner == Object.class && inner != declared
                         || inner instanceof ParameterizedType nested && nested.getRawType() == Optional.class) {
-                    throw new IllegalArgumentException(
-                            where + ": an empty Optional is null, so its type cannot be null too");
+                    throw nullable(where);
+                }
+                if (declared != Object.class) {
+                    optionals.add(new Present(where, present));
                 }
                 yield new ValueType.Union(List.of(present, ValueType.Scalar.NULL));
             }
@@ -190,20 +211,31 @@ final class TypeReader {
         return type(where, type.getActualTypeArguments()[index], argument);
     }
 
-    private static ValueType literal(String where, OneOf oneOf, boolean isText, boolean isInt) {
-        int count = isText ? oneOf.value().length : oneOf.integers().length;
-        int others = isText ? oneOf.integers().length : oneOf.value().length;
-        if (count == 0 || others > 0) {
-            throw new IllegalArgumentException(
-                    where + ": @OneOf needs " + (isText ? "text" : "integers") + " and nothing else");
+    private static ValueType literal(String where, OneOf oneOf, ValueType.Scalar scalar, boolean isInt) {
+        if (!Arrays.stream(oneOf.numbers()).allMatch(Double::isFinite)) {
+            throw new IllegalArgumentException(where + ": @OneOf has a number that is not finite");
+        }
+        boolean[] booleans = oneOf.booleans();
+        var given = new EnumMap<ValueType.Scalar, List<String>>(Map.of(
+                ValueType.Scalar.TEXT, Arrays.stream(oneOf.value()).map(Json::quote).toList(),
+                ValueType.Scalar.INTEGER, Arrays.stream(oneOf.integers()).mapToObj(Long::toString).toList(),
+                ValueType.Scalar.NUMBER, Arrays.stream(oneOf.numbers()).mapToObj(ValueCodec::writeNumber).toList(),
+                ValueType.Scalar.BOOLEAN,
+                        IntStream.range(0, booleans.length).mapToObj(i -> String.valueOf(booleans[i])).toList()));
+        List<String> values = given.remove(scalar);
+        if (values.isEmpty() || !given.values().stream().allMatch(List::isEmpty)) {
+            String needed = switch (scalar) {
+                case TEXT -> "text";
+                case INTEGER -> "integers";
+                case NUMBER -> "numbers";
+                default -> "booleans";
+            };
+            throw new IllegalArgumentException(where + ": @OneOf needs " + needed + " and nothing else");
         }
         if (isInt && Arrays.stream(oneOf.integers()).anyMatch(value -> value != (int) value)) {
             throw new IllegalArgumentException(where + ": @OneOf has a value that is not an int");
         }
-        List<String> values = isText
-                ? Arrays.stream(oneOf.value()).map(Json::quote).toList()
-                : Arrays.stream(oneOf.integers()).mapToObj(Long::toString).toList();
-        if (new HashSet<>(values).size() != count) {
+        if (new HashSet<>(values).size() != values.size()) {
             throw new IllegalArgumentException(where + ": @OneOf lists each value only once");
         }
         return new ValueType.Literal(values);
@@ -253,8 +285,11 @@ final class TypeReader {
         }
         boolean isInline = RecordForms.isInline(type);
         boolean isArguments = type.isAnnotationPresent(Arguments.class);
-        if (type.isRecord() ? isInline && isArguments : isInline || isArguments) {
-            throw invalid(where, type, "is invalid: @Inline and @Arguments are for records, which have one at most");
+        boolean isTuple = type.isAnnotationPresent(Tuple.class);
+        long forms = Stream.of(isInline, isArguments, isTuple).filter(form -> form).count();
+        if (forms > (type.isRecord() ? 1 : 0)) {
+            throw invalid(
+                    where, type, "is invalid: @Inline, @Tuple and @Arguments are for records, which have one at most");
         }
         if (isArguments && (type != token || named.containsKey(type))) {
             throw invalid(where, type, "is an @Arguments record, a whole argument list and not a value inside a type");
@@ -287,6 +322,8 @@ final class TypeReader {
         ValueType found;
         if (isInline) {
             found = component(where, only);
+        } else if (isTuple) {
+            found = tuple(where, type);
         } else {
             found = type.isRecord() ? struct(where, type, isArguments) : union(where, type);
         }
@@ -346,6 +383,16 @@ final class TypeReader {
         return new ValueType.Struct(fields, arguments);
     }
 
+    /** The order of the elements is part of the type, so they are read in that order. */
+    private ValueType tuple(String where, Class<?> type) {
+        var items = new ArrayList<ValueType>();
+        for (RecordComponent component : type.getRecordComponents()) {
+            checkUnnamed(where, component);
+            items.add(component(where, component));
+        }
+        return new ValueType.TupleOf(items);
+    }
+
     /** A union needs two options, so an interface with one record has the type of that record. */
     private ValueType union(String where, Class<?> type) {
         List<Class<?>> records;
@@ -356,9 +403,6 @@ final class TypeReader {
         }
         var options = new ArrayList<ValueType>();
         for (Class<?> record : records) {
-            if (RecordForms.isInline(record)) {
-                throw invalid(where, record, "is an option of a sealed interface, so it cannot be @Inline");
-            }
             options.add(plain(where, record));
         }
         unions.add(new Sealed(where, records, options));
@@ -372,10 +416,35 @@ final class TypeReader {
                     throw new IllegalArgumentException(union.where() + ": JSON cannot tell "
                             + union.records().get(j).getTypeName() + " from "
                             + union.records().get(i).getTypeName()
-                            + ". Give both a field with different @OneOf values");
+                            + ". Give both a field with different @OneOf values, or use different kinds of JSON");
                 }
             }
         }
+    }
+
+    /** An empty Optional is null, so no value inside it can be. This sees the options of a sealed interface. */
+    private static void present(Present present) {
+        for (ValueType option : ValueType.alternatives(present.type())) {
+            if (option == ValueType.Scalar.NULL || option == ValueType.Scalar.JSON) {
+                throw nullable(present.where());
+            }
+        }
+    }
+
+    /** Whether no path leads back to a reference through unions alone, which would never reach a value. */
+    private static boolean guarded(ValueType type, Set<ValueType.Ref> path) {
+        return switch (type) {
+            case ValueType.Ref ref -> {
+                if (!path.add(ref)) {
+                    yield false;
+                }
+                boolean guarded = guarded(ref.target(), path);
+                path.remove(ref);
+                yield guarded;
+            }
+            case ValueType.Union union -> union.options().stream().allMatch(option -> guarded(option, path));
+            default -> true;
+        };
     }
 
     /** Whether some value of the type ends. A path back to a reference makes no progress. */
@@ -392,6 +461,7 @@ final class TypeReader {
             case ValueType.Struct struct ->
                 struct.fields().values().stream().allMatch(field -> finite(field, path));
             case ValueType.Union union -> union.options().stream().anyMatch(option -> finite(option, path));
+            case ValueType.TupleOf tuple -> tuple.items().stream().allMatch(item -> finite(item, path));
             case ValueType.ListOf list -> list.size().min() == 0 || finite(list.item(), path);
             case ValueType.MapOf map -> map.size().min() == 0 || finite(map.value(), path);
             case ValueType.Scalar _, ValueType.Whole _, ValueType.Text _, ValueType.Literal _ -> true;
@@ -400,6 +470,10 @@ final class TypeReader {
 
     private static IllegalArgumentException invalid(String where, Class<?> type, String problem) {
         return new IllegalArgumentException(where + ": " + type.getTypeName() + " " + problem);
+    }
+
+    private static IllegalArgumentException nullable(String where) {
+        return new IllegalArgumentException(where + ": an empty Optional is null, so its type cannot be null too");
     }
 
     private static IllegalArgumentException endless(String where, Class<?> type) {

@@ -54,18 +54,35 @@ sealed interface ValueType {
         }
     }
 
-    /** The canonical JSON of each value, in the order of the contract. All are text or all are integers. */
+    /** The canonical JSON of each value, in the order of the contract. All have the same scalar type. */
     record Literal(List<String> values) implements ValueType {
         public Literal {
             values = values.stream().sorted(Checks.CODE_POINTS).toList();
         }
 
+        /** Text, an integer, a number or a boolean. Canonical numbers have a point or an exponent. */
+        Scalar scalar() {
+            String first = values.getFirst();
+            return switch (first.charAt(0)) {
+                case '"' -> Scalar.TEXT;
+                case 't', 'f' -> Scalar.BOOLEAN;
+                default -> first.contains(".") || first.contains("e") ? Scalar.NUMBER : Scalar.INTEGER;
+            };
+        }
+
         boolean isText() {
-            return values.getFirst().startsWith("\"");
+            return scalar() == Scalar.TEXT;
         }
     }
 
     record ListOf(ValueType item, Size size) implements ValueType {}
+
+    /** The elements of a {@link Tuple} record, in the order of its components. */
+    record TupleOf(List<ValueType> items) implements ValueType {
+        public TupleOf {
+            items = List.copyOf(items);
+        }
+    }
 
     record MapOf(ValueType key, ValueType value, Size size) implements ValueType {}
 
@@ -148,7 +165,7 @@ sealed interface ValueType {
             return struct;
         }
         throw new IllegalArgumentException(
-                where + ": a row is a record with at least one component, without @Arguments or @Inline");
+                where + ": a row is a record with at least one component, without @Arguments, @Inline or @Tuple");
     }
 
     static boolean isArguments(ValueType type) {

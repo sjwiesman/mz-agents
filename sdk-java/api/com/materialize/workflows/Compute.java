@@ -128,6 +128,29 @@ public final class Compute<I, O> implements Definition {
         }
 
         /**
+         * Grants reads of how these sagas ended.
+         *
+         * @param sagas what the handler passes to {@link WorkflowContext#read(Saga, String)}
+         * @return this builder
+         */
+        public Builder<I, O> reads(Saga<?, ?>... sagas) {
+            grants.reads(sagas);
+            return this;
+        }
+
+        /**
+         * Grants reads of the runs of these agents. Each works on the rows of a view.
+         *
+         * @param agents what the handler passes to {@link WorkflowContext#read(Agent, String)}
+         * @return this builder
+         * @throws IllegalArgumentException if an agent works on a case. List that one in agents
+         */
+        public Builder<I, O> reads(Agent<?, ?>... agents) {
+            grants.reads(agents);
+            return this;
+        }
+
+        /**
          * Grants calls of these computes. What they read comes with them.
          *
          * @param computes what the handler passes to {@link WorkflowContext#call(Compute, Object)}
@@ -165,6 +188,7 @@ public final class Compute<I, O> implements Definition {
          *
          * @param agents what the handler passes to {@link WorkflowContext#run}
          * @return this builder
+         * @throws IllegalArgumentException if an agent works on a view. List that one in reads
          */
         public Builder<I, O> agents(Agent<?, ?>... agents) {
             grants.calls(agents);

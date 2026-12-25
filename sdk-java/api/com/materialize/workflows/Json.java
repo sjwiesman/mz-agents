@@ -53,7 +53,7 @@ final class Json {
 
     /** The parts sort by wire name, and the constructor takes the components in their own order. */
     private record Shape(Constructor<?> constructor, SortedMap<String, Part> parts) {
-        /** The parts in the order of the components, which is that of an {@link Arguments} record. */
+        /** The parts in the order of the components, for an {@link Arguments} or {@link Tuple} record. */
         List<Part> arguments() {
             return parts.values().stream()
                     .sorted(Comparator.comparingInt(Part::position))
@@ -136,14 +136,21 @@ final class Json {
         if (input == null) {
             throw new IllegalArgumentException("null is not a " + type.getTypeName());
         }
-        var out = new StringBuilder("[");
+        var out = new StringBuilder();
+        positional(out, input, type);
+        return out.toString();
+    }
+
+    /** Writes the components of a record as an array. */
+    private static void positional(StringBuilder out, Object value, Class<?> type) {
+        out.append('[');
         String separator = "";
         for (Part part : SHAPES.get(type).arguments()) {
             out.append(separator);
-            write(out, get(input, part.accessor()), part.type(), part.portable());
+            write(out, get(value, part.accessor()), part.type(), part.portable());
             separator = ",";
         }
-        return out.append(']').toString();
+        out.append(']');
     }
 
     @SuppressWarnings("unchecked") // `value` returns an instance of the type, or the box of a primitive type.
@@ -166,27 +173,34 @@ final class Json {
 
     /** Reads the whole array. A missing argument fails, because the end of the array is not a value. */
     private static Object arguments(JsonParser in, Type type, ValueType portable) throws IOException {
-        expect(in, JsonToken.START_ARRAY, type);
-        Object input;
         if (ValueType.isArguments(portable)) {
-            Shape shape = SHAPES.get(raw(type));
-            var components = new Object[shape.parts().size()];
-            for (Part part : shape.arguments()) {
-                in.nextToken();
-                components[part.position()] = value(in, part.type(), part.portable());
-            }
-            input = construct(shape, components);
-        } else {
-            in.nextToken();
-            input = value(in, type, portable);
+            return positional(in, raw(type));
         }
+        expect(in, JsonToken.START_ARRAY, type);
+        in.nextToken();
+        Object input = value(in, type, portable);
         in.nextToken();
         expect(in, JsonToken.END_ARRAY, type);
         return input;
     }
 
+    /** Reads an array with exactly the components of a record. */
+    private static Object positional(JsonParser in, Class<?> type) throws IOException {
+        expect(in, JsonToken.START_ARRAY, type);
+        Shape shape = SHAPES.get(type);
+        var components = new Object[shape.parts().size()];
+        for (Part part : shape.arguments()) {
+            in.nextToken();
+            components[part.position()] = value(in, part.type(), part.portable());
+        }
+        in.nextToken();
+        expect(in, JsonToken.END_ARRAY, type);
+        return construct(shape, components);
+    }
+
     /** Reads the value at the current token, and leaves the parser at its last token. */
-    private static Object value(JsonParser in, Type type, ValueType portable) throws IOException {
+    private static Object value(JsonParser in, Type declared, ValueType portable) throws IOException {
+        Type type = form(declared);
         if (raw(type) == Optional.class) {
             return in.currentToken() == JsonToken.VALUE_NULL
                     ? Optional.empty()
@@ -212,6 +226,7 @@ final class Json {
             }
             case ValueType.Literal literal -> literal(in, type, literal);
             case ValueType.ListOf list -> list(in, type, list);
+            case ValueType.TupleOf _ -> positional(in, record(type));
             case ValueType.MapOf map -> map(in, type, map);
             case ValueType.Struct _ -> struct(in, record(type));
             case ValueType.Union union -> union(in, raw(type), union);
@@ -295,9 +310,18 @@ final class Json {
             limited(in, literal, Checks.unicode(text) && literal.values().contains(quote(text)), text);
             return raw(type).isEnum() ? CONSTANTS.get(raw(type)).values().get(text) : text;
         }
-        expect(in, JsonToken.VALUE_NUMBER_INT, type);
-        long value = in.getLongValue();
-        return integer(type, limited(in, literal, literal.values().contains(Long.toString(value)), value));
+        Object value = scalar(in, type, literal.scalar());
+        limited(in, literal, literal.values().contains(literal(value)), value);
+        return value instanceof Long whole ? integer(type, whole) : value;
+    }
+
+    /** The canonical text of a value that {@link OneOf} can list. */
+    private static String literal(Object value) {
+        return switch (value) {
+            case String text -> quote(text);
+            case Double number -> ValueCodec.writeNumber(number);
+            default -> value.toString();
+        };
     }
 
     private static Object list(JsonParser in, Type type, ValueType.ListOf list) throws IOException {
@@ -403,16 +427,20 @@ final class Json {
         }
     }
 
-    /** Copies the value, because the choice of a record needs all its fields. */
+    /** Copies the value, because the choice of a record needs all its fields or elements. */
     private static Object union(JsonParser in, Class<?> type, ValueType.Union union) throws IOException {
-        expect(in, JsonToken.START_OBJECT, type);
+        if (union.options().stream().allMatch(option -> ValueType.resolve(option) instanceof ValueType.Struct)) {
+            expect(in, JsonToken.START_OBJECT, type);
+        } else if (in.currentToken() == null || in.currentToken().isStructEnd()) {
+            throw mismatch(in, type);
+        }
         String place = place(in);
         var copy = new StringWriter();
         try (var out = FACTORY.createGenerator(copy)) {
             int depth = 0;
             do {
                 JsonToken token = in.currentToken();
-                if (token == JsonToken.VALUE_NUMBER_FLOAT) {
+                if (token.isNumeric()) {
                     // Preserve both decimal precision and the sign of zero.
                     out.writeNumber(in.getText());
                 } else {
@@ -424,7 +452,8 @@ final class Json {
         }
         int option = Unions.pick(union.options(), copy.toString());
         if (option < 0) {
-            throw new IllegalArgumentException("no record of " + type.getTypeName() + " has these fields at " + place);
+            throw new IllegalArgumentException("no record of " + type.getTypeName() + " has "
+                    + (copy.toString().startsWith("{") ? "these fields" : "this value") + " at " + place);
         }
         Class<?> record = TypeReader.records(type).get(option);
         try {
@@ -454,13 +483,25 @@ final class Json {
         return ((ValueType.Union) optional).options().getFirst();
     }
 
+    /** A sealed interface whose only record is inline has the form of that record. */
+    private static Type form(Type type) {
+        if (raw(type).isInterface() && raw(type).isSealed()) {
+            var records = TypeReader.records(raw(type));
+            if (records.size() == 1 && RecordForms.isInline(records.getFirst())) {
+                return records.getFirst();
+            }
+        }
+        return type;
+    }
+
     /** A sealed interface with one record has the type of that record. */
     private static Class<?> record(Type type) {
         Class<?> raw = raw(type);
         return raw.isRecord() ? raw : TypeReader.records(raw).getFirst();
     }
 
-    private static void write(StringBuilder out, Object value, Type type, ValueType portable) {
+    private static void write(StringBuilder out, Object value, Type declared, ValueType portable) {
+        Type type = form(declared);
         if (raw(type) == Optional.class && value != null) {
             Object inner = ((Optional<?>) value).orElse(null);
             if (inner == null) {
@@ -511,7 +552,7 @@ final class Json {
                 if (raw(type).isEnum()) {
                     json = quote(CONSTANTS.get(raw(type)).texts().get(value));
                 } else {
-                    json = value instanceof String text ? quote(text) : value.toString();
+                    json = literal(value);
                 }
                 limit(literal, literal.values().contains(json));
                 out.append(json);
@@ -544,7 +585,10 @@ final class Json {
                 }
                 out.append(entries.isEmpty() ? "{}" : "}");
             }
-            case ValueType.Struct _, ValueType.Union _ -> {
+            case ValueType.TupleOf _ -> positional(out, value, record(type));
+            // The class of the value is one of the records, which has its own form.
+            case ValueType.Union _ -> write(out, value, value.getClass(), TYPES.get(value.getClass()));
+            case ValueType.Struct _ -> {
                 String separator = "{";
                 for (var field : SHAPES.get(value.getClass()).parts().entrySet()) {
                     Part part = field.getValue();
@@ -766,10 +810,26 @@ final class Json {
             }
             case ValueType.Literal literal -> out.addAll(List.of(
                     "enum", array(literal.values().toArray(String[]::new)),
-                    "type", literal.isText() ? "\"string\"" : "\"integer\""));
+                    "type", switch (literal.scalar()) {
+                        case TEXT -> "\"string\"";
+                        case INTEGER -> "\"integer\"";
+                        case NUMBER -> "\"number\"";
+                        default -> "\"boolean\"";
+                    }));
             case ValueType.ListOf list -> {
                 out.addAll(List.of("items", schema(list.item(), definitions)));
                 sizes(out, "Items", list.size());
+                out.addAll(List.of("type", "\"array\""));
+            }
+            case ValueType.TupleOf(var items) -> {
+                String size = Integer.toString(items.size());
+                out.addAll(List.of("maxItems", size, "minItems", size));
+                // JSON Schema does not allow an empty list of elements.
+                if (!items.isEmpty()) {
+                    String[] elements =
+                            items.stream().map(item -> schema(item, definitions)).toArray(String[]::new);
+                    out.addAll(List.of("prefixItems", array(elements)));
+                }
                 out.addAll(List.of("type", "\"array\""));
             }
             case ValueType.MapOf map -> {
@@ -847,6 +907,16 @@ final class Json {
                 }
                 yield list.size().holds(items.size());
             }
+            case ValueType.TupleOf(var types) -> {
+                var items = json.startsWith("[") ? items(json) : null;
+                if (items == null || items.size() != types.size()) {
+                    yield false;
+                }
+                for (int i = 0; i < items.size(); i++) {
+                    problems(problems, at + "[" + i + "]", items.get(i), types.get(i));
+                }
+                yield true;
+            }
             case ValueType.MapOf map -> {
                 if (!json.startsWith("{")) {
                     yield false;
@@ -862,7 +932,7 @@ final class Json {
             }
             case ValueType.Whole whole -> isLong(json) && whole.holds(Long.parseLong(json));
             case ValueType.Text text -> json.startsWith("\"") && text.holds(text(json));
-            case ValueType.Literal literal -> literal.values().contains(json);
+            case ValueType.Literal literal -> Unions.admits(literal, json);
             case ValueType.Scalar scalar ->
                 switch (scalar) {
                     case TEXT -> json.startsWith("\"");
@@ -913,6 +983,7 @@ final class Json {
                 yield String.join(", or ", forms);
             }
             case ValueType.ListOf list -> "a list" + sized(list.size(), "items");
+            case ValueType.TupleOf(var items) -> "a list of exactly " + items.size() + " items";
             case ValueType.MapOf map -> "an object" + sized(map.size(), "fields");
             case ValueType.Whole whole -> "an integer from " + whole.min() + " to " + whole.max();
             case ValueType.Text text -> "text" + sized(text.size(), "characters");

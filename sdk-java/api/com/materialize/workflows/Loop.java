@@ -130,6 +130,29 @@ public final class Loop<S, I> implements Definition {
         }
 
         /**
+         * Grants reads of how these sagas ended.
+         *
+         * @param sagas what a step passes to {@link WorkflowContext#read(Saga, String)}
+         * @return this builder
+         */
+        public Builder<S, I> reads(Saga<?, ?>... sagas) {
+            grants.reads(sagas);
+            return this;
+        }
+
+        /**
+         * Grants reads of the runs of these agents. Each works on the rows of a view.
+         *
+         * @param agents what a step passes to {@link WorkflowContext#read(Agent, String)}
+         * @return this builder
+         * @throws IllegalArgumentException if an agent works on a case. List that one in agents
+         */
+        public Builder<S, I> reads(Agent<?, ?>... agents) {
+            grants.reads(agents);
+            return this;
+        }
+
+        /**
          * Grants calls of these computes.
          *
          * @param computes what a step passes to {@link WorkflowContext#call(Compute, Object)}
@@ -167,6 +190,7 @@ public final class Loop<S, I> implements Definition {
          *
          * @param agents what a step passes to {@link WorkflowContext#run}
          * @return this builder
+         * @throws IllegalArgumentException if an agent works on a view. List that one in reads
          */
         public Builder<S, I> agents(Agent<?, ?>... agents) {
             grants.calls(agents);

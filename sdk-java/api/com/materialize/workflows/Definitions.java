@@ -46,6 +46,7 @@ final class Definitions {
             case ValueType.Struct struct -> struct.fields().values().forEach(this::collect);
             case ValueType.Union union -> union.options().forEach(this::collect);
             case ValueType.ListOf list -> collect(list.item());
+            case ValueType.TupleOf tuple -> tuple.items().forEach(this::collect);
             case ValueType.MapOf map -> collect(map.value());
             case ValueType.Scalar _, ValueType.Whole _, ValueType.Text _, ValueType.Literal _ -> {}
         }

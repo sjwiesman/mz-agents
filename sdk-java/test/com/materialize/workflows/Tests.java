@@ -33,6 +33,11 @@ public final class Tests {
         AdaptersTest.register(tests);
         ContextTest.register(tests);
         ProviderTest.register(tests);
+        AgentTest.register(tests);
+        OutputTest.register(tests);
+        PageTest.register(tests);
+        ModelSchemaTest.register(tests);
+        StructuralTest.register(tests);
         System.out.println(tests.passed + " passed, " + tests.failed + " failed");
         if (tests.failed > 0 || tests.passed == 0) {
             System.exit(1);

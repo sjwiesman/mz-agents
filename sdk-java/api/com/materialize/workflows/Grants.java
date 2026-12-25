@@ -8,7 +8,7 @@ import java.util.stream.Stream;
  * Everything that a function can reach, sorted by name.
  *
  * @param views the views that it reads
- * @param outputs the workflows and decisions whose results it reads
+ * @param outputs the workflows, decisions, sagas and agents whose results it reads
  * @param calls the computes, loops and agents that it runs
  * @param observes the observables that it asks
  * @param actions the actions that it, or anything it calls, can commit
@@ -63,9 +63,30 @@ record Grants(
             }
         }
 
+        void reads(Saga<?, ?>... granted) {
+            for (Saga<?, ?> saga : granted) {
+                Checks.add(where, outputs, saga);
+            }
+        }
+
+        /** Only an agent over a view has a result for each row. */
+        void reads(Agent<?, ?>... granted) {
+            for (Agent<?, ?> agent : granted) {
+                Checks.add(where, outputs, agent);
+                if (agent.over().isEmpty()) {
+                    throw new IllegalArgumentException(
+                            where + ": " + agent + " works on a case, so list it in agents and run it");
+                }
+            }
+        }
+
         void calls(Definition... granted) {
             for (Definition called : granted) {
                 Checks.add(where, calls, called);
+                if (called instanceof Agent<?, ?> agent && agent.over().isPresent()) {
+                    throw new IllegalArgumentException(
+                            where + ": " + agent + " works on a view, so list it in reads and read its run");
+                }
             }
         }
 

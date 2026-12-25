@@ -11,8 +11,9 @@ import java.util.TreeMap;
  *         Saga.builder("sell", ORDERS, String.class).commits(RESERVE, CHARGE).build();
  * }
  *
- * <p>Every action is {@linkplain Action.Builder#compensable() compensable}. The published result has a
- * {@code status}:
+ * <p>Every action is {@linkplain Action.Builder#compensable() compensable},
+ * {@linkplain Action.Builder#undoable() undoable} or an {@linkplain Action#allocation allocation}. Other
+ * functions read the result as a {@link SagaResult}. The published JSON has a {@code status}:
  *
  * <ul>
  *   <li>{@code succeeded}, with the {@code value} that the handler returned.
@@ -45,8 +46,12 @@ public final class Saga<I, O> implements Definition {
             throw new IllegalArgumentException(this + ": list at least one action in commits");
         }
         for (Action<?, ?> action : actions) {
-            if (!action.isCompensable()) {
-                throw new IllegalArgumentException(this + ": declare " + action + " as compensable");
+            if (action.appliedBy() != null) {
+                throw new IllegalArgumentException(this + ": " + action.appliedBy() + " uses up what " + action
+                        + " sets aside, so a saga cannot give it back");
+            }
+            if (!action.isCompensable() && !action.isUndoable()) {
+                throw new IllegalArgumentException(this + ": declare " + action + " as compensable or undoable");
             }
         }
     }
@@ -110,9 +115,11 @@ public final class Saga<I, O> implements Definition {
         }
 
         /**
-         * Grants requests for these actions, and their reversal.
+         * Grants requests for these actions, and their reversal. If an action is both compensable and
+         * undoable, its compensation reverses it. The runtime gives back an allocation itself.
          *
-         * @param actions what the handler passes to {@link SagaContext#commit}
+         * @param actions what the handler passes to {@link SagaContext#commit}. An allocation among them has
+         *     no {@linkplain Action.AllocationBuilder#appliedBy action that uses it up}
          * @return this builder
          */
         public Builder<I, O> commits(Action<?, ?>... actions) {
@@ -126,7 +133,7 @@ public final class Saga<I, O> implements Definition {
          * Checks the actions.
          *
          * @return the definition, which later changes to this builder do not affect
-         * @throws IllegalArgumentException if a type has no portable form or an action is not compensable
+         * @throws IllegalArgumentException if a type has no portable form or an action cannot be reversed
          */
         public Saga<I, O> build() {
             return new Saga<>(this);

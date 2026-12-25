@@ -29,6 +29,37 @@ public interface WorkflowContext extends ReadContext {
     <R> Optional<R> read(Workflow<?, R> workflow, String key);
 
     /**
+     * Reads how a saga ended for one row. Like {@link #read(Workflow, String)}, it follows changes and waits
+     * for a result that is not there yet.
+     *
+     * {@snippet :
+     * String state = switch (ctx.read(SELL, order.id()).orElseThrow()) {
+     *     case SagaResult.Succeeded<String>(var receipt) -> "sold: " + receipt;
+     *     case SagaResult.Compensated<String>(var action, var reason) -> action + " refused: " + reason;
+     *     case SagaResult.Blocked<String> blocked -> "needs a person: " + blocked.compensation();
+     * };
+     * }
+     *
+     * @param saga a saga that the definition lists in reads
+     * @param key the key of its row
+     * @param <R> the result if every step went through
+     * @return how it ended, or empty if there is no such row
+     */
+    <R> Optional<SagaResult<R>> read(Saga<?, R> saga, String key);
+
+    /**
+     * Reads how the run of an agent over a view ended for one row. Like {@link #read(Workflow, String)}, it
+     * follows changes and waits for a run that has not ended yet.
+     *
+     * @param agent an agent over a view that the definition lists in reads
+     * @param key the key of its row
+     * @param <R> the final answer
+     * @return how the run ended, or empty if there is no such row
+     * @throws IllegalArgumentException if the agent works on a case. Use {@link #run} for that
+     */
+    <R> Optional<AgentRun<R>> read(Agent<?, R> agent, String key);
+
+    /**
      * Asks a compute for its current answer. An equal question shares the answer, so the compute may not
      * run at all.
      *
@@ -90,6 +121,7 @@ public interface WorkflowContext extends ReadContext {
      * @param <C> the case
      * @param <O> the final answer
      * @return how the first run ended
+     * @throws IllegalArgumentException if the agent works on a view. Use {@link #read(Agent, String)} for that
      * @throws IllegalStateException if a tool of the agent can commit or hold an action
      */
     <C, O> AgentRun<O> freeze(Agent<C, O> agent, C subject, String prompt);
@@ -123,6 +155,7 @@ public interface WorkflowContext extends ReadContext {
      * @param <C> the case
      * @param <O> the final answer
      * @return how the run ended
+     * @throws IllegalArgumentException if the agent works on a view. Use {@link #read(Agent, String)} for that
      */
     <C, O> AgentRun<O> run(Agent<C, O> agent, C subject, String prompt);
 

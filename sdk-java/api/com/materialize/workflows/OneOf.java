@@ -6,9 +6,11 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * Lists the only values that text or an integer can have. An enum does the same with its constants.
+ * Lists the only values that text, an integer, a number or a boolean can have. An enum does the same with
+ * its constants.
  *
- * <p>A field with one value tells the records of a sealed interface apart.
+ * <p>Only the values of the annotated type can be listed. A field with one value tells the records of a
+ * sealed interface apart.
  *
  * {@snippet :
  * public sealed interface Payment {}
@@ -32,4 +34,18 @@ public @interface OneOf {
      * @return the integer values
      */
     long[] integers() default {};
+
+    /**
+     * The values of a {@code double}, which are finite. Zero and negative zero are different values.
+     *
+     * @return the number values
+     */
+    double[] numbers() default {};
+
+    /**
+     * The values of a {@code boolean}.
+     *
+     * @return the boolean values
+     */
+    boolean[] booleans() default {};
 }

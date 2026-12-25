@@ -204,7 +204,9 @@ public final class ApplicationDefinition {
             }
             case Agent<?, ?> agent -> {
                 if (Checks.add(toString(), functions, agent)) {
+                    agent.over().ifPresent(this::add);
                     add(agent.model());
+                    add(agent.grants());
                     for (Tool<?, ?> tool : agent.tools().values()) {
                         add(tool.grants());
                         tool.proposes().ifPresent(this::add);

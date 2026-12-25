@@ -6,6 +6,8 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.function.Function;
 
 /**
  * An {@link ApplicationDefinition} with code for everything that needs it. It is immutable, and several
@@ -172,12 +174,12 @@ public final class Application {
         }
 
         /**
-         * Binds the tools of an agent.
+         * Binds the code of an agent.
          *
          * @param agent an agent of this application
-         * @param <C> the case that it works on
+         * @param <C> the case that it works on, or the row that starts it
          * @param <O> the final answer
-         * @return where to put the code of its tools
+         * @return where to put its tools, its account and, over a view, its prompt
          * @throws IllegalArgumentException if the application does not have this definition
          */
         @SuppressWarnings("unchecked") // The map has the binding of an agent under that agent.
@@ -451,17 +453,51 @@ public final class Application {
     }
 
     /**
-     * The code of the tools of an agent. Bind each one. The order does not matter.
+     * The code of an agent. Set each {@link #tool}, and {@link #prompt} exactly if the agent is over a view.
+     * An {@link #account} is optional. The order does not matter.
      *
-     * @param <C> the case that the agent works on
+     * <p>Each call of a function gets its own copy of the case.
+     *
+     * @param <C> the case that the agent works on, or the row that starts it
      * @param <O> the final answer
      */
     public static final class AgentBinding<C, O> {
         private final Agent<C, O> definition;
         private final Map<String, Agents.BoundTool<C, ?, ?>> tools = new HashMap<>();
+        private Function<C, String> prompt;
+        private Function<C, String> account;
 
         private AgentBinding(Agent<C, O> definition) {
             this.definition = definition;
+        }
+
+        /**
+         * Sets the code that turns a row into the question for the model.
+         *
+         * @param prompt a deterministic function that returns valid Unicode text
+         * @return this binding
+         * @throws IllegalStateException if it is set already or the agent has a case, whose prompt comes with
+         *     each run
+         */
+        public AgentBinding<C, O> prompt(Function<C, String> prompt) {
+            if (definition.over().isEmpty()) {
+                throw new IllegalStateException(definition + ": only an agent over a view has a prompt to bind");
+            }
+            this.prompt = once(definition, "prompt", this.prompt, prompt);
+            return this;
+        }
+
+        /**
+         * Sets the code that says who pays for a run. The rules of the model see it as {@link Turn#account}.
+         * Without it that is the name of the agent.
+         *
+         * @param account a deterministic function that returns valid Unicode text
+         * @return this binding
+         * @throws IllegalStateException if it is set already
+         */
+        public AgentBinding<C, O> account(Function<C, String> account) {
+            this.account = once(definition, "account", this.account, account);
+            return this;
         }
 
         /**
@@ -493,9 +529,16 @@ public final class Application {
                     problems.add(definition + " needs " + tool);
                 }
             }
-            var bound = new Agents.Bound<>(definition, tools);
+            var bound = new Agents.Bound<>(definition, tools, Optional.ofNullable(account));
             String turn = Agents.turn(definition.name());
-            out.put(definition.name(), (host, arguments) -> Agents.run(host, definition, arguments));
+            if (definition.over().isEmpty()) {
+                out.put(definition.name(), (host, arguments) -> Agents.run(host, definition, arguments));
+            } else if (prompt == null) {
+                problems.add(definition + " needs prompt");
+            } else {
+                Function<C, String> question = prompt;
+                out.put(definition.name(), (host, row) -> Agents.follow(host, definition, question, row));
+            }
             out.put(turn, (host, arguments) -> Agents.step(host, bound, arguments));
             out.put(Loops.range(turn), (host, arguments) -> Loops.range(host, turn, arguments));
         }

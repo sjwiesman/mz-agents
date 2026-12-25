@@ -12,6 +12,9 @@ import java.util.Optional;
  *         .build();
  * }
  *
+ * <p>The model reads the {@link Description} of each argument. It can leave out an argument with a
+ * {@link DefaultJson}, and the handler then gets the default.
+ *
  * <p>While a tool runs, it can reach only what it lists, whatever the other tools of the agent have.
  *
  * @param <A> the arguments that the model writes
@@ -27,6 +30,7 @@ public final class Tool<A, R> {
     private final Class<R> result;
     private final ValueType.Struct argumentsType;
     private final ValueType resultType;
+    private final String parameters;
     private final Grants grants;
     private final Optional<Action<R, ?>> proposes;
 
@@ -40,6 +44,7 @@ public final class Tool<A, R> {
         }
         argumentsType = struct;
         resultType = ValueType.of(this + ": result", result);
+        parameters = ModelSchema.parameters(arguments, argumentsType);
         grants = from.grants.build();
         this.proposes = proposes;
     }
@@ -119,7 +124,7 @@ public final class Tool<A, R> {
         return Json.object(
                 "description", Json.quote(proposes.isPresent() ? description + PROPOSAL : description),
                 "name", Json.quote(name),
-                "parameters", Json.schema(argumentsType));
+                "parameters", parameters);
     }
 
     @Override
@@ -182,6 +187,29 @@ public final class Tool<A, R> {
         }
 
         /**
+         * Grants reads of how these sagas ended.
+         *
+         * @param sagas what the handler passes to {@link WorkflowContext#read(Saga, String)}
+         * @return this builder
+         */
+        public Builder<A, R> reads(Saga<?, ?>... sagas) {
+            grants.reads(sagas);
+            return this;
+        }
+
+        /**
+         * Grants reads of the runs of these agents. Each works on the rows of a view.
+         *
+         * @param agents what the handler passes to {@link WorkflowContext#read(Agent, String)}
+         * @return this builder
+         * @throws IllegalArgumentException if an agent works on a case. List that one in agents
+         */
+        public Builder<A, R> reads(Agent<?, ?>... agents) {
+            grants.reads(agents);
+            return this;
+        }
+
+        /**
          * Grants calls of these computes.
          *
          * @param computes what the handler passes to {@link WorkflowContext#call(Compute, Object)}
@@ -219,6 +247,7 @@ public final class Tool<A, R> {
          *
          * @param agents what the handler passes to {@link WorkflowContext#run}
          * @return this builder
+         * @throws IllegalArgumentException if an agent works on a view. List that one in reads
          */
         public Builder<A, R> agents(Agent<?, ?>... agents) {
             grants.calls(agents);

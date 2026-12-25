@@ -286,6 +286,8 @@ public final class ArgumentsTest {
 
         same("{\"id\":\"k\"}", new Named(new Sku("k")), Choice.class);
         same("{\"count\":1,\"id\":2}", new Counted(new Even(2), 1), Choice.class);
+        same("7", new InlineOption(7), InlineChoice.class);
+        same("{\"count\":7}", new PlainOption(7), InlineChoice.class);
 
         fails(INVALID, "text of 1 to 12 characters", () -> Json.read("\"\"", Sku.class));
         fails(INVALID, "text of 1 to 12 characters", () -> Json.write(new Sku(""), Sku.class));
@@ -327,7 +329,6 @@ public final class ArgumentsTest {
         fails(INVALID, "are for records", () -> ValueType.of("x", Constant.class));
         fails(INVALID, "cannot be null too", () -> ValueType.of("x", MaybeNote.class));
         fails(INVALID, "cannot be null too", () -> ValueType.of("x", MaybeAnything.class));
-        fails(INVALID, "cannot be @Inline", () -> ValueType.of("x", InlineChoice.class));
         fails(INVALID, "a row is", () -> ValueType.row("x", OneLine.class));
         fails(INVALID, "JSON cannot tell", () -> ValueType.of("x", Same.class));
     }

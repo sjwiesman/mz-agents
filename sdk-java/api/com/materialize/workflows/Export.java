@@ -70,16 +70,20 @@ final class Export {
     private static com.materialize.workflows.internal.host.Agent.Builder agent(Agent<?, ?> agent) {
         var out = com.materialize.workflows.internal.host.Agent.newBuilder()
                 .setName(agent.name())
-                .setCase(Schemas.schema(agent.subjectType()))
                 .setModel(agent.model().name())
                 .setInstructions(agent.instructions())
                 .setOutput(Schemas.schema(agent.outputType()))
-                .setOutputJsonSchema(Json.schema(agent.outputType()));
+                .setOutputJsonSchema(agent.outputSchema())
+                .addAllMaintain(names(agent.grants().holds()))
+                .addAllCommit(names(agent.grants().actions()));
+        agent.over()
+                .ifPresentOrElse(
+                        view -> out.setOver(view.name()), () -> out.setCase(Schemas.schema(agent.subjectType())));
         for (Tool<?, ?> tool : agent.tools().values()) {
             var described = out.addToolsBuilder()
                     .setName(tool.name())
                     .setDescription(tool.description())
-                    .setParametersJsonSchema(Json.schema(tool.argumentsType()));
+                    .setParametersJsonSchema(ModelSchema.parameters(tool.arguments(), tool.argumentsType()));
             tool.proposes()
                     .ifPresentOrElse(
                             action -> described.setProposes(action.name()),
@@ -92,6 +96,7 @@ final class Export {
                     case "turns" -> limits.setTurns(limit);
                     case "calls" -> limits.setCalls(limit);
                     case "proposals" -> limits.setProposals(limit);
+                    case "request_bytes" -> limits.setRequestBytes(limit);
                     default -> throw new AssertionError(name);
                 }
             });

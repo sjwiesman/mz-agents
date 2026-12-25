@@ -96,6 +96,6 @@ public final class Key {
     private static boolean isInteger(ValueType type) {
         return type == ValueType.Scalar.INTEGER
                 || type instanceof ValueType.Whole
-                || type instanceof ValueType.Literal literal && !literal.isText();
+                || type instanceof ValueType.Literal literal && literal.scalar() == ValueType.Scalar.INTEGER;
     }
 }

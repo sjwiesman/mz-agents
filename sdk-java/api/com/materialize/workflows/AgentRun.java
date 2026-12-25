@@ -16,7 +16,8 @@ import java.util.Optional;
  * }
  * }
  *
- * <p>What the tools committed stands either way.
+ * <p>What the tools committed or held stands either way. An agent over a view publishes its run as the
+ * result of the row.
  *
  * @param <O> the final answer
  */
