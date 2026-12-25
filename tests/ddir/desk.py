@@ -10,6 +10,7 @@ from mz_workflows_runtime.inputs import (
     DECISION,
     Audience,
     CallEnd,
+    CountResult,
     Decision,
     DecisionState,
     DeclarationInput,
@@ -219,11 +220,11 @@ class Desk:
         assert len(found) < 2
         return (Outcome.of(found[0].outcome), found[0].outcome.payload) if found else None
 
-    def count(self, account: str, units: int):
-        """Answer the question the engine asks about a sampled pool."""
+    def count(self, account: str, units: int | None):
+        """Answer the question the engine asks about a sampled pool. None says that the count failed."""
         slot = self.running.pop(account)
         self.pulse("done", slot, ())
-        self.pulse("reports", slot, units)
+        self.pulse("reports", slot, CountResult.FAILED_COUNT() if units is None else CountResult.COUNTED(units))
 
     def pulse(self, *event):
         self.pulses.append(event)

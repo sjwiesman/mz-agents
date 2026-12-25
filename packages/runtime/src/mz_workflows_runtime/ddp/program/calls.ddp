@@ -34,13 +34,17 @@ set rules_saved = current_rules;
 -- calls that make the same request bring the same rules. allocations.ddp uses
 -- the same index.
 --
---   requested_calls   (resource, owner, kind, target) -> ()
+--   rule_index        RequestKey -> Policy
+--   requested_calls   RequestKey -> ()
 --   quoted            applicant -> Policy
-let rule_index = current_rules | map(((o, _), (r, kind, v, policy)) ->
-    ((r, o, kind, v inject Some), policy)) | distinct;
-let requested_calls = offers | map((k : Applicant, offer : Offer) ->
-    ((k.resource, k.owner, offer.request.kind, offer.request.target), ()));
-let quoted = requested_calls | join(rule_index, ((r, owner, _, _), (_, policy)) -> (Applicant { resource = r, owner }, policy));
+let rule_index = current_rules | map(((owner, _), rules : RuleInput) -> (RequestKey {
+    resource = rules.resource, owner, kind = rules.kind, target = rules.target inject Some
+}, rules.policy)) | distinct;
+let requested_calls = offers | map((k : Applicant, offer : Offer) -> (RequestKey {
+    resource = k.resource, owner = k.owner, kind = offer.request.kind, target = offer.request.target
+}, ()));
+let quoted = requested_calls | join(rule_index, (k : RequestKey, (_, policy)) ->
+    (Applicant { resource = k.resource, owner = k.owner }, policy));
 
 -- 2. Who pays for a future undo?
 --
@@ -66,8 +70,10 @@ let quoted = requested_calls | join(rule_index, ((r, owner, _, _), (_, policy)) 
 -- to hold something. Its undo rules wait with it.
 let concluded = (done(id, _) * !unclear(id, _) |- (id, ())) + (settled_doubts | map((id, _) -> (id, ())));
 let undo_quoted = offers | filter((_, offer : Offer) -> (offer.request.kind, () inject Maintain) eq)
-    | map((k : Applicant, offer : Offer) -> ((k.resource, k.owner, () inject Undo, offer.request.target), ()))
-    | join(rule_index, ((r, owner, _, _), (_, policy)) -> (Applicant { resource = r, owner }, policy));
+    | map((k : Applicant, offer : Offer) -> (RequestKey {
+        resource = k.resource, owner = k.owner, kind = () inject Undo, target = offer.request.target
+    }, ()))
+    | join(rule_index, (k : RequestKey, (_, policy)) -> (Applicant { resource = k.resource, owner = k.owner }, policy));
 var undo_started : (AssignmentId, (Text, Policy));
 var undo_rules : (Text, Policy);
 let kept_undo = undo_started | join(concluded, (_, ((r, policy), _)) -> (r, policy))
@@ -87,7 +93,7 @@ let policies = quoted + (undoing | join(undo_now, (_, (k, policy)) -> (k, policy
 --   unruled      applicants for a call without rules
 --   asking       applicant -> () for a call with rules and without a worker
 --   call_since   applicant -> time it first asked, kept while it asks
---   call_line    applicant -> (arrival, deferral, reserve delay)
+--   call_line    applicant -> QueueEntry
 --   call_places  request -> arrival plus deferral
 --   calls_due    requests that hold their place by now
 --
@@ -110,10 +116,11 @@ let arrival_time = newcomers_at - (newcomers_at | delay((_, (_, (t))) -> ((t, 1)
     | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
 let call_times = (call_since(k, t) * asking(k, _) |- (k, t))
     + (newcomers | map((k, _) -> ((), k)) | join(arrival_time, (_, (k, t)) -> (k, t)));
-let call_line = asked | join(call_times, (k, (p : Policy, t)) -> (k, (t, p.defer_ms, p.reserve_ms)));
-let call_places = call_line | map((r, (t, defer, _)) -> (r inject Calling, (t, defer) add));
-let calls_due = call_line | filter((_, (_, _, after)) -> (after, 0) ge)
-    | delay((_, (t, _, after)) -> ((t, after) add)) | map((r, _) -> (r inject Calling, ()));
+let call_line = asked | join(call_times, (k, (p : Policy, arrival)) ->
+    (k, QueueEntry { arrival, defer_ms = p.defer_ms, reserve_ms = p.reserve_ms }));
+let call_places = call_line | map((k, q : QueueEntry) -> (k inject Calling, (q.arrival, q.defer_ms) add));
+let calls_due = call_line(k, QueueEntry { arrival, reserve_ms = Some(after), .. }) |- (k, (arrival, after))
+    | delay((_, (arrival, after)) -> ((arrival, after) add)) | map((k, _) -> (k inject Calling, ()));
 
 -- 4. Who goes ahead?
 --

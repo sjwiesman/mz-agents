@@ -34,7 +34,7 @@ let facts = constants + (sampled | map((a, n) -> (("@", a) append, n))) + (facts
 --   held_amounts   holder -> (account, amount)
 --   later          holder -> postings for the ways it can end
 --   outcomes_now   holder -> (how it ended, optional usage, time)
---   landed         (account, price) -> (units, expiry or zero)
+--   landed         PostingKey -> Posting
 --
 -- At 12 a call that held 60 reports 35. The 60 leaves and the 35 lands.
 -- Nothing is tested again, because the hold already paid for the right to
@@ -52,7 +52,7 @@ let facts = constants + (sampled | map((a, n) -> (("@", a) append, n))) + (facts
 -- A call can also end with an unknown outcome. Count it as done. A carrier that
 -- may have a booking then keeps the load from being booked twice.
 --
---   call_ends     holder -> (event of the posting, how it ended, account, amount)
+--   call_ends     holder -> (event of the posting, how it ended, PostingKey, Posting)
 --   assumed       assignment -> what to post if the call turns out to have failed
 --   corrections   those amounts, once somebody finds out that it did fail
 --
@@ -64,6 +64,19 @@ let facts = constants + (sampled | map((a, n) -> (("@", a) append, n))) + (facts
 --   60 tokens          60         60          .
 --   one booking         1          .         -1
 --   one failure         .          1         +1
+--
+-- A PostingKey is an account and the price its units are worth, which is empty
+-- for units that have none. A rule says how long a posting lasts. Once it lands
+-- that becomes the time it expires, or None if it stays for good. The two are
+-- never in one column. Section 3 gives each kind of posting a collection of its
+-- own, and only the one whose expiry is certain has a delayed copy.
+--
+--   the rule lasts   lands at 12 as      kept in
+--         0          Posting (35, None)      booked, as 35
+--        20          Posting (35, Some 32)   timed, as TimedPosting (35, 32)
+struct PostingKey = { account: Text, rate: Text };
+struct Posting = { units: int, expires: Option(Millis) };
+struct TimedPosting = { units: int, expires: Millis };
 enum Holder = Review Text | Running AssignmentId;
 var held_amounts : (Holder, (Text, int));
 var later : (Holder, Rule);
@@ -78,9 +91,10 @@ let call_ends = later | join(outcomes_now)
         let metered = (rule.rate, "@usage") eq in
         let spent = (rule.units, usage) cap_sum match (None ((estimate, _) -> estimate), Some ((_, n) -> n)) in
         let units = (metered, spent, rule.units) select in
-        (h, (rule.event, event, (rule.name, (metered, "", rule.rate) select),
-         (units, ((rule.lasts, 0) gt, (t, rule.lasts) add, 0) select))));
-var assumed : (AssignmentId, ((Text, Text), (int, Millis)));
+        let expires = ((t, rule.lasts) add, (rule.lasts, 0) gt) branch Option map_variant None (_ -> ()) in
+        (h, (rule.event, event, PostingKey { account = rule.name, rate = (metered, "", rule.rate) select },
+            Posting { units, expires })));
+var assumed : (AssignmentId, (PostingKey, Posting));
 let unclear_ends = call_ends(Running(id), (when, _, k, v)) * unclear(id, _) |- (id, (when, k, v));
 let if_failed = (unclear_ends | filter((_, (when, _, _)) -> (when, "failed") eq) | map((id, (_, k, v)) -> (id, (k, v))))
     - (unclear_ends | filter((_, (when, _, _)) -> (when, "done") eq) | map((id, (_, k, v)) -> (id, (k, v))));
@@ -92,18 +106,17 @@ let landed = (call_ends | filter((_, (when, event, _, _)) -> (when, event) eq) |
 
 -- 3. What are the balances when the cut opens?
 --
---   booked   (account, price) -> units that stay
---   timed    (account, price) -> (units, expiry)
+--   booked   PostingKey -> units that stay
+--   timed    PostingKey -> TimedPosting
 --
 -- The delayed copy removes a posting when its time is up, without a timer in
 -- Python. If the 35 above last 20 milliseconds they are present at 31 and
 -- gone at 32. reconcile takes back units that a new count already reflects.
-var booked : ((Text, Text), int);
-var timed : ((Text, Text), (int, Millis));
-let timed_all = timed + (landed | filter((_, (_, end)) -> (end, 0) gt));
-let timed_open = timed_all - (timed_all | delay((_, (_, end)) -> (end)));
-let booked_open = booked + reconcile
-    + (landed | filter((_, (_, end)) -> (end, 0) eq) | map((k, (n, _)) -> (k, n))) | sum;
+var booked : (PostingKey, int);
+var timed : (PostingKey, TimedPosting);
+let timed_all = timed + (landed(k, Posting { units, expires = Some(expires) }) |- (k, TimedPosting { units, expires }));
+let timed_open = timed_all - (timed_all | delay((_, p : TimedPosting) -> (p.expires)));
+let booked_open = booked + reconcile + (landed(k, Posting { units, expires = None() }) |- (k, units)) | sum;
 
 --   prices     facts that can value a unit
 --   lasting    account -> balance if every hold and window were over
@@ -116,12 +129,13 @@ let booked_open = booked + reconcile
 -- rule that only tests a fact still sees a negative one.
 -- Allocations can last for months, so lasting includes them. The products are
 -- capped as in functions/rules.ddp, so units whose price soars leave no room.
-let units_open = booked_open + (timed_open | map((k, (n, _)) -> (k, n))) | sum | map(((a, rate), n) -> (rate, (a, n)));
+let units_open = booked_open + (timed_open | map((k, p : TimedPosting) -> (k, p.units))) | sum
+    | map((k : PostingKey, n) -> (k.rate, (k.account, n)));
 let prices = facts | filter((_, v) -> (v, 0) ge);
 let value_open = units_open | join(prices, (_, ((a, n), v)) ->
     let room = (2000000000000000, (v, 1) max) div in
     (a, (((n, room neg) max, room) min, v) mul)) | sum;
-let lasting = booked_open | map(((a, rate), n) -> (rate, (a, n)))
+let lasting = booked_open | map((k : PostingKey, n) -> (k.rate, (k.account, n)))
     | join(prices, (_, ((a, n), v)) ->
         let room = (2000000000000000, (v, 1) max) div in
         (a, (((n, room neg) max, room) min, v) mul)) | sum;
@@ -167,16 +181,18 @@ let ruling = call decide {
 
 -- 5. What does the next cut start from?
 --
---   decision_posts      admission, ((account, price), (units, duration))
---   allocation_changes  allocations, ((account, price), units)
+--   decision_posts      admission, PostingKey -> (units, duration)
+--   allocation_changes  allocations, PostingKey -> units
 --   decision_holds      reviews that began, call_holds calls that got a worker
 --
--- Postings of a decision carry the time of the decision.
+-- Postings of a decision count their duration from the time of the decision.
 let stamped_posts = decision_posts | map((k, v) -> ((), (k, v)))
-    | join(decision_time, (_, ((k, (n, lasts)), t)) -> (k, (n, ((lasts, 0) gt, (t, lasts) add, 0) select)));
+    | join(decision_time, (_, ((k, (units, lasts)), t)) ->
+        (k, Posting { units, expires = ((t, lasts) add, (lasts, 0) gt) branch Option map_variant None (_ -> ()) }));
 let booked_close = booked_open + allocation_changes
-    + (stamped_posts | filter((_, (_, end)) -> (end, 0) eq) | map((k, (n, _)) -> (k, n))) | sum;
-let timed_close = timed_open + (stamped_posts | filter((_, (_, end)) -> (end, 0) gt));
+    + (stamped_posts(k, Posting { units, expires = None() }) |- (k, units)) | sum;
+let timed_close = timed_open
+    + (stamped_posts(k, Posting { units, expires = Some(expires) }) |- (k, TimedPosting { units, expires }));
 let amounts_close = open_amounts + decision_holds + call_holds;
 set booked = booked_close;
 set timed = timed_close;
@@ -185,7 +201,7 @@ set later = open_later + decision_endings + call_endings;
 
 -- 6. What can everyone else see?
 --
---   pools      source -> (measure, account prefix, field prefix)
+--   pools      source -> PoolBinding
 --   balances   (measure, account) -> amount
 --
 -- This is the state after the cut, so a reader never sees a decision without
@@ -196,12 +212,20 @@ set later = open_later + decision_endings + call_endings;
 --   seats/43     100      .       .      .     nobody has asked yet
 --   strikes/A     .       .       2      .     a counter has no limit
 --   euros/B       50     -1       .      .     bridge.sql hides the pool
-let pools = input "pools" : (Text, (Text, Text, Text));
+--
+-- A PoolBinding says which field of a view gives a pool its limit or its price.
+-- Both prefixes end just before the key that a row of the view supplies.
+--
+--   measure   account_prefix   field_prefix    row 42 of view desks
+--   limit     seats/           desks.seats/    limit of seats/42
+struct PoolBinding = { measure: Text, account_prefix: Text, field_prefix: Text };
+let pools = input "pools" : (Text, PoolBinding);
 let from_views = ready
-    | join(pools, (_, ((k, _), (measure, account, field))) -> ((field, k) append, (measure, (account, k) append)))
+    | join(pools, (_, ((k, _), b : PoolBinding)) ->
+        ((b.field_prefix, k) append, (b.measure, (b.account_prefix, k) append)))
     | join(facts, (_, (key, n)) -> (key, n));
-let units_close = booked_close + (timed_close | map((k, (n, _)) -> (k, n))) | sum
-    | map(((a, rate), n) -> (rate, (a, n)));
+let units_close = booked_close + (timed_close | map((k, p : TimedPosting) -> (k, p.units))) | sum
+    | map((k : PostingKey, n) -> (k.rate, (k.account, n)));
 let held_close = amounts_close | map((_, (a, n)) -> (a, n)) | filter((_, n) -> (n, 0) gt) | sum;
 let used_close = held_close + (units_close | join(prices, (_, ((a, n), v)) ->
     let room = (2000000000000000, (v, 1) max) div in

@@ -190,14 +190,18 @@ let branches = parts(b, Branch(v)) |- (b, v);
 -- confirmed gone. A source that is loading confirms nothing.
 --
 --   waiting_since   owner -> time of its first bid
---   bid_line        bid -> (arrival, deferral, reserve delay)
+--   bid_line        bid -> QueueEntry
+--
+-- A bid without rules never has to wait. It takes the place of its arrival.
 var waiting_since : (Owner, Millis);
 let bidders = entries | map((b, v : Entry) -> (v.owner, b)) | distinct;
 let first_bids = bidders(o, b) * !waiting_since(o, _) |- (o, b) | map((o, b : Bid) -> (o, b.at)) | distinct;
 let bidding_since = waiting_since + first_bids;
 let bid_since = bidders | join(bidding_since, (_, (b, t)) -> (b, t));
-let bid_line = (bid_since | join(policies_asked, (b, (t, p : Policy)) -> (b, (t, p.defer_ms, p.reserve_ms))))
-    + (bid_since(b, t) * !policies_asked(b, _) |- (b, (t, 0, 0)));
+let bid_line = (bid_since | join(policies_asked, (b, (arrival, p : Policy)) ->
+        (b, QueueEntry { arrival, defer_ms = p.defer_ms, reserve_ms = p.reserve_ms })))
+    + (bid_since(b, arrival) * !policies_asked(b, _) |- (b, arrival)
+        | map((b, arrival) -> (b, QueueEntry { arrival, defer_ms = 0, reserve_ms = 0 inject Some })));
 let still_here = (bidding_since(o, _) * ?present(o, _) |- (o, ()))
     + (bidding_since | map((o : Owner, _) -> (o.workflow, o)) | join(blocked_drivers, (_, (o, _)) -> (o, ()))) | distinct;
 set waiting_since = bidding_since(o, t) * ?still_here(o, _) * !bound_drivers(o, _) |- (o, t);
@@ -320,6 +324,7 @@ let possible = contenders(b, ()) * !conflicts(b, _) |- (b, ());
 --   overdue          bids whose deadline has come
 --   decision_line    request -> arrival plus deferral
 --   decision_rules   request -> one of its rules
+--   bids_due         requests that hold their place by now
 --   left_bids        bids that wait for a rule or a price
 --
 -- At its deadline a bid trades its rules for one that always fails. It is
@@ -330,9 +335,9 @@ let decision_rules = (policies_asked(b, policy) * possible(b, _) * !overdue(b, _
     + (possible(b, _) * overdue(b, _) |- (b, ()) | map((b, _) -> (b inject Proposed,
         Rule { part = 0, condition = 0, name = "", units = 1, event = "refuse", rate = "", lasts = 0 })));
 let possible_line = bid_line(b, v) * possible(b, _) |- (b, v);
-let decision_line = possible_line | map((b, (t, defer, _)) -> (b inject Proposed, (t, defer) add));
-let bids_due = possible_line | filter((_, (_, _, after)) -> (after, 0) ge)
-    | delay((_, (t, _, after)) -> ((t, after) add)) | map((b, _) -> (b inject Proposed, ()));
+let decision_line = possible_line | map((b, q : QueueEntry) -> (b inject Proposed, (q.arrival, q.defer_ms) add));
+let bids_due = possible_line(b, QueueEntry { arrival, reserve_ms = Some(after), .. }) |- (b, (arrival, after))
+    | delay((_, (arrival, after)) -> ((arrival, after) add)) | map((b, _) -> (b inject Proposed, ()));
 let paying = ruling::granted(Proposed(b), _) |- (b, ());
 let losses = ruling::refused(Proposed(b), _) |- (b, ());
 let unpriced_bids = ruling::unknown(Proposed(b), _) |- (b, ());
@@ -352,7 +357,7 @@ let decision_time = decided_at - (decided_at | delay((_, (_, (t))) -> ((t, 1) ad
 --   paid_entries       winning business keys whose rules pass
 --   pending_entries    those that wait for a vote, as (admission, success, Review)
 --   pending_ids        request -> admission awaiting review
---   decision_posts     ((account, price), (units, duration)) that count now
+--   decision_posts     PostingKey -> (units, duration) that count now
 --   decision_holds     admission -> (account, amount) held until the vote
 --   decision_endings   admission -> postings for the ways it can end
 --
@@ -366,7 +371,7 @@ let happened = (paying | map((b, _) -> ((b inject Proposed, (0, 0)), ())))
 let decision_posts = terms::postings
     | filter((_, (rule : Rule, _)) -> ((rule.event, "grant") eq, (rule.event, "refuse") eq) any)
     | map((p, (rule : Rule, _)) -> ((p, ((rule.event, "grant") eq, (0, 0), (2, rule.condition)) select),
-        ((rule.name, rule.rate), (rule.units, rule.lasts))))
+        (PostingKey { account = rule.name, rate = rule.rate }, (rule.units, rule.lasts))))
     | join(happened, (_, (post, _)) -> post);
 let decision_holds = terms::postings | filter((_, (rule : Rule, _)) -> (rule.event, "held") eq)
     | join(pending_ids, (_, ((rule : Rule, n), h)) -> (h, (rule.name, n)));

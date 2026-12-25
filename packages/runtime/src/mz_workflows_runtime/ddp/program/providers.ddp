@@ -259,13 +259,14 @@ let undo = removed | map(((owner, r), (name, key, hold : PreviousHold)) ->
 -- receipt that nobody has.
 let candidates_for_service = create + replace_hold + promote + undo;
 let proposals_for_service = candidates_for_service(r, offer) * !open_doubts(r, _) |- (r, offer);
-let failure_keys = failures | map((r, record : Record) ->
-    ((r, record.owner, record.request.kind, record.request.target), record.outcome));
+let failure_keys = failures | map((resource, record : Record) -> (RequestKey {
+    resource, owner = record.owner, kind = record.request.kind, target = record.request.target
+}, record.outcome));
 let denied = failure_keys | map((key, _) -> (key, ())) | distinct;
 let unfit = failure_keys(key, Unfit(_)) |- (key, ()) | distinct;
 
 --   proposals_for_service   resource -> candidate Offer
---   denied                  (resource, owner, kind, target) -> ()
+--   denied                  RequestKey -> ()
 --   unfit                   the same if a rule refused it
 --   indexed                 same key -> the candidate
 --   open_offers             action name -> (applicant, Offer without a refusal)
@@ -275,13 +276,16 @@ let unfit = failure_keys(key, Unfit(_)) |- (key, ()) | distinct;
 -- is not final. Its owner wants it whenever it fits. A provider that refuses
 -- one has the last word.
 struct Applicant = { resource: Text, owner: Owner };
-let indexed = proposals_for_service | map((r, offer : Offer) ->
-    ((r, offer.owner, offer.request.kind, offer.request.target), offer));
+let indexed = proposals_for_service | map((resource, offer : Offer) -> (RequestKey {
+    resource, owner = offer.owner, kind = offer.request.kind, target = offer.request.target
+}, offer));
 let open_offers = indexed(key, offer) * !denied(key, _) |- (key, offer)
-    | map(((r, owner, _, _), offer : Offer) -> (offer.request.name, (Applicant { resource = r, owner }, offer)));
+    | map((k : RequestKey, offer : Offer) ->
+        (offer.request.name, (Applicant { resource = k.resource, owner = k.owner }, offer)));
 let refused_holds = indexed(key, offer) * unfit(key, _) |- (key, offer)
-    | filter(((_, _, kind, _), _) -> (kind, () inject Maintain) eq)
-    | map(((r, owner, _, _), offer : Offer) -> (offer.request.name, (Applicant { resource = r, owner }, offer)));
+    | filter((k : RequestKey, _) -> (k.kind, () inject Maintain) eq)
+    | map((k : RequestKey, offer : Offer) ->
+        (offer.request.name, (Applicant { resource = k.resource, owner = k.owner }, offer)));
 
 -- Local action names come from deployment. allocations.ddp settles those
 -- inside DDIR. All others go to a provider.

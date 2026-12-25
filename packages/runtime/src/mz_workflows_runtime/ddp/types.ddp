@@ -176,10 +176,12 @@ type Json = Text;
 --
 --   (0, 0) branch Option map_variant None (_ -> ())      None : Option(int)
 --
--- A struct cannot declare an Option whose payload contains another Option,
--- even inside a struct or tuple. The parser gives both the same internal name
--- and refuses the program. Declare an enum for the inner one. Options side by
--- side are fine.
+-- The payload of an Option can contain another Option, directly or inside a
+-- struct. If a struct or an enum declares such a field, the inner shape needs a
+-- name first. Any enum above it whose variants have the same payloads will do,
+-- even if no rule uses it. CountResult below gives one to Option(int). Without
+-- it the parser gives both options the same internal name and refuses the
+-- program. Options side by side need no name.
 
 -- 2. Which changes belong together?
 --
@@ -245,6 +247,15 @@ enum Guard = RowRevision RowKey | Readiness Text;
 -- has two partitions. A purchase from (pallets, East) cannot use space in
 -- (pallets, West).
 struct Partition = { pool: Text, key: Text };
+
+-- Asking for that amount can fail. A failure says nothing about the stock and
+-- differs from a reliable count of zero. samples.ddp decides what each one means
+-- for the purchases that are waiting for a count.
+--
+--   variant       lane   payload   the provider
+--   FailedCount      0   ()        refused, or gave a number that rules cannot use
+--   Counted          1   units     counted this many, perhaps none
+enum CountResult = FailedCount | Counted int;
 
 -- A question names a function and what it was asked. The workflow's
 -- top-level call is the root. Its argument is the driver row, which can
@@ -321,6 +332,31 @@ enum Operation = Observe | Maintain | Commit | Promote | Undo | Sample | Lookup;
 enum Audience = Shared | Private Owner;
 struct ReceiptKey = { resource: Text, target: Text, kind: Operation, audience: Audience };
 struct Answer = { operation: Text, outcome: Outcome, acquired_by: Option(Owner) };
+
+-- Which rules belong to a request, and has it been refused before?
+--
+-- A RequestKey says exactly what one owner asked for. The rules of a declaration
+-- and an earlier refusal apply to an offer only if all four fields match. An undo
+-- has no target, so its key has None there.
+--
+--   (stock/West, A17, Maintain, Some 2)   the rules for holding two units
+--   (stock/West, A17, Maintain, Some 3)   another request, with rules of its own
+--   (stock/West, A17, Undo, None)         giving back whatever A17 holds
+struct RequestKey = { resource: Text, owner: Owner, kind: Operation, target: Option(Json) };
+
+-- Where does a request stand in line?
+--
+-- Its place is its arrival plus the deferral that its rules chose. A request
+-- that waits can also hold its place, which keeps later ones from taking the
+-- room it needs. reserve_ms says how long after the arrival that starts.
+--
+--   arrival   defer_ms   reserve_ms   place   holds it
+--      7          0      Some 0          7    from 7 on, at once
+--      7          5      Some 20        12    from 27 on
+--      7          0      None            7    never, so others may pass it for good
+--
+-- The arrival stays the same when a request is tried again.
+struct QueueEntry = { arrival: Millis, defer_ms: Millis, reserve_ms: Option(Millis) };
 
 -- How does work get out of DDIR?
 --

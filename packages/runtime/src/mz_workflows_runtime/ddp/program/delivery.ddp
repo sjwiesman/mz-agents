@@ -170,21 +170,21 @@ let external = completed_orders | map((r, (record, _, _, _)) -> (r, record))
 
 -- 5. Return counts to the warehouse rules.
 --
---   returned_counts  assignment -> (resource, offer, amount)
---   reports          assignment -> (resource, partition, amount, expiry)
+--   returned_counts  assignment -> (resource, offer, CountResult)
+--   reports          assignment -> (resource, partition, CountResult, expiry)
 --
 -- A count taken by the worker assigned at 7 may overlap a purchase. Keep
 -- the original pin for samples.ddp to test that overlap. Its lifetime starts
 -- at 12 just like that of a successful observation.
 --
--- counts_in gives only the assignment and amount. A worker cannot redirect
--- the observation to a different partition by returning a different key.
-let counts_in = input "reports" : (AssignmentId, int);
-let returned_counts = counts_in(id, n) * authorized(id, (_, (r, offer))) * done(id, _)
-    |- (id, (r, offer, n));
-let reports = returned_counts(id, (r, Offer { request = Request { ttl = Some(ttl), .. }, context = Sampling(partition), .. }, n))
-        |- ((), (id, r, partition, n, ttl))
-    | join(reply_time, (_, ((id, r, k, n, ttl), t)) -> (id, (r, k, n, (t, ttl) add)));
+-- counts_in gives only the assignment and its CountResult. A worker cannot
+-- redirect the observation to a different partition by returning a different key.
+let counts_in = input "reports" : (AssignmentId, CountResult);
+let returned_counts = counts_in(id, result) * authorized(id, (_, (r, offer))) * done(id, _)
+    |- (id, (r, offer, result));
+let reports = returned_counts(id, (r, Offer { request = Request { ttl = Some(ttl), .. }, context = Sampling(partition), .. }, result))
+        |- ((), (id, r, partition, result, ttl))
+    | join(reply_time, (_, ((id, r, k, result, ttl), t)) -> (id, (r, k, result, (t, ttl) add)));
 
 -- 6. What will a reader of history see?
 --

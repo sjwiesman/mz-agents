@@ -57,10 +57,10 @@
 --
 -- The empty name is a fact that is always 1, which turns a constant into one
 -- more term. The policy also gives the place in line. It defers the arrival,
--- and says how long to wait before holding a place. A reserve delay of -1
--- means never.
+-- and says how long to wait before holding a place. None never holds one and
+-- Some 0 holds it at once, see QueueEntry in types.ddp.
 struct Rule = { part: int, condition: int, name: Text, units: int, event: Text, rate: Text, lasts: Millis };
-struct Policy = { defer_ms: Millis, reserve_ms: Millis, terms: List(Rule) };
+struct Policy = { defer_ms: Millis, reserve_ms: Option(Millis), terms: List(Rule) };
 struct RuleInput = { resource: Text, kind: Operation, target: Json, policy: Policy };
 
 -- Turn the rules into the inputs of decide.
