@@ -6,6 +6,7 @@ the same answers. Each test also states the outcome that it is about.
 
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
+from importlib import import_module
 from typing import Any
 
 import pytest
@@ -489,6 +490,111 @@ def test_a_compute_does_not_run_inside_the_tool_that_calls_it(worker):
     assert run.facts[-1] == fetched("support", 1)
     left = run.answer(pb.Answer(result=RECEIPT))
     assert left == Left({"purchase/o1/pen": commit(PEN, result=RECEIPT)})
+
+
+# Tools of a generated agent step
+
+STEP = '[0,"0","null"]'
+RANGE = '[0,2,"0","null"]'
+
+
+@pytest.fixture
+def agent(host, engines) -> Generator[Exchange]:
+    """An agent with a tool that runs a loop, one that commits and one that proposes. `support` runs the loop too."""
+    expansion = import_module("mz_workflows_host.expansion_pb2")
+    text = schema.Schema(root=schema.Type(text=schema.Text()))
+    spec = application()
+    next(fn for fn in spec.functions if fn.name == "support").calls.append("climb")
+
+    def tool(name: str, **fields: Any) -> Any:
+        return expansion.Tool(name=name, description="Do it.", parameters_json_schema="{}", **fields)
+
+    buyer = expansion.Agent(
+        name="buyer",
+        case=text,
+        model="planner",
+        output=text,
+        output_json_schema="{}",
+        tools=[
+            tool("walk", grants=expansion.Grants(calls=["climb"])),
+            tool("buy", grants=expansion.Grants(commit=["purchase"])),
+            tool("suggest", proposes="purchase"),
+        ],
+    )
+    request = expansion.Expansion(
+        application=spec,
+        models=[expansion.Model(name="planner", version="1")],
+        loops=[expansion.Loop(name="climb", state=text, inputs=text)],
+        agents=[buyer],
+    )
+    native, wasm = (engine.expand(request.SerializeToString()) for engine in engines)
+    assert native == wasm
+    built = host.BuildResult.FromString(native)
+    assert not built.error, built.error
+    exchange = Exchange(host, engines, built.artifact)
+    try:
+        yield exchange
+    finally:
+        exchange.close()
+
+
+def entry(token: int, name: str, **grants: Any) -> dict[str, Any]:
+    return {"token": token, "function": app_pb.Function(name=name, **grants).SerializeToString()}
+
+
+def test_a_generated_tool_can_run_the_ranges_of_its_loop(agent):
+    """The host names only the loop. The artifact adds the range."""
+    token = start(agent, "buyer$turn", args="{}")
+    agent.step("resume", enter_tool=entry(token, "walk", calls=["climb"]))
+    reached = '[true,1,"0"]'
+    for position, (fn, args) in enumerate([("climb$range", RANGE), ("climb", STEP)], 1):
+        lookup = pb.Fact(lookup=pb.Lookup(caller="buyer$turn", fn=fn, args=args))
+        asked = frame(10, batch=pb.Batch(first=position, facts=[lookup]))
+        agent.step("await_reply", asked, call={"token": token, "fn": fn, "args": args})
+        found = pb.Found(result=reached, reference=pb.Reference(position=position, occurrence="1"))
+        assert agent.step("resume", frame=frame(10, found=found)).value == reached
+    assert agent.step("resume", leave_tool={"token": token}).HasField("left")
+
+
+def test_a_generated_tool_has_only_the_grants_of_its_name(agent):
+    """The step has the grants of every tool, and the host cannot lend one tool those of another."""
+    token = start(agent, "buyer$turn", args="{}")
+    wider: list[tuple[str, dict[str, list[str]]]] = [
+        ("walk", {"calls": ["climb"], "commit": ["purchase"]}),
+        ("walk", {"observes": ["planner"]}),
+        ("buy", {"calls": ["climb"], "commit": ["purchase"]}),
+        ("suggest", {"commit": ["purchase"]}),
+        ("other", {}),
+    ]
+    for name, grants in wider:
+        reject(agent, "CODE_NOT_GRANTED", enter_tool=entry(token, name, **grants))
+
+    purchase = {"declare": {"token": token, "action": "purchase", "target": PEN}}
+    climb = {"call": {"token": token, "fn": "climb$range", "args": RANGE}}
+    own: list[tuple[str, dict[str, list[str]], list[dict[str, Any]]]] = [
+        ("walk", {"calls": ["climb"]}, [purchase]),
+        ("buy", {"commit": ["purchase"]}, [climb]),
+        ("suggest", {}, [purchase, climb]),
+    ]
+    for name, grants, denied in own:
+        agent.step("resume", enter_tool=entry(token, name, **grants))
+        for operation in denied:
+            reject(agent, "CODE_NOT_GRANTED", **operation)
+        agent.step("resume", leave_tool={"token": token})
+
+    agent.step("resume", enter_tool=entry(token, "buy", commit=["purchase"]))
+    assert agent.step("resume", **purchase).HasField("handle")
+
+
+def test_a_tool_of_an_ordinary_function_has_what_the_host_lists(agent):
+    token = start(agent, "support", args="{}")
+    climb = {"token": token, "fn": "climb$range", "args": RANGE}
+    agent.step("resume", enter_tool=entry(token, "walk", calls=["climb"]))
+    reject(agent, "CODE_NOT_GRANTED", call=climb)
+    agent.step("resume", leave_tool={"token": token})
+    agent.step("resume", enter_tool=entry(token, "walk", calls=["climb", "climb$range"]))
+    lookup = pb.Fact(lookup=pb.Lookup(caller="support", fn="climb$range", args=RANGE))
+    agent.step("await_reply", frame(10, batch=pb.Batch(first=1, facts=[lookup])), call=climb)
 
 
 # Compensation

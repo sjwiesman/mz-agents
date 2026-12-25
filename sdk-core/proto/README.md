@@ -130,7 +130,11 @@ or `error`. The fixture format omits empty optional fields. The host keeps JSON 
   a callback. Replay the declarations to obtain fresh handles on a new assignment.
 - [Agent events](../../tests/conformance/agent.json) request model turns, tool calls, output
   checks and proposals. The host resolves each name to local code. A tool starts with `EnterTool`,
-  a serialized contract Function for its grants and the effects from earlier turns.
+  a serialized contract Function with its name and grants, and the effects from earlier turns.
+  In a generated agent step the name selects the grants that the artifact lists for that tool. These
+  apply while it runs and include `climb$range` for a tool that calls the loop `climb`. An unknown
+  name or a grant beyond the list gets `CODE_NOT_GRANTED`. In any other function the tool has exactly
+  the grants that the host sends, and the function has to cover them.
   `Declare` returns an existing handle for an equal request. A conflicting request gets
   `CODE_DECLINED` and makes no new declaration. `LeaveTool` collects outstanding answers before
   returning `Resume.left`. Report those effects, including unknowns, with the tool result.

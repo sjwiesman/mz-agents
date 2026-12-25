@@ -11,14 +11,19 @@
 //! ```
 //!
 //! The host keeps the effects with the run and passes them to its next tool.
+//!
+//! For a generated agent step the artifact lists the grants of each tool. The host names the tool, and
+//! the grants in the artifact count. They include `climb$range` for a tool that calls the loop `climb`.
 
 use alloc::{
     collections::BTreeMap,
     format,
     string::{String, ToString},
+    vec::Vec,
 };
 
 use prost::Message as _;
+use serde::Deserialize as _;
 
 use super::effects::MAX_GROUP;
 use super::{Invocation, Scope, top};
@@ -28,7 +33,7 @@ use crate::proto::mz_workflows::host::{
 };
 use crate::proto::mz_workflows_contracts::Function;
 use crate::proto::mz_workflows_contracts::protocol::{Declaration, answer::Terminal};
-use crate::{Error, invalid, not_granted, unexpected};
+use crate::{Error, invalid, not_granted, unexpected, values};
 
 /// What makes two requests for a key equal.
 #[derive(PartialEq, Eq)]
@@ -155,7 +160,18 @@ impl Invocation {
         }
         let grants = Function::decode(enter.function.as_slice())
             .map_err(|_| invalid("the tool is not a function"))?;
-        check_grants(app, &scope.asked.function, &grants)?;
+        let step = &scope.asked.function;
+        let grants = match registered(step, &grants.name)? {
+            Some(tool) => {
+                check_grants(app, step, &tool)?;
+                check_grants(app, &tool, &grants)?;
+                tool
+            }
+            None => {
+                check_grants(app, step, &grants)?;
+                grants
+            }
+        };
         let effects = enter.effects.into_iter();
         let effects = effects
             .map(|(key, known)| Some((key, remembered(known)?)))
@@ -231,6 +247,38 @@ impl Scope {
             ..Default::default()
         })
     }
+}
+
+/// The grants that the artifact lists for a tool of a generated agent step, with the ranges of its loops.
+///
+/// None means that the step is not generated, so only the grants of its function bound the tool.
+fn registered(step: &Function, name: &str) -> Result<Option<Function>, Error> {
+    if step.settings.is_empty() {
+        return Ok(None);
+    }
+    let settings = values::parse(&step.settings)
+        .map_err(|_| invalid("the settings of the step are not JSON"))?;
+    // The body is null for a loop. For an agent, `generated` puts the grants by tool at this place.
+    let Some(tools) = settings["body"][5].as_object() else {
+        return Ok(None);
+    };
+    let tool = tools
+        .get(name)
+        .ok_or_else(|| not_granted("the agent does not declare this tool"))?;
+    let list = |grant: &str| {
+        Vec::<String>::deserialize(&tool[grant])
+            .map_err(|_| invalid("the settings of the step have no valid grants for the tool"))
+    };
+    Ok(Some(Function {
+        name: name.into(),
+        views: list("views")?,
+        outputs: list("outputs")?,
+        calls: list("calls")?,
+        observes: list("observes")?,
+        maintain: list("maintain")?,
+        commit: list("commit")?,
+        ..Default::default()
+    }))
 }
 
 /// A tool has no more than its step has, and it lists every action of what it calls.
