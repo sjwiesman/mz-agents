@@ -19,7 +19,6 @@ BLOCKED = [
     "greenlet",
     "mz_workflows_host",
     "mz_workflows",
-    "mz_workflows_core",
     "pydantic",
     "tests",
 ]

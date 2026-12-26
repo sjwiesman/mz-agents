@@ -19,7 +19,7 @@ MZ_URL = os.environ.get("MZ_URL", DEFAULT_URL)
 @pytest.fixture(scope="session")
 def mz() -> str:
     """The Materialize URL, once it is known to be reachable."""
-    # The tests of the contracts and the core run where no database driver is installed.
+    # The contract tests run where no database driver is installed.
     import psycopg
 
     try:

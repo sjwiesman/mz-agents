@@ -37,9 +37,9 @@ The worker flushes before a dependent request, at 64 facts, around 64 KiB or at 
 
 ## The worker's core
 
-The [core](../packages/core/src/mz_workflows_core/invocation.py) is the part of a worker that is the same in every language. It is a state machine over the application, canonical JSON and protocol messages. It orders and batches facts, keeps the call stack, checks grants, remembers reads and answers, groups waits and decides how each call ends. It runs no user code and does no I/O.
+The [Rust core](../sdk-core/core/src/invocation.rs) is the part of a worker that is the same in every language. It is a state machine over the application, canonical JSON and protocol messages. It orders and batches facts, keeps the call stack, checks grants, remembers reads and answers, groups waits and decides how each call ends. It runs no user code and does no I/O.
 
-A binding calls a command for each request of the user's code. The command returns an [event](../packages/core/src/mz_workflows_core/events.py), or nothing if the runtime has to answer first. The binding then sends every staged batch and passes the reply back. [The Python binding](../src/mz_workflows/sdk/worker.py) owns the user's functions, types and policies, the greenlet that lets `ctx.read` wait, and the WebSocket. After an error or a cancellation it closes the core, so user code that unwinds cannot send anything more.
+For each request, the binding passes an [input](../sdk-core/proto/host.proto) to the core. The core returns the frames to send and the next operation for the binding. The binding sends the frames in order, then runs the indicated callback or waits for a reply. [The Python binding](../src/mz_workflows/sdk/worker.py) owns the user's functions, types and policies, the greenlet that lets `ctx.read` wait, and the WebSocket. After an error or a cancellation it closes the core, so user code that unwinds cannot send anything more.
 
 The core also owns each suspension. Once a call has to stop, the core accepts only the command that suspends it, for the original reason. User code that catches the exception of the binding cannot declare more work or return a result instead. An unknown outcome does not stop a call by itself, so user code can catch `EffectUnknown` and go on.
 

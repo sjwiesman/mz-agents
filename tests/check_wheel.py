@@ -18,7 +18,6 @@ PACKAGES = {
         [
             "mz_workflows_host",
             "mz_workflows",
-            "mz_workflows_core",
             "mz_workflows_runtime",
             "greenlet",
             "psycopg",
@@ -26,22 +25,16 @@ PACKAGES = {
             "websockets",
         ],
     ),
-    "core": (
-        ["packages/core/src/mz_workflows_core"],
-        [],
-        ["mz_workflows_host", "mz_workflows", "mz_workflows_runtime", "greenlet", "psycopg", "pydantic", "websockets"],
-    ),
     "runtime": (
         ["packages/runtime/src/mz_workflows_runtime"],
         ["mz-workflows"],
-        ["mz_workflows_host", "mz_workflows", "mz_workflows_core", "greenlet", "pydantic"],
+        ["mz_workflows_host", "mz_workflows", "greenlet", "pydantic"],
     ),
     "native": (
         ["sdk-core/python/mz_workflows_host"],
         [],
         [
             "mz_workflows",
-            "mz_workflows_core",
             "mz_workflows_runtime",
             "greenlet",
             "grpc_tools",
@@ -53,7 +46,7 @@ PACKAGES = {
     "sdk": (
         ["src/mz_workflows"],
         ["mz-workflows-sdk"],
-        ["mz_workflows_core", "mz_workflows_runtime", "anthropic", "grpc_tools", "openai", "psycopg"],
+        ["mz_workflows_runtime", "anthropic", "grpc_tools", "openai", "psycopg"],
     ),
 }
 # Importing these without their extra raises ImportError.

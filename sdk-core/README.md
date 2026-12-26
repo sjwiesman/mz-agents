@@ -11,7 +11,7 @@ This is the core that every SDK runs. It checks and encodes artifacts, orders fa
 | [tests](tests/) | Comparisons of native and Wasm |
 | [example-c](example-c/README.md) | A host in C for one recorded job, without a socket |
 
-The Python SDK is [src/mz_workflows](../src/mz_workflows/). It has the whole Python API and an async worker, and uses the extension of `python/`. The [Java SDK](../sdk-java/README.md) calls the C ABI, and the [TypeScript SDK](../sdk-typescript/README.md) calls the same functions in the Wasm module. [SDK parity](../docs/sdk-parity.md) compares what they offer. The Python package [packages/core](../packages/core/) is a [reference for tests](../docs/conformance.md#the-reference-core), and no SDK uses it.
+The Python SDK is [src/mz_workflows](../src/mz_workflows/). It has the whole Python API and an async worker, and uses the extension of `python/`. The [Java SDK](../sdk-java/README.md) calls the C ABI, and the [TypeScript SDK](../sdk-typescript/README.md) calls the same functions in the Wasm module. [SDK parity](../docs/sdk-parity.md) compares what they offer.
 
 ## Check a change
 
@@ -33,14 +33,14 @@ scripts/gen_proto.sh
 | [test_parity.py](tests/test_parity.py) | Registration, nested reads, repeated calls, assignment changes, stale tokens, cancellation and buffer lifetime |
 | [test_effects.py](tests/test_effects.py) | Provider assignments, grouped waits, policies, timeouts, missing receipts, unknown outcomes and frozen calls |
 | [test_decisions.py](tests/test_decisions.py) | Clocks, timers, proposals and reviews |
-| [test_tools.py](tests/test_tools.py) | The grants and remembered requests of a tool, and compensation. It compares them with the Python reference |
+| [test_tools.py](tests/test_tools.py) | The grants and remembered requests of a tool, and compensation |
 | [test_plans.py](tests/test_plans.py) | Loops, sagas and agents, from the shared vectors |
 | [test_expansion.py](tests/test_expansion.py), [test_rules.py](tests/test_rules.py) | Generated declarations and logical rules |
 | [test_values.py](tests/test_values.py) | Canonical text, validation and keys, from the shared contract cases |
 | [test_model_plan.py](tests/test_model_plan.py) | Requests, responses, statuses, usage and token bounds for Claude and OpenAI |
 | [test_resilience.py](tests/test_resilience.py) | Fuzzed input to the C ABI, Wasm and the Python extension |
 
-The tests give the same bytes to both builds and compare what they answer. They fail if a build is missing. [Conformance vectors](../docs/conformance.md#what-checks-the-rust-core) says which shared files Rust replays and which it does not.
+The tests give the same bytes to both builds and compare what they answer. They fail if a build is missing. The [conformance guide](../docs/conformance.md#what-checks-the-rust-core) lists each shared fixture and the tests that consume it.
 
 To stress session cleanup, run the following after building both targets. It cancels sessions at every step and also completes them, and asserts that Wasm linear memory keeps its size after warmup. This measures growth at the module boundary. A native heap profiler is still needed for a full leak check.
 

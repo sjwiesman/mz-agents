@@ -71,7 +71,6 @@ Only `mz-workflows-sdk` imports your code. `mz-workflows` needs the artifact and
 | [`mz-workflows-host`](sdk-core/python/) | PyO3 extension with the shared Rust core, used by `mz-workflows` | Contracts |
 | [`com.materialize:workflows`](sdk-java/) | Java 27 SDK with a platform jar | Shared core via FFM |
 | [`@materialize/workflows`](sdk-typescript/) | TypeScript SDK for Node 24.2 or later | Shared core as a Wasm module |
-| [`mz-workflows-core`](packages/core/) | Python reference implementation for conformance tests only | Contracts |
 | [`mz-workflows-contracts`](packages/contracts/) | The [artifact](docs/contracts.md) and the [worker protocol](docs/protocol.md) | |
 
 Java applications start with the [Java guide](sdk-java/README.md), and TypeScript applications with the [TypeScript guide](sdk-typescript/README.md). [SDK parity](docs/sdk-parity.md) compares them with Python. Each SDK owns the network connection and executes user code, and the shared [Rust core](sdk-core/README.md) accepts and returns bytes. To write an SDK in another language, follow the [binding guide](docs/sdk-core.md#write-a-binding).

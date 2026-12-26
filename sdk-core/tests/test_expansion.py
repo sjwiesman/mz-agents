@@ -19,8 +19,7 @@ from mz_workflows.agents.testing import Scripted
 from mz_workflows.sdk.schemas import wire
 from mz_workflows_contracts import application_id, application_pb2 as pb, decode_application
 from mz_workflows_host import expansion_pb2 as expansion
-from tests.conformance.replay import fixture, result
-from tests.conformance.test_registration import Order, Plan, application, concise, selected
+from tests.conformance.test_registration import Order, Plan, application, check_declarations
 
 NO_ARGUMENTS = '{"type": "object", "properties": {}, "additionalProperties": false}'
 
@@ -102,11 +101,7 @@ def described() -> Any:
 
 def test_the_conformance_application(core):
     built = same(core, application(), described())
-    found = concise(result(built))
-    for function in found["functions"]:
-        if "settings" in function:
-            function["settings"] = selected(function["settings"])
-    assert found == fixture("generated")
+    check_declarations(built)
 
 
 class Line(BaseModel):

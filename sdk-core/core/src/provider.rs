@@ -215,3 +215,13 @@ fn seconds(ms: i64) -> String {
     let text = format!("{}.{:03}", ms / 1000, ms % 1000);
     text.trim_end_matches('0').trim_end_matches('.').into()
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn timeout_messages_use_seconds_without_rounding() {
+        for (ms, expected) in [(10_000, "10"), (20, "0.02"), (1_234_567_891, "1234567.891")] {
+            assert_eq!(super::seconds(ms), expected);
+        }
+    }
+}

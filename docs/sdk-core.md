@@ -13,7 +13,7 @@ Read this to write a binding or to change one. To compare what the SDKs offer to
 | [TypeScript SDK](../sdk-typescript/README.md), `@materialize/workflows` | The same ABI in a Wasm module without imports | TypeScript applications on Node 24.2 or later. Its API is async |
 | [Wasm test driver](../sdk-core/tests/wasm_host.mjs) | The same module | Comparisons of native and Wasm |
 
-The package [`mz-workflows-core`](../packages/core/) is a second implementation of the core, in Python. It is a [reference for tests](conformance.md#the-reference-core) and a development dependency. No SDK imports it.
+[Rust](../sdk-core/core/) defines worker behavior for every SDK. [Conformance tests](conformance.md) check its native and Wasm builds against fixed examples and wire traces.
 
 ## Who owns what
 
@@ -32,7 +32,6 @@ The package [`mz-workflows-core`](../packages/core/) is a second implementation 
 | `mz-workflows-runtime` | Contracts, psycopg, websockets |
 | `mz-workflows-host` | Contracts, protobuf. It contains the Rust core |
 | `mz-workflows` | `mz-workflows-host`, contracts, protobuf, pydantic, greenlet, websockets |
-| `mz-workflows-core`, for tests only | Contracts |
 
 [A test](../tests/test_packages.py) checks these imports. `scripts/check_wheels.sh` checks each wheel in an environment of its own.
 

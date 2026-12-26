@@ -213,8 +213,6 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.13"
-      - name: Check the contracts and the core without a runtime or an SDK
-        run: uv run --locked --isolated --package mz-workflows-core --with pytest pytest -q tests/contracts tests/core
       - run: uv sync --locked --all-extras
       - name: Check the conformance vectors
         run: bash scripts/check_vectors.sh
@@ -227,7 +225,7 @@ jobs:
           uv run python -m tests.protocol.fixtures
           uv run python -m tests.contracts.vectors
           git diff --exit-code
-      - run: uv run pytest -q tests/test_packages.py tests/contracts tests/core tests/runtime tests/protocol tests/sdk
+      - run: uv run pytest -q tests/test_packages.py tests/runtime tests/protocol tests/sdk
       - name: Wait for Materialize
         run: |
           for _ in {1..90}; do

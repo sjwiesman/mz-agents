@@ -10,7 +10,6 @@ resolution-markers = [
 members = [
     "mz-workflows",
     "mz-workflows-contracts",
-    "mz-workflows-core",
     "mz-workflows-host",
     "mz-workflows-runtime",
 ]
@@ -774,7 +773,6 @@ openai = [
 dev = [
     { name = "aiohttp" },
     { name = "grpcio-tools" },
-    { name = "mz-workflows-core" },
     { name = "mz-workflows-runtime" },
     { name = "pytest" },
     { name = "ruff" },
@@ -797,7 +795,6 @@ provides-extras = ["anthropic", "openai"]
 dev = [
     { name = "aiohttp", specifier = ">=3.12,<4" },
     { name = "grpcio-tools", specifier = ">=1.86" },
-    { name = "mz-workflows-core", editable = "packages/core" },
     { name = "mz-workflows-runtime", editable = "packages/runtime" },
     { name = "pytest", specifier = ">=8" },
     { name = "ruff", specifier = ">=0.14" },
@@ -814,17 +811,6 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [{ name = "protobuf", specifier = ">=7.35.1" }]
-
-[[package]]
-name = "mz-workflows-core"
-version = "0.1.0"
-source = { editable = "packages/core" }
-dependencies = [
-    { name = "mz-workflows-contracts" },
-]
-
-[package.metadata]
-requires-dist = [{ name = "mz-workflows-contracts", editable = "packages/contracts" }]
 
 [[package]]
 name = "mz-workflows-host"

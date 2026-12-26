@@ -315,3 +315,18 @@ fn depth_and_expansion_are_bounded() {
     let unmatched = format!("{}1{}", "[".repeat(60), "]".repeat(60));
     assert!(decode(&twice, &unmatched).unwrap_err().contains("too long"));
 }
+
+#[test]
+fn shared_request_keys() {
+    let cases: Vec<Value> =
+        serde_json::from_str(include_str!("../../../../tests/conformance/keys.json")).unwrap();
+    for case in cases {
+        let input = &case["identity"];
+        let fields = strings(&input["by"]["fields"]);
+        let action = text(&input["action"]);
+        match loads(&text(&input["payload"])).and_then(|target| identity_key(&fields, &target)) {
+            Ok(key) => assert_eq!(format!("{action}/{key}"), case["gives"], "{case}"),
+            Err(error) => assert_eq!(error, case["error"]["contract"], "{case}"),
+        }
+    }
+}

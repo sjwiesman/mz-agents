@@ -24,8 +24,6 @@ openai = [
 
 [dependency-groups]
 dev = [
-    # The Python core is the reference for the conformance tests. The SDK never imports it.
-    "mz-workflows-core",
     "mz-workflows-runtime",
     "pytest>=8",
     "grpcio-tools>=1.86",
@@ -44,7 +42,6 @@ members = ["packages/*", "sdk-core/python"]
 [tool.uv.sources]
 mz-workflows-host = { workspace = true }
 mz-workflows-contracts = { workspace = true }
-mz-workflows-core = { workspace = true }
 mz-workflows-runtime = { workspace = true }
 
 [tool.pytest.ini_options]
@@ -68,7 +65,6 @@ combine-as-imports = true
 known-first-party = [
     "mz_workflows",
     "mz_workflows_contracts",
-    "mz_workflows_core",
     "mz_workflows_host",
     "mz_workflows_runtime",
     "examples",
