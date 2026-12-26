@@ -7,6 +7,8 @@ from pydantic import BaseModel
 
 from mz_workflows import App, Live, require, wait_for
 from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.identities import Account
+from mz_workflows_runtime.inputs import Outcome
 
 from .desk import drive
 
@@ -118,7 +120,7 @@ def test_failures_hold_later_calls_until_they_age_out():
             desk.ask(name, rules)
             assert await desk.cut() == [name]
             await desk.cut()
-            desk.settle(name, success=0)
+            desk.settle(name, Outcome.REFUSAL)
             await desk.cut(at)
         desk.withdraw("A")
         desk.withdraw("B")
@@ -195,8 +197,8 @@ def test_a_used_up_pool_cannot_block_an_undo():
         assert await desk.cut() == ["A"]
         await desk.cut()
         # Only the rate limit applies to the release. Its money is already spent.
-        assert await desk.balance("release:calls/p") == 1
-        assert await desk.balance("release:spend/p") == 0
+        assert await desk.balance(Account.UNDO_USE(("calls", "p"))) == 1
+        assert await desk.balance(Account.UNDO_USE(("spend", "p"))) == 0
         assert await desk.balance("spend/p") == 60
 
     drive(scenario)
@@ -220,7 +222,7 @@ def test_a_refused_undo_leaves_the_worker_free(reusable):
         desk.withdraw("A")
         assert await desk.cut() == ["A"]
         await desk.cut()
-        desk.settle("A", success=0)
+        desk.settle("A", Outcome.REFUSAL)
         assert await desk.cut(20) == []
         assert await desk.cut(30) == [] and await desk.why() == {}
         desk.ask("B", lambda: [])
@@ -269,7 +271,7 @@ def test_a_rule_refuses_a_commit_for_good_and_says_why():
         assert await desk.cut() == []
         assert desk.refused == ["Y"] and await desk.settled() == ["Y"]
         await desk.cut()
-        assert await desk.answer("Y") == (0, "short: booked/L is 1 over")
+        assert await desk.answer("Y") == (Outcome.UNFIT, "short: booked/L is 1 over")
         # The refusal is on record for everyone, and nobody is told that it waits.
         desk.ask("other", rules, resource="Y", commit=True)
         for _ in range(3):
@@ -291,7 +293,7 @@ def test_a_refused_hold_starts_once_the_rule_passes():
         desk.ask("X", rules)
         assert await desk.cut() == []
         await desk.cut()
-        assert await desk.answer("X") == (0, "short: app.gates.open/G is 1 short")
+        assert await desk.answer("X") == (Outcome.UNFIT, "short: app.gates.open/G is 1 short")
         for _ in range(2):
             assert await desk.cut() == [] and await desk.settled() == []
         assert await desk.why() == {}
@@ -300,7 +302,7 @@ def test_a_refused_hold_starts_once_the_rule_passes():
         await desk.cut()
         desk.settle("X")
         await desk.cut()
-        assert await desk.answer("X") == (1, "null")
+        assert await desk.answer("X") == (Outcome.SUCCESS, "null")
 
     drive(scenario)
 
@@ -316,12 +318,12 @@ def test_a_refused_hold_can_end_in_doubt():
         desk.live(gates, "G", open=1)
         assert await desk.cut() == ["X"]
         await desk.cut()
-        desk.settle("X", 2)
+        desk.settle("X", Outcome.UNKNOWN)
         await desk.cut()
-        assert await desk.answer("X") == (2, "null")
-        desk.find("X", 0, "gone")
+        assert await desk.answer("X") == (Outcome.UNKNOWN, "null")
+        desk.find("X", Outcome.REFUSAL, "gone")
         await desk.cut()
-        assert await desk.answer("X") == (0, "gone")
+        assert await desk.answer("X") == (Outcome.REFUSAL, "gone")
         # The provider has the last word, so the rule passing is not enough.
         assert await desk.cut() == [] and not desk.running
 
@@ -353,6 +355,6 @@ def test_an_undo_that_starts_with_the_reply_keeps_its_rules():
         desk.settle("X")
         assert await desk.cut() == ["X"]
         await desk.cut()
-        assert await desk.balance("release:slots/p") == 1
+        assert await desk.balance(Account.UNDO_USE(("slots", "p"))) == 1
 
     drive(scenario)

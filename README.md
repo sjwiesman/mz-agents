@@ -91,7 +91,7 @@ Start with the [shared types](packages/runtime/src/mz_workflows_runtime/ddp/type
 4. [Find authorized operations](packages/runtime/src/mz_workflows_runtime/ddp/program/providers.ddp), [apply local changes](packages/runtime/src/mz_workflows_runtime/ddp/program/allocations.ddp), [decide which calls can start](packages/runtime/src/mz_workflows_runtime/ddp/program/calls.ddp) and [say why the rest wait](packages/runtime/src/mz_workflows_runtime/ddp/program/waiting.ddp). All of them read [one set of balances](packages/runtime/src/mz_workflows_runtime/ddp/program/ledger.ddp).
 5. [Assign free workers](packages/runtime/src/mz_workflows_runtime/ddp/program/assignment.ddp). The [intake](packages/runtime/src/mz_workflows_runtime/ddp/program/intake.ddp) stages facts until a fenced finish. [Dispatch](packages/runtime/src/mz_workflows_runtime/ddp/program/dispatch.ddp) emits evaluation, service and delivery commands.
 
-To trace a read, follow the `read` input from [the worker relay](packages/runtime/src/mz_workflows_runtime/stream.py) through `intake.ddp`. The relay sends a tuple in `ReadInput` field order. Once [validation](packages/runtime/src/mz_workflows_runtime/ddp/program/validation.ddp) accepts the reply, `wire_evidence` carries the read into `nodes.ddp`. The dataflow turns it into `Present`, `Missing` or `Blocked`. In `graph.ddp`, `same_absence` matches only a saved `Missing` read whose key remains unoccupied. A JSON `null` is a present value.
+To trace a read, follow the `read` input from [the worker relay](packages/runtime/src/mz_workflows_runtime/stream.py) through `intake.ddp`. The relay sends a `Read` that says `Present`, `Missing` or `Blocked`. Once [validation](packages/runtime/src/mz_workflows_runtime/ddp/program/validation.ddp) accepts the reply, `wire_evidence` carries the read into `nodes.ddp`. In `graph.ddp`, `same_absence` matches only a saved `Missing` read whose key remains unoccupied. A JSON `null` is a present value.
 
 A [collection function](packages/runtime/src/mz_workflows_runtime/ddp/functions/) names a calculation inside this program. For example, [`decide`](packages/runtime/src/mz_workflows_runtime/ddp/functions/decide.ddp) works out who goes ahead when several requests share the same balances. A [small caller](tests/ddir/functions/ddp/ledger.ddp) gives it a ledger of its own, so [the test](tests/ddir/functions/test_ledger.py) can compare every cut with a serial interpreter without running a workflow.
 
@@ -500,13 +500,13 @@ ORDER BY place;
 
 | `reason` | What `name` is |
 | --- | --- |
-| `balance` | A pool that is short or a counter that is too high. `needs` is what the request would take. If `available` covers it, an earlier request holds the difference. |
+| `balance` | A pool that is short or a counter that is too high. `needs` is what the request would take, or 0 if it only reads the balance. If `available` covers a positive `needs`, an earlier request holds the difference. |
 | `field` | A live field of a view that fails a test, or that makes an amount or a price negative. |
 | `missing` | A price or limit with no value. |
 | `worker` | Empty. The call only needs a free worker. |
 | `never` | Empty. The rule compares nothing but constants, such as a pool with itself, and can never pass. |
 
-`place` is a time in milliseconds, and a lower one goes first. A refused hold has its answer, so it is not listed. `undo` marks a row about the [separate balance for undoing](#limit-provider-calls), and `available` then says what is left there. `mw.pool_balances` gives the limit, use and availability of each pool key, with `undo_used` for that separate balance, and `mw.counter_values` gives each counter.
+`needs` is `NULL` for every reason but `balance`. `place` is a time in milliseconds, and a lower one goes first. A refused hold has its answer, so it is not listed. `undo` marks a row about the [separate balance for undoing](#limit-provider-calls), and `available` then says what is left there. `mw.pool_balances` gives the limit, use and availability of each pool key, with `undo_used` for that separate balance, and `mw.counter_values` gives each counter.
 
 ### Value each unit at its current price
 
@@ -561,7 +561,7 @@ The view in `Review` must be listed in `uses=`, keyed by the admission ID, and e
 
 The first eligible row in Materialize time wins permanently, even if it disappears before the subscription catches up. [Trading SQL](examples/workflows/trading/inputs.sql) selects authorized votes before the deadline and emits an `expired` row at the deadline. The review service writes to its own database. A vote that reaches Materialize late cannot win on the strength of an earlier timestamp supplied by the reviewer. Without a matching row the hold can remain indefinitely.
 
-To let the engine end the review, pass `timeout=` to `Review` and add a result for `"expired"` to `release`. The time counts from admission, and a vote at that same moment comes too late.
+To let the engine end the review, pass `timeout=` to `Review` and add a result for `"expired"` to `release`. The time counts from admission, and a vote at that same moment comes too late. A review that ends this way has a null `resolution` in `mw.final_bindings`. A vote that selects `expired` keeps its row there.
 
 A timely approval replaces the hold with the booked position at the current price. Rejection or expiration releases it. This policy checks risk at admission. A subsequent price change can take approved exposure over its limit. The [demo](examples/workflows/trading/demo.py) shows how that blocks an additional buy while permitting a sell. Run `uv run python -m examples.workflows.trading.demo`.
 

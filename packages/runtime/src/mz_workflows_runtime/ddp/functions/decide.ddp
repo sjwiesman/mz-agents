@@ -21,25 +21,58 @@
 -- sign reads the high side and a minus sign reads the low side. The test
 -- is then safe however the outstanding work turns out.
 --
+-- Four enums name the choices in these inequalities. A condition that fails
+-- makes its request wait or refuses it.
+--
+--   variant    lane   payload     a condition that fails
+--   Wait          0   ()          keeps the request in line
+--   Refuse        1   ()          answers it for good. We call such a condition firm
+--
+--   variant    lane   payload     the side of a balance
+--   High          0   ()          counts every outstanding charge
+--   Low           1   ()          counts every outstanding credit
+--
+-- A move says why it happens. Only a refusal belongs to a condition.
+--
+--   variant    lane   payload     the request
+--   Granted       0   ()          goes ahead
+--   Reserved      1   ()          waits and holds its place in line
+--   Refused       2   condition   is refused, and this condition is one of the reasons
+--
+--   30 for Ann if the request is granted    (Granted, Ann, High, 30)
+--   a strike if condition 1 refuses it      (Refused 1, strikes, High, 1)
+enum OnFailure = Wait | Refuse;
+enum BalanceSide = High | Low;
+enum MoveCause = Granted | Reserved | Refused int;
+
 -- I, O, A, F, K and R are the caller's identities for requests, their order,
 -- accounts, facts, business keys and prizes. Smaller (O, I) pairs go first.
 --
 -- First, how much has each lane moved by the time a request reads it?
 --
--- One pass along a lane gives every reader the sum of earlier moves. At
--- equal rank the reader's tag sorts first, so it never sees itself.
+-- One pass along a lane gives every reader the sum of earlier moves. An entry
+-- of the lane is a read or a move, and each carries only what it needs.
 --
---   lane (drawn,Ann)   (1,A) +70    (2,B) reads    (2,B) +40    (3,C) reads
---   running total         70           70            110           110
+--   lane (drawn,Ann)   (1,A) moves 70   (2,B) reads   (2,B) moves 40   (3,C) reads
+--   running total            70             70              110             110
+--
+-- A request reads before its own move, so it never sees itself. The number
+-- after its order says so, 0 for a read and 1 for a move. It decides the place
+-- in the lane before the entry is compared, whatever the order of the variants.
+enum LaneEntry = Reads (int, OnFailure, int) | Moves int;   -- condition, what a failure does, multiplier
 func earlier_moves<I, O, L> {
-    input reads : (L, (O, I, int, int, int));   -- order, request, condition, firm bit, multiplier
+    input reads : (L, (O, I, int, OnFailure, int));   -- order, request, condition, on failure, multiplier
     input fired : ((L, (O, I)), int);           -- total move per request
-    let line = (reads | map((lane, (o, i, c, firm, n)) -> (lane, ((o, i), 0, (c, firm, n), 0))))
-        + (fired | map(((lane, who), n) -> (lane, (who, 1, (0, 0, 0), n))));
+    let line = (reads | map((lane, (o, i, c, failure, n)) -> (lane, ((o, i), 0, (c, failure, n) inject Reads))))
+        + (fired | map(((lane, who), n) -> (lane, (who, 1, n inject Moves))));
+    -- The scan answers a read that has moves before it. The mask drops all other entries.
     output shift = line | reduce((_, xs) ->
-            let (_, seen) = (0, xs) foldscan ((total, (((_, i), tag, (c, firm, n), amount), _)) ->
-                ((total, amount) add,
-                 (((tag, 0) eq, (total, 0) ne) all, (((i, c, firm), (n, total) mul), 1)))) in
+            let (_, seen) = (0, xs) foldscan ((total, (((_, i), _, entry), _)) ->
+                ((total, i), entry) cap_sum match (
+                    Reads (((total, i), (c, failure, n)) ->
+                        (total, ((total, 0) ne, (((i, c, failure), (n, total) mul), 1)))),
+                    Moves (((total, i), amount) ->
+                        ((total, amount) add, (0, (((i, 0, () inject Wait), 0), 1)))))) in
             seen filter)
         | map((_, row) -> row);
 }
@@ -48,10 +81,10 @@ func decide<I, O, A, F, K, R> {
     input asks : (I, O);                      -- request -> order
     input blocked : (I, ());                  -- requests the caller cannot price
     input facts : (F, int);                   -- fact -> value, one row each
-    input balances : ((A, int), int);         -- (account, side) -> amount, zero may be absent
-    input fact_terms : (I, (int, int, F, int));     -- condition, firm bit, fact, multiplier
-    input account_terms : (I, (int, int, A, int));  -- condition, firm bit, account, multiplier
-    input moves : (I, ((int, int), A, int, int));   -- cause, account, side, amount
+    input balances : ((A, BalanceSide), int); -- (account, side) -> amount, zero may be absent
+    input fact_terms : (I, (int, OnFailure, F, int));     -- condition, on failure, fact, multiplier
+    input account_terms : (I, (int, OnFailure, A, int));  -- condition, on failure, account, multiplier
+    input moves : (I, (MoveCause, A, BalanceSide, int));  -- cause, account, side, amount
     input reservers : (I, ());                -- requests that reserve room while they wait
     input lasting : (A, int);                 -- the part of each balance that waiting cannot reduce
     input claims : (K, I);                    -- keys a decision would bind
@@ -59,12 +92,6 @@ func decide<I, O, A, F, K, R> {
     input contests : (R, (I, int));           -- prizes that only one granted request can win. The bit
                                               -- says that a refusal of this request ends the contest.
     input tentative : (I, ());                -- requests that may take nothing even if granted
-
-    -- A move has one of three causes.
-    --
-    --   (0, 0)   the request is granted
-    --   (1, 0)   it waits and holds its place in line
-    --   (2, c)   it is refused and condition c is one of the reasons
 
     -- 1. What is still unknown?
     --
@@ -81,16 +108,16 @@ func decide<I, O, A, F, K, R> {
     --
     -- A firm condition refuses the request. Any other condition makes it wait.
     --
-    --   reads    (account, side) -> (order, request, condition, firm, multiplier)
-    --   opening  (request, condition, firm) -> the sum above, absent at zero
-    let reads = account_terms | join(known, (i, ((c, firm, a, n), o)) ->
-            (((a, (n, 0) lt), (o, i, c, firm)), n))
-        | sum | map(((lane, (o, i, c, firm)), n) -> (lane, (o, i, c, firm, n)));
-    let quoted = needed | join(known, (i, ((c, firm, f, n), _)) -> (f, (i, c, firm, n)))
-        | join(facts, (_, ((i, c, firm, n), v)) ->
+    --   reads    (account, side) -> (order, request, condition, on failure, multiplier)
+    --   opening  (request, condition, on failure) -> the sum above, absent at zero
+    let reads = account_terms | join(known, (i, ((c, failure, a, n), o)) ->
+            (((a, ((n, 0) lt, () inject Low, () inject High) select), (o, i, c, failure)), n))
+        | sum | map(((lane, (o, i, c, failure)), n) -> (lane, (o, i, c, failure, n)));
+    let quoted = needed | join(known, (i, ((c, failure, f, n), _)) -> (f, (i, c, failure, n)))
+        | join(facts, (_, ((i, c, failure, n), v)) ->
             let room = (2000000000000000, ((v, v neg) max, 1) max) div in
-            ((i, c, firm), (((n, room neg) max, room) min, v) mul));
-    let carried = reads | join(balances, (_, ((_, i, c, firm, n), v)) -> ((i, c, firm), (n, v) mul));
+            ((i, c, failure), (((n, room neg) max, room) min, v) mul));
+    let carried = reads | join(balances, (_, ((_, i, c, failure, n), v)) -> ((i, c, failure), (n, v) mul));
     let opening = quoted + carried | sum;
 
     -- 3. Who may hold a place in line while it waits?
@@ -110,8 +137,8 @@ func decide<I, O, A, F, K, R> {
     --   request      now         temporary use gone    reserves
     --   80 of 100    90+80       0+80 fits             yes
     --   150 of 100   90+150      0+150 fails           no
-    let at_rest = account_terms | join(reservers, (i, ((c, firm, a, n), _)) -> (a, (i, c, firm, n)))
-        | join(lasting, (_, ((i, c, firm, n), v)) -> ((i, c, firm), (n, v) mul));
+    let at_rest = account_terms | join(reservers, (i, ((c, failure, a, n), _)) -> (a, (i, c, failure, n)))
+        | join(lasting, (_, ((i, c, failure, n), v)) -> ((i, c, failure), (n, v) mul));
     let stuck = quoted + at_rest | sum | filter((_, n) -> (n, 0) gt) | map(((i, _, _), _) -> (i, ())) | distinct;
     let able = reservers(i, _) * !stuck(i, _) |- (i, ());
 
@@ -192,11 +219,11 @@ func decide<I, O, A, F, K, R> {
             | join(waits, (i, (taker, _)) -> (i, taker)) | min;
 
         let holding = waits(i, _) * ?able(i, _) * !unsettled(i, _) |- (i, ());
-        let acts = (going | map((i, _) -> ((i, (0, 0)), ()))) + (holding | map((i, _) -> ((i, (1, 0)), ())))
-            + (broken | join(denied, (i, (c, _)) -> ((i, (2, c)), ())));
+        let acts = (going | map((i, _) -> ((i, () inject Granted), ())))
+            + (holding | map((i, _) -> ((i, () inject Reserved), ())))
+            + (broken | join(denied, (i, (c, _)) -> ((i, c inject Refused), ())));
         let made = useful_moves | join(acts, ((i, w), ((lane, o, n), _)) -> (i, (w, lane, o, n)));
-        let undone = made | filter((_, (w, _, _, _)) -> (w, (1, 0)) eq)
-            | join(overtaken, (_, ((_, lane, _, n), taker)) -> ((lane, taker), (0, n) sub));
+        let undone = made(i, (Reserved(), lane, _, n)) * overtaken(i, taker) |- ((lane, taker), (0, n) sub);
         let fired = (made | map((i, (_, lane, o, n)) -> ((lane, (o, i)), n))) + undone | sum;
         let seen = call earlier_moves { reads = reads, fired = fired };
         let failing = opening + seen::shift | sum | filter((_, n) -> (n, 0) gt);
@@ -204,11 +231,11 @@ func decide<I, O, A, F, K, R> {
         --   maybe     what granted requests move, if they are tentative
         --   extra     how much closer to failing that brings a condition
         --   surely    how far each firm condition is from passing without that
-        let maybe = made(i, ((0, 0), lane, o, n)) * tentative(i, _) |- ((lane, (o, i)), n) | sum;
+        let maybe = made(i, (Granted(), lane, o, n)) * tentative(i, _) |- ((lane, (o, i)), n) | sum;
         let maybe_lanes = maybe | map(((lane, _), _) -> (lane, ())) | distinct;
         let above = call earlier_moves { reads = reads(lane, v) * maybe_lanes(lane, _) |- (lane, v), fired = maybe };
         let extra = above::shift | filter((_, n) -> (n, 0) gt);
-        let firm_failing = failing | filter(((_, _, firm), _) -> firm);
+        let firm_failing = failing | filter(((_, _, failure), _) -> (failure, () inject Refuse) eq);
         let surely = firm_failing + (firm_failing(k, _) * extra(k, n) |- (k, n) | map((k, n) -> (k, (0, n) sub)))
             | sum | filter((_, n) -> (n, 0) gt);
         let firm_rules = surely | map(((i, c, _), _) -> (i, c));

@@ -12,35 +12,58 @@ from pydantic import BaseModel
 
 from mz_workflows.saga import Acquisition
 from mz_workflows_runtime import engine, inputs, waits
-from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.codec import NONE, Update, some
+from mz_workflows_runtime.identities import Account, CounterKey, FieldKey, Partition
 from mz_workflows_runtime.inputs import (
+    ActionName,
     AssignmentId,
+    CallEnd,
     Command,
+    CountResult,
+    Decision,
+    DecisionSite,
     DeclarationInput,
-    Intent,
-    NodeInput,
+    DeclarationSite,
+    EndSite,
+    ObservationSite,
+    Operation,
+    Outcome,
+    PoolBinding,
     ProviderReply,
     Question,
-    ReadInput,
+    Read,
+    ReadResult,
+    ReceiptKey,
     Reference,
     Review,
+    ReviewTerms,
     RowAnswer,
     RuleInput,
+    Shortage,
     StepAnswer,
     UseSite,
+    ValidationError,
+    Variant,
+    WaitBalance,
     WaitGroup,
+    WaitingRequest,
 )
 from mz_workflows_runtime.providers import Answer, History
-from mz_workflows_runtime.rules import Compiled, Term
+from mz_workflows_runtime.rules import Compiled, ConditionTerm, PostingEvent, PostingRule, SizeTerm
 from mz_workflows_runtime.server import binary, point, pulse, server
-from tests.ddir.programs import GENERAL, GUARDS, INPUTS, program
+from tests.ddir.programs import GENERAL, GUARDS, INPUTS, Evidence, Proposal, WireIntent, evaluation, program
 
 PROGRAM = program(1)
 
 
-def test_operation_tags():
-    variants = PROGRAM.split("enum Operation =", 1)[1].split(";", 1)[0].split("|")
-    assert [getattr(inputs, name.strip().upper()) for name in variants] == list(range(7))
+@pytest.mark.parametrize("enum", Variant.__subclasses__(), ids=lambda enum: enum.__name__)
+def test_variant_order(enum):
+    """A lane is a position in the declaration, so a new order here or there would change what a term means."""
+    # The wait query declares its result and repeats the declarations that it shares with the program.
+    source = re.sub(r"--.*", "", engine.program(1) + waits.QUERY)
+    [variants] = set(re.findall(rf"\benum {enum.__name__} = ([^;]+);", source))
+    names = [re.sub(r"\B([A-Z])", r"_\1", variant.split()[0]).upper() for variant in variants.split("|")]
+    assert [(member.name, member.value) for member in enum] == [(name, lane) for lane, name in enumerate(names)]
 
 
 def test_inputs():
@@ -52,30 +75,47 @@ def test_inputs():
 @pytest.mark.parametrize(
     "record",
     [
-        Question,
         Acquisition,
-        NodeInput,
-        ReadInput,
+        EndSite,
+        DecisionSite,
+        Read,
         Command,
         Reference,
         RowAnswer,
         StepAnswer,
         UseSite,
         WaitGroup,
+        Shortage,
+        ReviewTerms,
         Review,
+        Proposal,
+        Decision,
         Answer,
+        ReceiptKey,
         DeclarationInput,
-        Intent,
+        DeclarationSite,
+        ObservationSite,
+        WireIntent,
+        ValidationError,
         RuleInput,
-        Term,
+        ConditionTerm,
+        SizeTerm,
+        PostingRule,
         Compiled,
+        WaitBalance,
+        ActionName,
+        WaitingRequest,
+        PoolBinding,
+        Partition,
+        CounterKey,
+        FieldKey,
         History,
         ProviderReply,
         AssignmentId,
     ],
 )
 def test_field_order(record):
-    name = {Intent: "WireIntent", Term: "Rule", Compiled: "Policy"}.get(record, record.__name__)
+    name = "Policy" if record is Compiled else record.__name__
     fields = engine.program(1).split(f"struct {name} = {{", 1)[1].split("}", 1)[0]
     assert tuple(re.findall(r"(\w+)\s*:", fields)) == tuple(record.__annotations__)
 
@@ -125,7 +165,7 @@ def test_duplicate_and_blocked_driver():
             assert not await db.peek("assigned", 3)
             await db.advance([("blocked_sources", Update("orders", (), -1))])
             assert await point(db, "rows", 4, key) == (0, "null")
-            assert await db.peek("assigned", 4) == [Update((1, 4), (("quote", "A"), ("quote", "null")))]
+            assert await db.peek("assigned", 4) == [Update((1, 4), evaluation(("quote", "A"), "null"))]
 
     asyncio.run(check())
 
@@ -136,30 +176,32 @@ def test_read_and_result_variants():
     async def check():
         async with server(PROGRAM, INPUTS) as db:
             owner = ("quote", "A")
-            root = Question("quote", "")
+            root = Question.ROOT("quote")
             key = ("rates", "West")
             source = Update(key, "null")
             rows = [("bindings", Update("orders", ("quote", "@quote"))), ("rows", Update(("orders", "A"), "{}"))]
 
-            async def prove(value, blocked, result):
+            async def prove(read, end):
                 epoch = db.epoch + 1
                 rows.extend(pulse("done", (1, epoch - 1), (), epoch))
                 rows.extend(pulse("replies", 1, owner, epoch))
-                rows.extend(pulse("returns", 1, (root, NodeInput(result, 0, 0)), epoch))
-                rows.extend(pulse("evidence", 1, (root, ReadInput(0, *key, value, blocked)), epoch))
+                rows.extend(pulse("returns", 1, (root, end), epoch))
+                rows.extend(pulse("evidence", 1, (root, Read(0, *key, read)), epoch))
                 await db.advance(rows)
                 rows.clear()
                 return await db.peek("live", epoch)
 
-            assert await prove("", 0, "null") == [Update(owner, "null")]
+            missing, answered = ReadResult.MISSING(), CallEnd.RETURNED("null")
+            assert await prove(missing, answered) == [Update(owner, "null")]
             await db.advance([("rows", source)])
             assert not await db.peek("live", 2)
-            assert await prove("null", 0, '""') == [Update(owner, '""')]
+            assert await prove(ReadResult.PRESENT("null"), CallEnd.RETURNED('""')) == [Update(owner, '""')]
             await db.advance([("rows", Update(key, "null", -1))])
             assert not await db.peek("live", 4)
-            assert not await prove("", 1, "null")
-            assert not await prove("", 0, "")
-            assert await prove("", 0, "null") == [Update(owner, "null")]
+            assert not await prove(ReadResult.BLOCKED(), answered)
+            for end in (CallEnd.STOPPED(), CallEnd.WORK_LIMIT(), CallEnd.FREEZE(), CallEnd.PAUSE(), CallEnd.TIMER(99)):
+                assert not await prove(missing, end)
+            assert await prove(missing, answered) == [Update(owner, "null")]
 
     asyncio.run(check())
 
@@ -176,20 +218,20 @@ output "frozen" = calls(t, (_, Edge { position, seal = 1, .. })) |- (t, position
 
     async def run():
         async with server(probe, INPUTS) as db:
-            q = Question("quote", "")
-            req = DeclarationInput(inputs.MAINTAIN, "hold", "x", "null", -1)
+            q = Question.ROOT("quote")
+            req = DeclarationInput(Operation.MAINTAIN(), "hold", "x", "null", NONE)
             rows = [
-                ("capabilities", Update((0, "hold"), (0, -1))),
-                *pulse("intents", 1, (q, Intent(2, "r", req, 0, "")), 1),
+                ("actions", Update("hold", 0)),
+                *pulse("intents", 1, (q, WireIntent(2, "r", req)), 1),
                 *pulse("step_requests", (1, q), (), 1),
             ]
             for pos in [8, 4]:
-                rows.extend(pulse("receipt_uses", (1, q, 2), (pos, "op"), 1))
+                rows.extend(pulse("receipt_uses", (1, q, 2), (pos, Evidence.APPLIED("op")), 1))
                 rows.extend(
                     pulse(
                         "references",
                         (1, str(pos)),
-                        Reference(Question("f", str(pos)), "null"),
+                        Reference(Question.HELPER(("f", str(pos))), "null"),
                         1,
                     )
                 )
@@ -205,7 +247,11 @@ def test_provider_events_release_the_original_slot():
     job = AssignmentId(2, 7)
     done = list(pulse("service_done", (2, 7), (), 19))
     assert list(inputs.changes(inputs.Settlement(job), 3, 19)) == done
-    for channel, outcome in [("reports", 0), ("settlements", ProviderReply(0, "refused", 0))]:
+    for channel, outcome in [
+        ("reports", CountResult.COUNTED(0)),
+        ("reports", CountResult.FAILED_COUNT()),
+        ("settlements", ProviderReply(Outcome.REFUSAL("refused"), some(0))),
+    ]:
         assert list(inputs.changes(inputs.Settlement(job, outcome), 3, 19)) == [
             *done,
             *pulse(channel, (2, 7), outcome, 19),
@@ -246,11 +292,14 @@ def test_requests_share_one_ticket_and_preserve_json():
     held = '{"slot":"k","value":"null"}'
     rules = [v for v in relay.values("rule") if isinstance(v, RuleInput)]
     assert Counter(
-        (v.kind, v.target, t.name, t.units) for v in rules for t in v.policy.terms if t.event == "held"
+        (v.kind, v.target, t.account, t.units)
+        for v in rules
+        for t in v.policy.postings
+        if t.event == PostingEvent.WHILE_HELD()
     ) == Counter(
         [
-            (inputs.COMMIT, held, "cap/A", 2),
-            (inputs.COMMIT, held, "fixed/A", 3),
-            (inputs.OBSERVE, '["西"]', "cap/A", 2),
+            (Operation.COMMIT(), held, Account.POOL_USE(("cap", "A")), 2),
+            (Operation.COMMIT(), held, Account.POOL_USE(("fixed", "A")), 3),
+            (Operation.OBSERVE(), '["西"]', Account.POOL_USE(("cap", "A")), 2),
         ]
     )

@@ -9,12 +9,22 @@ import pytest
 from mz_workflows import App, Ctx, EffectFailed
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError
-from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.codec import NONE, Update, optional, some
 from mz_workflows_runtime.deployment import load, registration
 from mz_workflows_runtime.engine import INPUTS, LOOKUPS, program
 from mz_workflows_runtime.evidence import Policy
-from mz_workflows_runtime.inputs import COMMIT, OBSERVE, WaitGroup
+from mz_workflows_runtime.inputs import (
+    Audience,
+    Operation,
+    Outcome,
+    Question,
+    Reason,
+    ReceiptKey,
+    UseResult,
+    WaitGroup,
+)
 from mz_workflows_runtime.server import ServerError, pulse, server
+from tests.ddir.programs import Evidence, Expectation
 from tests.ddir.test_quote import Order, Rate
 from tests.protocol.relay import Relay
 from tests.rules import request
@@ -25,20 +35,25 @@ PROBE = (
     program(1).replace(
         "let settled = external + local_records;",
         """
-let injected = input "inject_record" : (Text, (Owner, int, Text, Text, int, Text, int));
-let settled = external + local_records + (injected
-    | map((r, (owner, kind, name, target, ok, v, expires)) ->
-        (r, Record { owner, request = (((), kind) branch Operation, name, "", target, 0, -1),
-            operation = r, outcome = (ok, v inject Success, v inject Refusal) select, since = 1, expires })));
+let injected = input "inject_record" : (Text, Record);
+let settled = external + local_records + injected;
 """,
     )
     + """
-output "dependencies" = wire_intents | map((_, (_, v : WireIntent)) -> (v.resource, (v.awaited, v.observed)));
-output "consumed" = wire_receipt_uses | map((_, (_, op)) -> (op, ()));
+output "dependencies" = wire_intents | map((_, (_, v : WireIntent)) -> (v.resource, v.expectation));
+output "consumed" = wire_receipt_uses | map((_, (_, evidence)) -> (evidence, ()));
 output "costs_at" = wire_rules | flatmap((_, (_, v : RuleInput)) -> (v.resource, v.policy.terms) cap_list)
-    | filter((_, rule : Rule) -> (rule.event, "held") eq) | map((r, rule : Rule) -> (r, rule.units));
+    | flatmap((r, rule) -> (r, rule match (Tests (_ -> (0, 0)), Sizes (_ -> (0, 0)), Posts (p : PostingRule ->
+        ((p.event, () inject WhileHeld) eq, p.units)))) enlist)
+    | filter((_, (held, _)) -> held) | map((r, (_, units)) -> (r, units));
 """
 )
+
+
+def stored(operation, owner, kind, name, target, outcome, expires=None):
+    """A Record of receipts.ddp for a request without a key, an update mode or timing of its own."""
+    request = (kind(), name, "", some(target), 0, NONE, NONE)
+    return owner, request, operation, outcome, 1, optional(expires)
 
 
 def test_single_program_interleaved_reads():
@@ -141,9 +156,9 @@ def test_mixed_wait_at_pin(missing):
     resources = {k: resource(deployed, job.owner, f'"{k}"') for k in ("a", "b")}
     resources["obs"] = q.fingerprint
     records = {
-        "a": (("work", "other"), COMMIT, "buy", '"a"', 1, '"shared"', 0),
-        "b": (("work", "1"), COMMIT, "buy", '"b"', 0, "declined", 0),
-        "obs": (("work", "1"), OBSERVE, "ask", q.args, 1, '"secret"', 13),
+        "a": stored("a", ("work", "other"), Operation.COMMIT, "buy", '"a"', Outcome.SUCCESS('"shared"')),
+        "b": stored("b", ("work", "1"), Operation.COMMIT, "buy", '"b"', Outcome.REFUSAL("declined")),
+        "obs": stored("obs", ("work", "1"), Operation.OBSERVE, "ask", q.args, Outcome.SUCCESS('"secret"'), 13),
     }
 
     async def run():
@@ -180,15 +195,16 @@ def test_mixed_wait_at_pin(missing):
             assert not await db.peek("invalid", 13)
             deps = {row.key: row.value for row in await db.peek("dependencies", 13)}
             for name in ("a", "b"):
-                assert deps[resources[name]] == (int(name in missing), 0)
+                assert deps[resources[name]] == (Expectation.WAITING() if name in missing else Expectation.DECLARED())
             assert {row.key for row in await db.peek("consumed", 13)} == (
-                set() if missing else {resources["a"], resources["b"]}
+                set() if missing else {Evidence.APPLIED("a"), Evidence.APPLIED("b")}
             )
             if missing and "obs" not in missing:
                 assert q.fingerprint not in deps
                 assert not await db.peek("costs_at", 13)
             else:
-                assert deps[q.fingerprint] == ((1, 0) if missing else (0, 1))
+                seen = Expectation.CONSUMED(Evidence.OBSERVED(Outcome.SUCCESS('"secret"')))
+                assert deps[q.fingerprint] == (Expectation.WAITING() if missing else seen)
                 assert await db.peek("costs_at", 13) == [Update(q.fingerprint, 1)]
             # A late observation already expired at finish is still missing.
             if missing == ("obs",):
@@ -200,8 +216,19 @@ def test_mixed_wait_at_pin(missing):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("damage", ["duplicate", "truncated", "outside", "continued", "unknown", "leak", "hidden"])
-def test_invalid_group_never_publishes(damage):
+@pytest.mark.parametrize(
+    "damage, reasons",
+    [
+        ("duplicate", {Reason.REPEATED_MEMBER}),
+        ("truncated", {Reason.WRONG_GROUP_SIZE, Reason.MISPLACED_MEMBER, Reason.WORK_AFTER_WAIT}),
+        ("outside", {Reason.MISPLACED_MEMBER, Reason.REPEATED_MEMBER}),
+        ("continued", {Reason.WORK_AFTER_WAIT}),
+        ("unknown", {Reason.UNKNOWN_DECLARATION, Reason.REPEATED_WAIT}),
+        ("leak", {Reason.PARTIAL_ANSWER}),
+        ("hidden", {Reason.NEEDLESS_HIDING, Reason.UNEXPLAINED_STOP}),
+    ],
+)
+def test_invalid_group_never_publishes(damage, reasons):
     from tests.ddir.test_stream import rejected
 
     app = App("invalid")
@@ -234,15 +261,15 @@ def test_invalid_group_never_publishes(damage):
                 elif damage == "unknown":
                     site = site._replace(declaration=-1)
                 elif damage == "leak" and site.position == group.first:
-                    site = site._replace(operation="hidden", status=2)
+                    site = site._replace(result=UseResult.OBTAINED("hidden"))
                 elif damage == "hidden":
                     relay.rows[i] = "hidden", replace(row, value=(seq, h, (group, site.position)))
                     continue
                 relay.rows[i] = name, replace(row, value=(seq, h, (group, site)))
             if name == "end" and damage == "continued":
-                seq, h, (q, node, size, step) = row.value
-                relay.rows[i] = name, replace(row, value=(seq, h, (q, node, size + 1, step)))
-        await rejected(relay)
+                seq, h, site = row.value
+                relay.rows[i] = name, replace(row, value=(seq, h, site._replace(size=site.size + 1)))
+        await rejected(relay, *reasons)
 
     asyncio.run(run())
 
@@ -250,19 +277,20 @@ def test_invalid_group_never_publishes(damage):
 def test_ambiguous_receipts_fail_before_disclosure():
     from unittest.mock import AsyncMock
 
-    from mz_workflows_runtime.providers import receipt
+    from mz_workflows_runtime.providers import Answer, receipt
     from mz_workflows_runtime.server import point
 
     async def run():
         db = AsyncMock()
         owner = ("work", "1")
-        key = ("r", "t", COMMIT, owner)
-        db.peek.return_value = [Update(key, ("op", 1, "null", owner), 2)]
+        key = ReceiptKey("r", "t", Operation.COMMIT(), Audience.PRIVATE(owner))
+        found = Answer("op", Outcome.SUCCESS("null"), some(owner))
+        db.peek.return_value = [Update(key, found, 2)]
         with pytest.raises(ServerError, match="ambiguous"):
             await point(db, "receipts", 1, key)
-        db.peek.side_effect = lambda name, pin, k: [Update(k, ("op", 1, "null", owner))]
+        db.peek.side_effect = lambda name, pin, k: [Update(k, found)]
         with pytest.raises(ProtocolError, match="ambiguous"):
-            await receipt(db, 1, owner, "r", "t", COMMIT)
+            await receipt(db, 1, key)
 
     asyncio.run(run())
 
@@ -294,8 +322,14 @@ def test_only_the_acquiring_saga_gets_a_grant():
         bought = resource(deployed, ":".join(owner), target)
         async with server(PROBE, (*INPUTS, "inject_record")) as db:
             initial = list(registration(deployed))
-            for r, name, ok in [(bought, "buy", 1), ("reversal", "buy$compensate", 1), ("declined", "buy", 0)]:
-                initial.extend(pulse("inject_record", r, (owner, COMMIT, name, target, ok, '"a"', 0), 10))
+            done, declined = Outcome.SUCCESS('"a"'), Outcome.REFUSAL('"a"')
+            for r, name, outcome in [
+                (bought, "buy", done),
+                ("reversal", "buy$compensate", done),
+                ("declined", "buy", declined),
+            ]:
+                record = stored(r, owner, Operation.COMMIT, name, target, outcome)
+                initial.extend(pulse("inject_record", r, record, 10))
             await db.advance(initial, 10)
             for who in (owner, other):
                 job = pb.Invoke(fn="work", owner=":".join(who), args='{"boxes":1,"zone":"west"}')
@@ -304,8 +338,9 @@ def test_only_the_acquiring_saga_gets_a_grant():
                 [answer] = relay.values_sent.answers
                 assert answer.result == target and answer.acquired == (who == owner)
             for r in ("reversal", "declined"):
-                result = await receipt(db, 10, owner, r, target, COMMIT)
-                assert result and result.acquired_by == ("", "")
+                key = ReceiptKey(r, target, Operation.COMMIT(), Audience.PRIVATE(owner))
+                result = await receipt(db, 10, key)
+                assert result and result.acquired_by == NONE
             assert db.epoch == 10
 
     asyncio.run(run())
@@ -353,7 +388,7 @@ def test_step_and_reactive_call_at_stalled_pin(warm):
             await db.stage(relay.rows)
             await db.advance(pulse("finish", relay.job.id, (1, len(relay.rows)), 11), 11)
             assert await db.peek("evaluate", 11)
-            key = (("work", "1"), ("rate", '["west"]'))
+            key = (("work", "1"), Question.HELPER(("rate", '["west"]')))
             assert await db.peek("steps", 11, key) == [Update(key, (1, "4"))]
             await db.advance(
                 [

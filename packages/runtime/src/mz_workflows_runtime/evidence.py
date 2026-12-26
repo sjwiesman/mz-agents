@@ -11,16 +11,18 @@ from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_contracts.rules_pb2 import Rules
 from mz_workflows_contracts.schema_pb2 import Schema
 
-from .inputs import COMMIT, MAINTAIN, OBSERVE, UNDO, DeclarationInput, Intent, StockInput
+from .codec import optional
+from .identities import partition_order
+from .inputs import DeclarationInput, DeclarationSite, Operation, StockInput
 from .registry import Deployed
-from .rules import FACT, Compiled
+from .rules import Compiled
 
 # The operation that each policy applies to. None says that the rules came out empty.
-type Policies = list[tuple[int, Compiled | None]]
+type Policies = list[tuple[Operation, Compiled | None]]
 
 
 class Binding(NamedTuple):
-    intent: Intent
+    intent: DeclarationSite
     policies: Policies
     stock: list[StockInput]
 
@@ -104,24 +106,22 @@ class Policy:
             kind != "maintain" or action.name not in fn.commit or declaration.promote_after_ms <= 0
         ):
             raise ProtocolError("unauthorized promotion")
-        delay = declaration.promote_after_ms if declaration.HasField("promote_after_ms") else -1
+        promote_after = declaration.promote_after_ms if declaration.HasField("promote_after_ms") else None
+        operation = Operation.MAINTAIN if kind == "maintain" else Operation.COMMIT
         key = identify(action.identity, canonical(action.target, declaration.payload, "target"))
         name = resource(action.name, key)
-        request = DeclarationInput(
-            MAINTAIN if kind == "maintain" else COMMIT, action.name, key, declaration.payload, delay
-        )
-        policies = self.release(forward) if forward else self.policies(declaration, request.kind)
+        request = DeclarationInput(operation(), action.name, key, declaration.payload, optional(promote_after))
+        policies = self.release(forward) if forward else self.policies(declaration, operation)
         stock = []
         if provider := action.allocation.applied_by:
             # The engine counts again once this provider call has settled.
             applied = resource(provider, key)
-            terms = [term for _, policy in policies if policy for term in policy.terms]
-            for sampled in sorted({term.name for term in terms if term.part == FACT and term.name.startswith("@")}):
-                pool, _, part = sampled[1:].partition("/")
-                stock.append(StockInput(name, declaration.payload, pool, part, applied))
-        return Binding(Intent(pos, name, request, 0, ""), policies, stock)
+            sampled = {partition for _, policy in policies if policy for partition in policy.sampled}
+            for partition in sorted(sampled, key=partition_order):
+                stock.append(StockInput(name, declaration.payload, partition.pool, partition.key, applied))
+        return Binding(DeclarationSite(pos, name, request), policies, stock)
 
-    def policies(self, declaration: pb.Declaration, kind: int) -> Policies:
+    def policies(self, declaration: pb.Declaration, kind: Operation) -> Policies:
         """A hold brings the rules for releasing it, because the release can outlive the workflow.
 
         Both come from the same rules. The release draws on balances of its own, so a pool that is
@@ -139,8 +139,8 @@ class Policy:
         if rules is None:
             return []
         found: Policies = [(kind, self.compiler.call(rules, settings))]
-        if kind == MAINTAIN:
-            found.append((UNDO, self.compiler.call(rules, settings, release=True)))
+        if kind is Operation.MAINTAIN:
+            found.append((Operation.UNDO, self.compiler.call(rules, settings, release=True)))
         return found
 
     def release(self, forward: pb.Declaration) -> Policies:
@@ -148,7 +148,7 @@ class Policy:
         action = self.deployed.actions[forward.action]
         if not action.provider.HasField("rules"):
             return []
-        return [(COMMIT, self.compiler.call(forward.rules, action.provider.rules, release=True))]
+        return [(Operation.COMMIT, self.compiler.call(forward.rules, action.provider.rules, release=True))]
 
     def question(self, caller: Function, query: pb.Query) -> Observation:
         if query.name not in caller.observes:
@@ -160,7 +160,7 @@ class Policy:
         rules = supplied(query, obs)
         policies: Policies = []
         if rules is not None:
-            policies.append((OBSERVE, self.compiler.call(rules, obs.rules, firm=False)))
+            policies.append((Operation.OBSERVE, self.compiler.call(rules, obs.rules, firm=False)))
         return Observation(key, obs.name, query.args, policies)
 
     def decision(self, fn: Function, final: pb.Final) -> Compiled | None:

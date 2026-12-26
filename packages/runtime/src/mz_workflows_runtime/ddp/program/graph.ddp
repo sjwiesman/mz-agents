@@ -141,8 +141,7 @@ let consumers = questions(row, slot) * producers(row, producer) |- (producer, sl
 -- A timer becomes a reason to run at its deadline, including equality.
 -- Replacing the node early retracts its future wake. A gap marks work the
 -- worker could not finish within its execution budget.
-let timers = graph | filter((_, node : Node) -> (node.deadline, 0) gt)
-    | map((n, node : Node) -> (n, node.deadline));
+let timers = graph(n, Node { deadline = Some(due), .. }) |- (n, due);
 
 --   timers   node -> deadline 15
 --   awake    node -> () from 15 while that timer remains
@@ -316,21 +315,19 @@ let walk = call propagate { seeds = starts, edges = descend };
 
 -- 9. What question does the scheduler get?
 --
--- helpers carries the original question and arguments. rerun asks for the
--- current driver payload at a known root. fresh supplies eligible drivers
--- that have no saved root at all. All share the owner as their job key.
+-- helpers carries the original arguments. rerun asks for the current driver
+-- row at a known root. fresh supplies eligible drivers that have no saved root
+-- at all. All share the owner as their job key.
 let actions = walk::reached | join(stop_here, (n, _) -> (n, ()));
 
 --   actions     visited keys that can make progress here
---   nonroots    calls carrying their original question
 --   roots_due   new drivers and known drivers selected for re-execution
---   evaluations owner -> (function, encoded arguments)
-let nonroots = invocations | filter((_, v) -> (v, () inject Root) ne);
-let helpers = actions((o, q), _) * nonroots((o, q), _) * ?eligible(o, _) |- (o, q);
+--   evaluations owner -> RunHelper with arguments, or RunWorkflow with a row
+let helpers = actions((o, Helper(asked)), _) * ?eligible(o, _) |- (o, asked inject RunHelper);
 let rerun = actions | join(anchors, ((o, _), _) -> (o, ()));
 let fresh = eligible - (eligible(o, v) * known(o, _) |- (o, v));
 let roots_due = fresh + (eligible | join(rerun, (o, (v, _)) -> (o, v)));
-let evaluations = helpers + (roots_due | map(((fn, k), v) -> ((fn, k), (fn, v))));
+let evaluations = helpers + (roots_due | map((o, row) -> (o, row inject RunWorkflow)));
 
 -- Place in the program
 --   nodes       saved graph, positions, edges and attached roots

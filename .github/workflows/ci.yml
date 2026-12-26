@@ -159,7 +159,7 @@ jobs:
           for file in tests/ddir/functions/test_*.py; do
             uv run --locked pytest -q "$file"
           done
-          for name in ledger mixed calls doubts resolver assignment program timeline stream loop_edits budget pinned waits; do
+          for name in ledger mixed calls doubts resolver assignment program timeline stream loop_edits budget pinned waits codec commands identities invocation portability rules; do
             uv run --locked pytest -q "tests/ddir/test_$name.py"
           done
 

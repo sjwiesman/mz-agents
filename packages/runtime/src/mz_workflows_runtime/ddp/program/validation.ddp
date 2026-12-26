@@ -6,19 +6,19 @@
 -- runtime processes together at one timestamp.
 --
 -- A handle names a call within this run. The outermost call, the root,
--- uses the empty handle. A call it makes is a child. Each read or call
+-- uses RootHandle. A call it makes is a child. Each read or call
 -- occupies a numbered position, or site, in the caller. A terminal is the
 -- fact that ends a call and reports its result.
 --
 -- The relay is the part of the runtime that forwards worker facts.
 -- A grant gives the active call permission to request data. The relay
 -- checks grants and application values one fact at a time.
--- Here we check relationships. Follow ticket 3 with root handle empty and
--- child h1. Each failure below emits (3, ()). A hundred reasons still veto
--- the ticket just once.
+-- Here we check relationships. Follow ticket 3 with its root and child 1. Each
+-- failure below emits 3 -> ValidationError, with the reason and the place. A
+-- hundred reasons still veto the ticket just once.
 
 -- 1. A finish must account for every numbered fact and end the
--- assigned question at the root. Keep the assignment for acceptance.
+-- assigned invocation at the root. Keep the assignment for acceptance.
 let stream_check = call check_stream {
     closing = closing, completed_stream = completed_stream, terminals = terminals
 };
@@ -26,7 +26,7 @@ let assignments = stream_check::assignments;
 
 -- 2. A citation is a parent's reference to a child. Check the first
 -- use and each repeat. Intake keeps one handle for each executed child.
-let citations = linked_sites | map(((t, h), (p, c, first)) -> ((t, c), (h, p, first)));
+let citations = linked_sites | map(((t, h), l : LinkSite) -> ((t, l.child inject ChildHandle), (h, l.position, l.first)));
 let call_check = call check_calls {
     citations = citations, hit_sites = hit_sites, terminals = terminals
 };
@@ -45,76 +45,88 @@ let awaits = wait_check::awaits;
 -- effects_at and uses_at meet at ((ticket, handle), declaration position).
 -- A missing declaration and a declaration after its use are separate errors.
 -- Observations ask their own questions and need no earlier declaration.
-let resource_counts = declared_sites | filter((_, d : WireIntent) -> (d.request.kind, 0) ne)
-    | map((k, d : WireIntent) -> ((k, d.resource), ())) | count;
+let resource_counts = declared_effects | map((k, d : DeclarationSite) -> ((k, d.resource), ())) | count;
 let duplicated_resource = resource_counts | filter((_, n) -> (n, 1) gt)
-    | map((((t, _), _), _) -> (t, ()));
+    | map((((t, h), _), _) -> (t, ValidationError { reason = () inject RepeatedResource, site = h inject InCall }));
 
 -- resource_counts groups by (call, resource) before duplicated_resource
--- removes the position. unknown_use catches an unresolved citation.
+-- removes the resource. unknown_use catches an unresolved citation.
 -- future_use also rejects equality, so a declaration cannot use itself.
-let effects_at = declared_sites | filter((_, d : WireIntent) -> (d.request.kind, 0) ne)
-    | map((k, d : WireIntent) -> ((k, d.position), d));
+let effects_at = declared_effects | map((k, d : DeclarationSite) -> ((k, d.position), d));
 let uses_at = consumed_sites | map((k, u : UseSite) -> ((k, u.declaration), u));
-let unknown_use = consumed_sites((t, h), (_, p, _, _, _)) * !effects_at(((t, h), p), _) |- (t, ());
+let unknown_use = consumed_sites((t, h), UseSite { position, declaration, .. }) * !effects_at(((t, h), declaration), _)
+    |- (t, ValidationError { reason = () inject UnknownDeclaration, site = (h, position) inject AtPosition });
 let future_use = consumed_sites | filter((_, u : UseSite) -> (u.position, u.declaration) le)
-    | map(((t, _), _) -> (t, ()));
+    | map(((t, h), u : UseSite) -> (t, ValidationError { reason = () inject EarlyUse, site = (h, u.position) inject AtPosition }));
 
 -- 5. Why did the call stop?
 --
 -- A suspension ends a call without an answer. A timer asks to run again
--- at a deadline. A gap means the worker reached its work limit. A step
--- waits for the engine to freeze a child's answer permanently. A pause waits
--- for somebody to settle an unknown outcome that the call read.
+-- at a deadline. A work limit means that the worker has no calls left. A freeze
+-- waits for the engine to keep a child's answer permanently. A pause waits
+-- for somebody to settle an unknown outcome that the call read. Stopped covers
+-- the rest, and the facts of the call must show the obstacle.
 --
 --   awaits          call -> () once per pending group
---   child_stops     call -> () for an empty result
+--   child_stops     call -> () for an end without an answer
 --   blocked_sites   caller -> position of a blocked read or stopped child
 --
 -- If a read blocks at site 3, the call size must be 4. Continuing would let
 -- the caller make decisions beyond an unavailable input.
-let child_stops = terminals | filter((_, (_, e : EndSite)) -> (e.node.result len, 0) eq)
+let child_stops = terminals | filter((_, (_, e : EndSite)) -> e.end match (Returned (_ -> 0), Decided (_ -> 0),
+        Stopped (_ -> 1), Timer (_ -> 1), WorkLimit (_ -> 1), Freeze (_ -> 1), Pause (_ -> 1)))
     | map((k, _) -> (k, ()));
-let blocked_sites = (read_sites(k, (p, _, _, _, 1)) |- (k, p))
+let blocked_sites = (read_sites(k, Read { position, result = Blocked(), .. }) |- (k, position))
     + (citations((t, c), (h, p, _)) * child_stops((t, c), ()) |- ((t, h), p));
 let continued = blocked_sites | join(terminals, (k, (p, (_, e : EndSite))) -> (k, (p, e.size)))
-    | filter((_, (p, n)) -> ((p, 1) add, n) ne) | map(((t, _), _) -> (t, ()));
+    | filter((_, (p, n)) -> ((p, 1) add, n) ne)
+    | map(((t, h), (p, _)) -> (t, ValidationError { reason = () inject WorkAfterStop, site = (h, p) inject AtPosition }));
 
--- Account for each empty result exactly once. A timer, gap or step can
--- also explain it. A call with a value must have no suspension reason.
--- Two missing members of the same wait count once through check_waits.
+-- Account for each Stopped end exactly once. Every other end is its own
+-- explanation, so an obstacle next to one went unreported. Two missing members
+-- of the same wait count once through check_waits.
 --
---   continued           blocked site followed by more work
---   suspensions         call -> () per reason
---   suspend_counts      call -> number of reasons
---   short_stream_result empty result with zero or several reasons
---   unexpected_result   value returned despite a suspension
-let pauses = terminals(k, (_, (_, _, _, 2))) |- (k, ());
-let suspensions = awaits + (blocked_sites | map((k, _) -> (k, ())))
-    + (terminals | filter((_, (_, e : EndSite)) -> (e.node.deadline, 0) gt) | map((k, _) -> (k, ())))
-    + (terminals(k, (_, (_, (_, _, 1), _, _))) |- (k, ()))
-    + (terminals(k, (_, (_, _, _, 1))) |- (k, ())) + pauses;
-let suspend_counts = suspensions | count;
-let short_stream_result = child_stops((t, h), _) * !suspend_counts((t, h), 1) |- (t, ());
-let unexpected_result = suspensions((t, h), _) * !child_stops((t, h), _) |- (t, ());
+--   continued          blocked site followed by more work
+--   obstacles          call -> () per pending group and blocked site
+--   obstacle_counts    call -> number of obstacles
+--   unexplained        Stopped without an obstacle
+--   overexplained      Stopped with several
+--   unreported         an answer, timer, limit, freeze or pause despite an obstacle
+--   timeless           a timer without a time to wake up
+let obstacles = awaits + (blocked_sites | map((k, _) -> (k, ())));
+let obstacle_counts = obstacles | count;
+let stopped = terminals(k, (_, EndSite { end = Stopped(), .. })) |- (k, ());
+let unexplained = stopped((t, h), _) * !obstacles((t, h), _)
+    |- (t, ValidationError { reason = () inject UnexplainedStop, site = h inject InCall });
+let overexplained = stopped((t, h), _) * obstacle_counts((t, h), n) * @gt(n, 1)
+    |- (t, ValidationError { reason = () inject SeveralStops, site = h inject InCall });
+let unreported = obstacle_counts((t, h), _) * !stopped((t, h), _)
+    |- (t, ValidationError { reason = () inject UnreportedStop, site = h inject InCall });
+let timeless = terminals((t, h), (_, EndSite { end = Timer(at), .. })) * @le(at, 0)
+    |- (t, ValidationError { reason = () inject InvalidTimer, site = h inject InCall });
 
 -- A step can freeze only the last child call. A missing effect cannot
 -- suspend twice on the same declaration. A repeated read needs a pinned
 -- original even if its missing join contributed no evidence.
 --
 --   last_calls       calls ending exactly at their final child
---   wrong_step       step flag without such a child
+--   wrong_step       freeze without such a child
 --   duplicate_wait   several pending uses of the same declaration
 --   unknown_read     reread with no direct read at the cited site
 --   wrong_pause      pause in a call that read no unknown outcome
 let last_calls = linked_sites | join(terminals, (k, (l : LinkSite, (_, e : EndSite))) -> (k, (l.position, e.size)))
     | filter((_, (p, n)) -> ((p, 1) add, n) eq) | map((k, _) -> (k, ()));
-let wrong_step = terminals((t, h), (_, (_, _, _, 1))) * !last_calls((t, h), _) |- (t, ());
-let duplicate_wait = consumed_sites(k, (_, p, _, 0, _)) |- ((k, p), ()) | count
-    | filter((_, n) -> (n, 1) gt) | map((((t, _), _), _) -> (t, ()));
-let doubted = consumed_sites(k, (_, _, _, 4, _)) |- (k, ()) | distinct;
-let wrong_pause = pauses((t, h), _) * !doubted((t, h), _) |- (t, ());
-let unknown_read = read_again((t, h), (_, p)) * !pinned_reads((t, h), (p, _, _, _, _)) |- (t, ());
+let wrong_step = terminals((t, h), (_, EndSite { end = Freeze(), .. })) * !last_calls((t, h), _)
+    |- (t, ValidationError { reason = () inject FreezeWithoutCall, site = h inject InCall });
+let duplicate_wait = consumed_sites(k, UseSite { declaration, result = Unanswered(), .. }) |- ((k, declaration), ()) | count
+    | filter((_, n) -> (n, 1) gt)
+    | map((((t, h), p), _) -> (t, ValidationError { reason = () inject RepeatedWait, site = (h, p) inject AtPosition }));
+let pauses = terminals(k, (_, EndSite { end = Pause(), .. })) |- (k, ());
+let doubted = consumed_sites(k, UseSite { result = InDoubt(_), .. }) |- (k, ()) | distinct;
+let wrong_pause = pauses((t, h), _) * !doubted((t, h), _)
+    |- (t, ValidationError { reason = () inject PauseWithoutDoubt, site = h inject InCall });
+let unknown_read = read_again((t, h), (at, p)) * !pinned_reads((t, h), Read { position = p, .. })
+    |- (t, ValidationError { reason = () inject UnknownRead, site = (h, at) inject AtPosition });
 
 -- 6. A saga can undo actions it obtained before a failure. Intake
 -- records those acquisitions only if the whole reply passes validation. A
@@ -128,21 +140,24 @@ let saga_earned = saga_check::saga_earned;
 -- 7. Return one verdict per ticket.
 --
 -- Only a complete attempt without a counterexample supplies an owner and
--- question to intake. The pump sees invalid separately. Rejection still
--- clears the provisional inbox and releases the assignment.
+-- invocation to intake. Several checks can fail for one ticket. Keep every reason
+-- for the pump. Project them to one row per ticket before the antijoin, so a
+-- ticket is excluded once however many reasons it has. Rejection still clears the
+-- provisional inbox and releases the assignment, because wire_done never looks here.
 --
---   invalid_stream    rejected ticket -> ()
---   accepted_stream   surviving ticket -> (assigned owner, question)
-let invalid_stream = stream_check::errors + call_check::errors + wait_check::errors
-    + saga_check::errors + duplicated_resource + unknown_use
-    + future_use + continued + short_stream_result + unexpected_result
+--   validation_errors   3 -> each reason and place, once
+--   invalid_stream      3 -> ()
+--   accepted_stream     surviving ticket -> (assigned owner, invocation)
+let validation_errors = stream_check::errors + call_check::errors + wait_check::errors
+    + saga_check::errors + duplicated_resource + unknown_use + future_use + continued
+    + unexplained + overexplained + unreported + timeless
     + wrong_step + wrong_pause + duplicate_wait + unknown_read | distinct;
-
-output "invalid" = invalid_stream;
+output "invalid" = validation_errors;
+let invalid_stream = validation_errors | map((t, _) -> (t, ())) | distinct;
 let accepted_stream = assignments(t, job) * !invalid_stream(t, _) |- (t, job);
 
 -- Place in the program
 --   intake       supplies finishes, call occurrences and their ordered sites
 --   deployment   supplies saga and inverse registrations
---   invalid      reports rejected tickets on the pump tail
+--   invalid      tells the pump why it rejected a ticket
 --   intake       uses accepted_stream to select evidence for the resolver

@@ -12,8 +12,9 @@ from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_runtime.deployment import load
 from mz_workflows_runtime.evidence import Policy
-from mz_workflows_runtime.inputs import MAINTAIN, StockInput
-from mz_workflows_runtime.rules import POST, Compiled
+from mz_workflows_runtime.identities import account_name
+from mz_workflows_runtime.inputs import Operation, StockInput
+from mz_workflows_runtime.rules import Compiled, PostingChange
 from tests.rules import policy, request as supplied
 
 
@@ -24,7 +25,9 @@ class Limit(BaseModel):
 
 def taken(compiled: Compiled | None) -> dict[str, int]:
     assert compiled
-    return {t.name: t.units for t in compiled.terms if t.part == POST}
+    return {
+        account_name(post.account): post.units for post in compiled.postings if post.change == PostingChange.RAISES()
+    }
 
 
 def test_allocation_rules():
@@ -148,7 +151,7 @@ def test_local_grants_and_guard_coverage():
     req, smaller = declare(4), declare(3)
     assert quoted == [4, 3]
     [(kind, rules)] = grants.bind(fn, req).policies
-    assert (kind, taken(rules)) == (MAINTAIN, {"stock/warehouse": 4})
+    assert (kind, taken(rules)) == (Operation.MAINTAIN, {"stock/warehouse": 4})
     [(_, rules)] = grants.bind(fn, smaller).policies
     assert taken(rules) == {"stock/warehouse": 3}
     # The runtime compiles what the worker sent and never evaluates the policy itself.

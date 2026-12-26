@@ -18,7 +18,8 @@ from mz_workflows.sdk.worker import evaluate
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_runtime.codec import Update
-from tests.protocol.relay import Relay
+from mz_workflows_runtime.inputs import Outcome
+from tests.protocol.relay import PRIVATE, SHARED, Relay, receipt
 
 UNKNOWN = (
     "Nobody knows yet whether this happened. Do not repeat it or do something else in its place. "
@@ -85,9 +86,9 @@ def play(replies, limits=None, output=Answer):
                 result, refusal = encode(model.result, await script.turn(*request)), None
             except ObservationFailed as exc:
                 result, refusal = None, str(exc)
-            receipt = ("op", 1, result, ("support", "1")) if result else None
+            found = receipt(Outcome.SUCCESS(result), ("support", "1")) if result else None
             relay.db.peek.side_effect = lambda name, epoch, key: (
-                [Update(key, receipt)] if receipt and name == "receipts" and key[-1] == ("support", "1") else []
+                [Update(key, found)] if found and name == "receipts" and key[-1] == PRIVATE(("support", "1")) else []
             )
             assert refusal is None
         return await relay.exchange(batch)
@@ -182,12 +183,12 @@ def test_the_model_can_still_answer_at_a_limit(limits, message):
 @pytest.mark.parametrize(
     "outcome, tool, told",
     [
-        (2, "pay", (True, f"{UNKNOWN} (timed out)")),
-        (2, "careful", (False, "a person will check")),
-        (2, "careless", (True, f"{UNKNOWN} (timed out)")),
-        (0, "pay", (True, "timed out")),
-        (0, "careful", (False, "paid in another way")),
-        (0, "careless", (True, "timed out")),
+        (Outcome.UNKNOWN, "pay", (True, f"{UNKNOWN} (timed out)")),
+        (Outcome.UNKNOWN, "careful", (False, "a person will check")),
+        (Outcome.UNKNOWN, "careless", (True, f"{UNKNOWN} (timed out)")),
+        (Outcome.REFUSAL, "pay", (True, "timed out")),
+        (Outcome.REFUSAL, "careful", (False, "paid in another way")),
+        (Outcome.REFUSAL, "careless", (True, "timed out")),
     ],
 )
 def test_what_the_model_hears_about_an_action(outcome, tool, told):
@@ -239,9 +240,11 @@ def test_what_the_model_hears_about_an_action(outcome, tool, told):
         if ask.HasField("fetch") and ask.fetch.observations:
             [query] = ask.fetch.observations
             reply = await script.turn(*model.args.validate_json(query.args))
-            receipts[("support", "1")] = ("op", 1, encode(model.result, reply), ("support", "1"))
+            receipts[PRIVATE(("support", "1"))] = receipt(
+                Outcome.SUCCESS(encode(model.result, reply)), ("support", "1")
+            )
         elif ask.HasField("fetch"):
-            receipts[("", "")] = ("op", outcome, "timed out", ("", ""))
+            receipts[SHARED] = receipt(outcome("timed out"))
         relay.db.peek.side_effect = lambda name, epoch, key: (
             [Update(key, receipts[key[-1]])] if name == "receipts" and key[-1] in receipts else []
         )

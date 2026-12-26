@@ -22,7 +22,11 @@
 -- gap. A gap means that the worker reached its work limit before this call.
 -- The next worker starts there. For reads, confirmed absence is a usable
 -- answer while a block prevents progress.
-enum Invocation = Root | Call;
+--
+--   variant   lane   payload
+--   Present      0   JSON of the row, even null
+--   Missing      1   ()
+--   Blocked      2   ()
 enum NodeResult = Completed Json | Suspended;
 enum ReadResult = Present Json | Missing | Blocked;
 
@@ -30,24 +34,36 @@ enum ReadResult = Present Json | Missing | Blocked;
 -- rows. Each edge saves what the parent relied on at a particular position,
 -- including whether that use is a step. A step asks the engine to freeze
 -- the child's answer. The permanent record of that value is a seal.
-struct Node = { invocation: Invocation, result: NodeResult, deadline: Millis, gap: int };
+--
+-- The question in the key says whether the node is the root. A deadline is None
+-- for every node that does not wait for a time.
+struct Node = { result: NodeResult, deadline: Option(Millis), gap: int };
 struct Read = { position: int, source: Text, key: Text, result: ReadResult };
 struct Edge = { position: int, child: Question, expected: NodeResult, seal: int };
 
--- 2. Decode the facts at the boundary.
+-- 2. What does an accepted end leave to save?
 --
--- A length test distinguishes an ordinary call from the root and a present
--- JSON value from missing bytes. Even null has bytes. A blocked flag takes
--- precedence over either interpretation of the read payload.
-struct ReadInput = { position: int, source: Text, key: Text, value: Text, blocked: int };
+-- Intake sends the choice of the worker. A saved node needs less. All ways to
+-- stop share one result, and only a timer and a work limit give the engine a
+-- reason of its own to run the call again.
+--
+--   end           result            deadline   gap
+--   Returned $4   Completed $4      None        0
+--   Timer 15      Suspended         Some(15)    0
+--   WorkLimit     Suspended         None        1
+--   the others    Suspended         None        0
+--
+-- A permanent decision never gets here. admission.ddp keeps its result.
 struct EdgeInput = { position: int, handle: Text };
-let returns = wire_returns
-    | map((t, (q : Question, (v, deadline, gap))) ->
-        (t, (q, Node { invocation = (q.args len, () inject Call, () inject Root) select, result = (v len, v inject Completed, () inject Suspended) select, deadline, gap })));
-let evidence = wire_evidence
-    | map((t, (q, (position, source, key, v, blocked))) ->
-        let available = (v len, v inject Present, () inject Missing) select in
-        (t, (q, Read { position, source, key, result = (blocked, () inject Blocked, available) select })));
+let returns = wire_returns | map((t, (q, end : CallEnd)) ->
+    let result = end match (Returned (v -> v inject Completed), Decided (_ -> () inject Suspended),
+        Stopped (_ -> () inject Suspended), Timer (_ -> () inject Suspended), WorkLimit (_ -> () inject Suspended),
+        Freeze (_ -> () inject Suspended), Pause (_ -> () inject Suspended)) in
+    let (due, timed) = end match (Returned (_ -> (0, 0)), Decided (_ -> (0, 0)), Stopped (_ -> (0, 0)),
+        Timer (at -> (at, 1)), WorkLimit (_ -> (0, 0)), Freeze (_ -> (0, 0)), Pause (_ -> (0, 0))) in
+    (t, (q, Node { result, deadline = (due, timed) branch Option map_variant None (_ -> ()),
+        gap = (end, () inject WorkLimit) eq })));
+let evidence = wire_evidence;
 
 --   cited   (ticket, handle) -> (question, result)
 --
@@ -57,8 +73,7 @@ let evidence = wire_evidence
 -- did run answers through its own return. A question can run under several
 -- handles, and local_handles finds each of them.
 let local_handles = wire_local_handles;
-let cached_values = wire_references | map((k, (child, v)) ->
-    (k, (child, (v len, v inject Completed, () inject Suspended) select)));
+let cached_values = wire_references | map((k, (child, v)) -> (k, (child, v inject Completed)));
 let fresh_values = returns | map((t, (q, v : Node)) -> ((t, q), v.result))
     | join(local_handles, ((t, q), (v, h)) -> ((t, h), (q, v)));
 let cited = cached_values + fresh_values;
@@ -140,8 +155,7 @@ let next_links = updated_links::rows;
 --
 -- A source that is still loading cannot establish withdrawal. Keep its
 -- attached roots so a temporary outage cannot discard a held effect.
-let invocations = candidates | map((n, v : Node) -> (n, v.invocation));
-let roots = invocations((o, q), Root()) |- (o, (o, q));
+let roots = candidates((o, Root(fn)), _) |- (o, NodeKey { owner = o, question = fn inject Root });
 let known = roots | map((o, _) -> (o, ()));
 let absent = known - (known(o, ()) * present(o, _) |- (o, ()));
 let missing_drivers = absent | map(((fn, k), _) -> (fn, k));

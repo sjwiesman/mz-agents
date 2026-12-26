@@ -11,8 +11,9 @@
 
 -- 1. What does a call need?
 --
--- Python evaluates the rules for one exact request and sends them as one
--- policy. functions/rules.ddp lists the rules of the first call above.
+-- A worker evaluates the policy for one exact request. The runtime compiles
+-- the result and sends it as one list of rules. functions/rules.ddp lists the
+-- rules of the first call above.
 --
 --   rules_saved     node -> RuleInput
 --   current_rules   retained and replacement rules on reachable nodes
@@ -29,17 +30,22 @@ let current_rules = active_rules::rows;
 set rules_saved = current_rules;
 
 -- An offer is an operation the engine proposes to send. Match its owner,
--- kind and target, so the rules for a different target never apply. Two
+-- kind and target, so the rules for a different target never apply. An undo has
+-- no target and never matches here, see part 2. Two
 -- calls that make the same request bring the same rules. allocations.ddp uses
 -- the same index.
 --
---   requested_calls   (resource, owner, kind, target) -> ()
+--   rule_index        RequestKey -> Policy
+--   requested_calls   RequestKey -> ()
 --   quoted            applicant -> Policy
-let rule_index = current_rules | map(((o, _), (r, kind, v, policy)) ->
-    ((r, o, ((), kind) branch Operation, v), policy)) | distinct;
-let requested_calls = offers | map((k : Applicant, offer : Offer) ->
-    ((k.resource, k.owner, offer.request.kind, offer.request.target), ()));
-let quoted = requested_calls | join(rule_index, ((r, owner, _, _), (_, policy)) -> (Applicant { resource = r, owner }, policy));
+let rule_index = current_rules | map(((owner, _), rules : RuleInput) -> (RequestKey {
+    resource = rules.resource, owner, kind = rules.kind, target = rules.target inject Some
+}, rules.policy)) | distinct;
+let requested_calls = offers | map((k : Applicant, offer : Offer) -> (RequestKey {
+    resource = k.resource, owner = k.owner, kind = offer.request.kind, target = offer.request.target
+}, ()));
+let quoted = requested_calls | join(rule_index, (k : RequestKey, (_, policy)) ->
+    (Applicant { resource = k.resource, owner = k.owner }, policy));
 
 -- 2. Who pays for a future undo?
 --
@@ -65,8 +71,10 @@ let quoted = requested_calls | join(rule_index, ((r, owner, _, _), (_, policy)) 
 -- to hold something. Its undo rules wait with it.
 let concluded = (done(id, _) * !unclear(id, _) |- (id, ())) + (settled_doubts | map((id, _) -> (id, ())));
 let undo_quoted = offers | filter((_, offer : Offer) -> (offer.request.kind, () inject Maintain) eq)
-    | map((k : Applicant, offer : Offer) -> ((k.resource, k.owner, () inject Undo, offer.request.target), ()))
-    | join(rule_index, ((r, owner, _, _), (_, policy)) -> (Applicant { resource = r, owner }, policy));
+    | map((k : Applicant, offer : Offer) -> (RequestKey {
+        resource = k.resource, owner = k.owner, kind = () inject Undo, target = offer.request.target
+    }, ()))
+    | join(rule_index, (k : RequestKey, (_, policy)) -> (Applicant { resource = k.resource, owner = k.owner }, policy));
 var undo_started : (AssignmentId, (Text, Policy));
 var undo_rules : (Text, Policy);
 let kept_undo = undo_started | join(concluded, (_, ((r, policy), _)) -> (r, policy))
@@ -86,7 +94,7 @@ let policies = quoted + (undoing | join(undo_now, (_, (k, policy)) -> (k, policy
 --   unruled      applicants for a call without rules
 --   asking       applicant -> () for a call with rules and without a worker
 --   call_since   applicant -> time it first asked, kept while it asks
---   call_line    applicant -> (arrival, deferral, reserve delay)
+--   call_line    applicant -> QueueEntry
 --   call_places  request -> arrival plus deferral
 --   calls_due    requests that hold their place by now
 --
@@ -109,10 +117,11 @@ let arrival_time = newcomers_at - (newcomers_at | delay((_, (_, (t))) -> ((t, 1)
     | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
 let call_times = (call_since(k, t) * asking(k, _) |- (k, t))
     + (newcomers | map((k, _) -> ((), k)) | join(arrival_time, (_, (k, t)) -> (k, t)));
-let call_line = asked | join(call_times, (k, (p : Policy, t)) -> (k, (t, p.defer_ms, p.reserve_ms)));
-let call_places = call_line | map((r, (t, defer, _)) -> (r inject Calling, (t, defer) add));
-let calls_due = call_line | filter((_, (_, _, after)) -> (after, 0) ge)
-    | delay((_, (t, _, after)) -> ((t, after) add)) | map((r, _) -> (r inject Calling, ()));
+let call_line = asked | join(call_times, (k, (p : Policy, arrival)) ->
+    (k, QueueEntry { arrival, defer_ms = p.defer_ms, reserve_ms = p.reserve_ms }));
+let call_places = call_line | map((k, q : QueueEntry) -> (k inject Calling, (q.arrival, q.defer_ms) add));
+let calls_due = call_line(k, QueueEntry { arrival, reserve_ms = Some(after), .. }) |- (k, (arrival, after))
+    | delay((_, (arrival, after)) -> ((arrival, after) add)) | map((k, _) -> (k inject Calling, ()));
 
 -- 4. Who goes ahead?
 --
@@ -131,19 +140,19 @@ let cleared = ruling::granted(Calling(k), _) |- (k, ());
 
 --   chosen_calls   resource -> an applicant that may start
 --   ready_calls    the same without resources that already have a worker
---   demand         Job -> payload
+--   demand         Job -> Task
 --
 -- A call without rules goes straight to the queue. A granted call without a
 -- free worker holds nothing yet. It asks again at the next cut, still ahead
--- of everyone who arrived after it. The services payload has an empty
--- function name in place of a question.
+-- of everyone who arrived after it. Jobs of both kinds share one queue. The
+-- Task says what the job is about today, see assignment.ddp.
 let chosen_calls = unruled + cleared | map((k : Applicant, _) -> (k.resource, k)) | min;
 let ready_calls = chosen_calls(r, k) * !in_flight_calls(r, _) |- (r, k);
-let services = ready_calls | map((r, _) -> (r inject Service, ("", r)));
+let services = ready_calls | map((r, k) -> (r inject Service, k inject Deliver));
 let turned_down = ruling::refused(Calling(k), _) * offers(k, offer) * !call_backorders(k, _) |- (k, offer)
     | map((k : Applicant, offer : Offer) -> (k.resource, ((offer.request.kind, () inject Commit) ne, offer)));
 let call_losses = turned_down(r, v) * !chosen_calls(r, _) |- (r, v);
-let demand = (evaluations | map((owner, call) -> (owner inject Evaluate, call))) + services;
+let demand = (evaluations | map((owner, invocation) -> (owner inject Evaluate, invocation inject Run))) + services;
 
 -- 5. What does a started call remember?
 --
@@ -152,15 +161,14 @@ let demand = (evaluations | map((owner, call) -> (owner inject Evaluate, call)))
 -- can disappear before the provider answers.
 --
 --   call_holds     holder -> (account, amount) while the call runs
---   call_endings   holder -> postings for the ways it can end
-let starting = assigned(id, (Service(r), _)) |- (r, id);
-let started = starting | map((r, _) -> (r, ())) | distinct;
-let starting_calls = starting | join(ready_calls, (_, (id, k)) -> (k, id));
+--   call_endings   holder -> EndPosting for each way it can end
+let starting_calls = assigned(id, (_, Deliver(k))) |- (k, id);
+let started = starting_calls | map((k : Applicant, _) -> (k.resource, ())) | distinct;
 let holders = starting_calls | map((k, id) -> (k inject Calling, id inject Running));
-let call_holds = terms::postings | filter((_, (rule : Rule, _)) -> (rule.event, "held") eq)
-    | join(holders, (_, ((rule : Rule, n), h)) -> (h, (rule.name, n)));
-let call_endings = terms::postings | filter((_, (rule : Rule, _)) -> (rule.event, "held") ne)
-    | join(holders, (_, ((rule, _), h)) -> (h, rule));
+let call_holds = terms::postings(p, (PostingRule { event = WhileHeld(), account, .. }, n)) * holders(p, h)
+    |- (h, (account, n));
+let call_endings = terms::postings(p, (PostingRule { event = OnEnd(ending), account, units, rate, lasts, .. }, _))
+    * holders(p, h) |- (h, EndPosting { ending, account, units, rate, lasts });
 set call_since = call_times + (call_since(k, t) * ?refused_owners(k, _) * !asking(k, _) |- (k, t))
     - (call_times(k, t) * starting_calls(k, _) |- (k, t));
 set undo_started = (undo_started(id, v) * !concluded(id, _) |- (id, v))

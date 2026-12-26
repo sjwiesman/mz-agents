@@ -9,10 +9,11 @@ import psycopg
 from mz_workflows_contracts import application_id
 from mz_workflows_contracts.protocol.session import ProtocolError
 
-from .codec import Change, Update
+from .codec import Change, Update, optional
+from .identities import RuleFact
+from .inputs import PoolBinding
 from .install import adapter
 from .registry import Deployed, driver, load
-from .rules import UNIT, account, fact
 from .server import ROOT
 
 
@@ -100,18 +101,17 @@ def registration(deployed: Deployed) -> Iterator[Change]:
             yield "inverses", Update(action.name, (action.inverse.action, "null"))
         if action.provider.lookup_ms:
             yield "lookups", Update(action.name, action.provider.lookup_ms)
-        yield "capabilities", Update((0, action.name), (int(local or action.provider.update), -1))
+        yield "actions", Update(action.name, int(local or action.provider.update))
     for obs in app.observables:
-        yield "capabilities", Update((1, obs.name), (0, obs.ttl_ms or -1))
-    yield "constants", Update(UNIT, 1)
+        yield "observables", Update(obs.name, optional(obs.ttl_ms or None))
+    yield "constants", Update(RuleFact.UNIT(), 1)
     for source in sorted(deployed.tracked):
         yield "tracked", Update(source)
     for pool in app.pools:
         live = pool.live
         for measure, field in (("limit", live.field), ("price", live.price_field)):
             if field:
-                prefixes = account(pool.name, ""), fact(live.view, field, "")
-                yield "pools", Update(live.view, (measure, *prefixes))
+                yield "pools", Update(live.view, PoolBinding(measure, pool.name, field))
         if pool.sampled_by:
             yield "sample_sources", Update(pool.name, pool.sampled_by)
     for fn in app.functions:

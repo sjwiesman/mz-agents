@@ -4,27 +4,38 @@ import asyncio
 from itertools import count
 
 from mz_workflows.sdk.app import View
-from mz_workflows_runtime.codec import Items, Update
+from mz_workflows_runtime.codec import NONE, Items, Tagged, Update, checked, optional, some
 from mz_workflows_runtime.evidence import Binding
+from mz_workflows_runtime.identities import RuleFact, account_name, fact_name
 from mz_workflows_runtime.inputs import (
-    COMMIT,
-    MAINTAIN,
-    UNDO,
+    DECISION,
+    WAITING,
+    WAITING_REQUEST,
+    Audience,
+    CallEnd,
+    CountResult,
+    Decision,
+    DecisionState,
     DeclarationInput,
-    Intent,
-    NodeInput,
+    Operation,
+    Outcome,
     ProviderReply,
     Question,
+    ReadResult,
+    ReceiptKey,
+    Review,
     RuleInput,
+    Shortage,
+    WaitReason,
 )
-from mz_workflows_runtime.rules import fact
+from mz_workflows_runtime.providers import ANSWER, Answer
 from mz_workflows_runtime.server import pulse, server
-from tests.ddir.programs import INPUTS, program
+from tests.ddir.programs import INPUTS, Job, Proposal, WireIntent, program
 from tests.rules import allocation_policy, call_policy, decision_policy
 
-ROOT = Question("claim", "")
+ROOT = Question.ROOT("claim")
 PROBES = """
-output "balances_now" = opening | filter(((_, side), _) -> (side, 0) eq) | map(((a, _), n) -> (a, n));
+output "balances_now" = opening | filter(((_, side), _) -> (side, () inject High) eq) | map(((a, _), n) -> (a, n));
 output "granted_now" = (paid_entries | map((_, e : Entry) -> (e.key.key, ()))) + (local_wins | map((r, _) -> (r, ())));
 output "refused_now" = (entries | join(losses, (_, (e : Entry, _)) -> (e.key.key, ())))
     + (local_losses | map((r, _) -> (r, ())));
@@ -49,12 +60,14 @@ class Desk:
         self.operations: dict[str, str] = {}
         self.refused: list[str] = []
         self.rerun: list[str] = []
+        # The assignment that each workflow run holds, by owner.
+        self.readers: dict[str, tuple] = {}
         self.owners: set[str] = set()
         self.proposed: dict[str, tuple[str, ...]] = {}
         self.fields: dict[tuple[str, str], dict[str, int | None]] = {}
         self.pulses: list[tuple] = []
         self.pending = [
-            ("constants", Update("", 1)),
+            ("constants", Update(RuleFact.UNIT(), 1)),
             ("nonce", Update((), ("run", "short: "))),
             ("bindings", Update("orders", ("claim", "@claim"))),
             ("bindings", Update("requests", ("book", "@book"))),
@@ -63,8 +76,8 @@ class Desk:
             ("final_names", Update("review")),
             ("pages", Update("review", 9)),
             ("local_names", Update("seat")),
-            ("capabilities", Update((0, "hold"), (0, -1))),
-            ("capabilities", Update((0, "seat"), (1, -1))),
+            ("actions", Update("hold", 0)),
+            ("actions", Update("seat", 1)),
             *(("slots", Update(n)) for n in range(1, workers + 1)),
         ]
 
@@ -74,8 +87,8 @@ class Desk:
         rules,
         *,
         review: tuple[str, ...] = (),
-        timeout_ms: int = 0,
-        deadline: int = 0,
+        timeout_ms: int | None = None,
+        deadline: int | None = None,
         reads: tuple[tuple[str, str], ...] = (),
         absent: tuple[str, ...] = (),
         page: tuple[str, ...] = (),
@@ -90,12 +103,15 @@ class Desk:
         accept, *release = review or ("",)
         if name not in self.proposed:
             self.appear(name, page)
-        for key, missing in [*((key, 0) for key in reads), *((("@book", key), 1) for key in absent)]:
-            self.pulse("final_reads", ticket, (key, missing))
+        for key in reads:
+            self.pulse("final_reads", ticket, (key, ReadResult.PRESENT("1")))
+        for key in absent:
+            self.pulse("final_reads", ticket, (("@book", key), ReadResult.MISSING()))
         self.pulse("done", (99, ticket), ())
         self.pulse("replies", ticket, ("review" if page else "book", name))
-        terms = ("votes", accept, "{}") if review else ("", "", "")
-        self.pulse("proposals", ticket, (name, self.db.epoch, len(page) or 1, terms, "no", deadline, timeout_ms))
+        shortage = some(Shortage("no", optional(deadline)))
+        terms = some(Review("votes", accept, "{}", optional(timeout_ms))) if review else NONE
+        self.pulse("proposals", ticket, Proposal(name, self.db.epoch, len(page) or 1, shortage, terms))
         for position in range(1, (len(page) or 1) + 1):
             self.pulse("results", ticket, (position, "yes"))
         for label in release:
@@ -117,45 +133,56 @@ class Desk:
         """Remove the row that a decision is about."""
         self.subject(name, self.proposed.pop(name), -1)
 
-    def vote(self, name: str, label: str):
+    def vote(self, name: str, label: str, body: str | None = None):
+        """Add the row of a vote. Its JSON is the label unless the test gives another."""
+        body = label if body is None else body
         self.pending += [
-            ("rows", Update(("votes", name), label)),
-            ("labels", Update(("votes", name), (label, label))),
+            ("rows", Update(("votes", name), body)),
+            ("labels", Update(("votes", name), (label, body))),
         ]
 
     def allocate(self, name: str, rules, *, resource: str = "", target: str = "1", commit: bool = False, **line):
-        kind, resource = COMMIT if commit else MAINTAIN, resource or name
+        kind, resource = Operation.COMMIT if commit else Operation.MAINTAIN, resource or name
         ticket = self.declare(name, "seat", kind, target, resource)
         self.pulse("rules", ticket, (ROOT, RuleInput.of(resource, kind, target, allocation_policy(rules, **line))))
 
     def bind(self, name: str, binding: Binding):
         """Declare exactly what the runtime would send for one action of a real app."""
         request = binding.intent.request
-        ticket = self.declare(name, request.name, request.kind, request.target, binding.intent.resource)
+        ticket = self.declare(name, request.name, Operation.of(request.kind), request.target, binding.intent.resource)
         for kind, policy in binding.policies:
             assert policy
             self.pulse("rules", ticket, (ROOT, RuleInput.of(binding.intent.resource, kind, request.target, policy)))
         for stock in binding.stock:
             self.pulse("stock", ticket, (ROOT, stock))
 
-    def ask(self, name: str, policy, *, resource: str = "", target: str = "1", commit: bool = False, **line):
+    def ask(self, name: str, policy, *, resource: str = "", target: str = "1", commit: bool = False, **line) -> int:
         """Declare a provider call. Withdrawing a hold runs its undo. A call runs under the name of its resource."""
         resource = resource or name
-        ticket = self.declare(name, "hold", COMMIT if commit else MAINTAIN, target, resource)
-        for kind, release in ((COMMIT, False),) if commit else ((MAINTAIN, False), (UNDO, True)):
+        ticket = self.declare(name, "hold", Operation.COMMIT if commit else Operation.MAINTAIN, target, resource)
+        for kind, release in (
+            ((Operation.COMMIT, False),) if commit else ((Operation.MAINTAIN, False), (Operation.UNDO, True))
+        ):
             if found := call_policy(policy(), **line, release=release):
                 self.pulse("rules", ticket, (ROOT, RuleInput.of(resource, kind, target, found)))
+        return ticket
 
-    def declare(self, name: str, action: str, kind: int, target: str, resource: str = "") -> int:
+    def cite(self, name: str, policy, evidence: Tagged, **line):
+        """Reply as a run that asked for the same call and went on with this evidence of its outcome."""
+        self.pulse("receipt_uses", (self.ask(name, policy, **line), ROOT, 0), (1, evidence))
+        if name in self.readers:
+            self.pulse("done", self.readers.pop(name), ())
+
+    def declare(self, name: str, action: str, kind: Operation, target: str, resource: str = "") -> int:
         resource = resource or name
         ticket = next(self.tickets)
         if name not in self.owners:
             self.owners.add(name)
             self.pending.append(("rows", Update(("orders", name), "1")))
         self.pulse("replies", ticket, ("claim", name))
-        self.pulse("returns", ticket, (ROOT, NodeInput("1", 0, 0)))
+        self.pulse("returns", ticket, (ROOT, CallEnd.RETURNED("1")))
         self.pulse(
-            "intents", ticket, (ROOT, Intent(0, resource, DeclarationInput(kind, action, resource, target, -1), 0, ""))
+            "intents", ticket, (ROOT, WireIntent(0, resource, DeclarationInput(kind(), action, resource, target, NONE)))
         )
         return ticket
 
@@ -171,34 +198,36 @@ class Desk:
             if values:
                 self.pending.append(("rows", Update((view.name, key), str(values), diff)))
             self.pending += [
-                ("facts", Update((view.name, key), (fact(view.name, field, key), value), diff))
+                ("facts", Update((view.name, key), (field, value), diff))
                 for field, value in values.items()
                 if value is not None
             ]
 
-    def settle(self, name: str, success: int = 1, usage: int = -1):
+    def settle(self, name: str, ended: Outcome = Outcome.SUCCESS, usage: int | None = None, text: str = "null"):
         slot = self.running.pop(name)
         assert not any(event[:2] == ("authorize", slot) for event in self.pulses), "a call settles after it is sent"
         self.pulse("done", slot, ())
-        self.pulse("settlements", slot, ProviderReply(success, "null", usage))
+        self.pulse("settlements", slot, ProviderReply(ended(text), optional(usage)))
 
-    def find(self, name: str, happened: int, value: str = "null"):
+    def find(self, name: str, ended: Outcome, value: str = "null"):
         """Write down by hand what became of a call with an unknown outcome."""
-        self.pending.append(("by_hand", Update(self.operations[name], (happened, value))))
+        self.pending.append(("by_hand", Update(self.operations[name], ended(value))))
 
-    async def answer(self, name: str, owner: str = "", target: str = "1") -> tuple[int, str] | None:
-        """What a workflow would read now: 1 for a result, 0 for a refusal or 2 for an unknown outcome."""
+    async def answer(self, name: str, owner: str = "", target: str = "1") -> tuple[Outcome, str] | None:
+        """How a request ended as a workflow would read it now, with the result or the reason."""
         found = []
-        for kind, scope in (COMMIT, ("", "")), (MAINTAIN, ("claim", owner or name)):
-            found += [r.value for r in await self.db.peek("receipts", self.db.epoch, (name, target, kind, scope))]
+        mine = Audience.PRIVATE(("claim", owner or name))
+        for kind, audience in (Operation.COMMIT, Audience.SHARED()), (Operation.MAINTAIN, mine):
+            key = ReceiptKey(name, target, kind(), audience)
+            found += [Answer(*checked(ANSWER, r.value)) for r in await self.db.peek("receipts", self.db.epoch, key)]
         assert len(found) < 2
-        return (found[0][1], found[0][2]) if found else None
+        return (Outcome.of(found[0].outcome), found[0].outcome.payload) if found else None
 
-    def count(self, account: str, units: int):
-        """Answer the question the engine asks about a sampled pool."""
+    def count(self, account: str, units: int | None):
+        """Answer the question the engine asks about a sampled pool. None says that the count failed."""
         slot = self.running.pop(account)
         self.pulse("done", slot, ())
-        self.pulse("reports", slot, units)
+        self.pulse("reports", slot, CountResult.FAILED_COUNT() if units is None else CountResult.COUNTED(units))
 
     def pulse(self, *event):
         self.pulses.append(event)
@@ -217,43 +246,75 @@ class Desk:
         self.rerun = []
         self.callers |= {row.key: row.value for row in await self.db.peek("started_now", t)}
         for row in await self.db.peek("assigned", t):
-            (workflow, name), _ = row.value
-            if workflow:
-                self.rerun.append(name)
+            job, _ = row.value
+            if Job.of(job) is Job.EVALUATE:
+                self.rerun.append(job.payload[1])
+                self.readers[job.payload[1]] = row.key
                 continue
+            name = job.payload
             self.running[name] = row.key
             self.pulse("authorize", row.key, f"{name}@{t}")
             self.operations.setdefault(name, f"{name}@{t}")
             ahead.append(name)
         return sorted(ahead)
 
+    async def decision(self, name: str) -> Decision | None:
+        """One decision as it stands, or None before it is decided."""
+        for row in await self.db.peek("bindings", self.db.epoch, ("book", name)):
+            return Decision(*checked(DECISION, row.value))
+        return None
+
     async def result(self, name: str) -> tuple[str, str] | None:
         """The value and status of one decision, or None before it is decided."""
-        for row in await self.db.peek("bindings", self.db.epoch, ("book", name)):
-            _, _, _, value, status, _, _ = row.value
-            return value, status
-        return None
+        found = await self.decision(name)
+        return found and (found.value, status(found))
 
     async def settled(self) -> list[str]:
         """The resources that this cut wrote to the history, once for each entry."""
         return sorted(str(row.key) for row in await self.db.peek("history", self.db.epoch) for _ in range(row.diff))
 
     async def why(self) -> dict[str, list[tuple[str, str, int]]]:
-        """The reasons each request is still waiting, by the name of its owner."""
+        """The reasons each request is still waiting, by the name of its owner.
+
+        The bridge tests check the SQL columns. Here a reason without a name or a quantity has "" and 0.
+        """
         found: dict[str, list[tuple[str, str, int]]] = {}
         for row in await self.db.peek("waiting", self.db.epoch):
-            (_, owner), _, _, reason, name, needs, _ = row.value
-            found.setdefault(owner, []).append((reason, name, needs))
+            _, reason = checked(WAITING, row.key)
+            (_, owner), _, _ = checked(WAITING_REQUEST, row.value)
+            found.setdefault(owner, []).append(waits_for(reason))
         return {owner: sorted(rows) for owner, rows in found.items()}
 
-    async def balance(self, account: str) -> int:
-        """The use counted when the last cut opened, including everything held."""
-        return sum(row.value for row in await self.db.peek("balances_now", self.db.epoch, account))
+    async def balance(self, account: str | Tagged) -> int:
+        """The use counted when the last cut opened, including everything held. A name must stand for one account."""
+        rows = await self.db.peek("balances_now", self.db.epoch)
+        found = [row.value for row in rows if account in (row.key, account_name(row.key))]
+        assert len(found) < 2, account
+        return sum(found)
 
 
-def drive(scenario, workers: int = 4):
+def waits_for(reason: Tagged) -> tuple[str, str, int]:
+    match WaitReason.of(reason), reason.payload:
+        case WaitReason.SHORT_BALANCE, (account, needs):
+            return "balance", account_name(account), needs
+        case WaitReason.UNMET_FIELD, fact:
+            return "field", fact_name(fact), 0
+        case WaitReason.MISSING_NUMBER, fact:
+            return "missing", fact_name(fact), 0
+        case WaitReason.NO_WORKER, _:
+            return "worker", "", 0
+    return "never", "", 0
+
+
+def status(decision: Decision) -> str:
+    return DecisionState.of(decision.state).name.lower()
+
+
+def drive(scenario, workers: int = 4, *, threads: int = 1, extra: str = ""):
+    """Run a scenario with a number of worker slots. The dataflow itself runs on a number of threads."""
+
     async def run():
-        async with server(program(workers) + PROBES, INPUTS) as db:
+        async with server(program(workers) + PROBES + extra, INPUTS, threads) as db:
             await scenario(Desk(db, workers))
 
     asyncio.run(run())

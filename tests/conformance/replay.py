@@ -1,4 +1,4 @@
-"""Replay the commands of a case and compare each answer. docs/conformance.md describes the format."""
+"""Replay the commands of a worker core and compare each answer. docs/conformance.md describes the format."""
 
 import json
 from collections.abc import Callable
@@ -10,7 +10,7 @@ from google.protobuf.json_format import MessageToDict, ParseDict
 from google.protobuf.message import Message
 
 from mz_workflows_contracts import ContractError, dumps
-from mz_workflows_contracts.application_pb2 import Function, RuleSettings
+from mz_workflows_contracts.application_pb2 import Function
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_contracts.rules_pb2 import Rules
@@ -19,7 +19,6 @@ from mz_workflows_core.agent import Call, Reply, Task
 from mz_workflows_core.events import Left
 from mz_workflows_core.loops import Reached
 from mz_workflows_core.tools import Declined, Effect
-from tests.contracts.vectors import fixture as contract
 
 HERE = Path(__file__).parent
 ERRORS: dict[type[Exception], str] = {
@@ -45,10 +44,8 @@ def message(kind: Callable[[], Message]) -> Callable[[Any], Any]:
 
 
 def rules(data: Any) -> Any:
-    """Rules, a list of them, or the name of a valid case in tests/contracts/rules.json."""
-    if isinstance(data, list):
-        return [rules(item) for item in data]
-    return message(Rules)(contract("rules")["valid"][data] if isinstance(data, str) else data)
+    """Rules or a list of them."""
+    return [rules(item) for item in data] if isinstance(data, list) else message(Rules)(data)
 
 
 def effects(data: Any) -> dict[str, Effect]:
@@ -66,7 +63,6 @@ ARGUMENTS: dict[str, Callable[[Any], Any]] = {
     "reached": lambda data: Reached(**data),
     "reply": lambda data: replace(Reply(**data), calls=[Call(**call) for call in data.get("calls", [])]),
     "rules": rules,
-    "settings": message(RuleSettings),
     "task": lambda data: Task(**data),
     "tool": message(Function),
 }

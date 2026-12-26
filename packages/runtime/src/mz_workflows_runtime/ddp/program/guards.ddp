@@ -59,7 +59,7 @@ let edits = row_edits + readiness_edits | distinct;
 let final_reads = wire_final_reads;
 
 -- A negative read records that a lookup found no row. final_reads keeps
--- the missing bit so we can check that absence again below.
+-- the same ReadResult as the graph, so we can check that absence again below.
 -- dependencies ignores it. An insertion can invalidate absence just as
 -- a deletion can invalidate a value.
 let dependencies = final_reads(t, ((s, k), _)) * tracked(s, _) |- (t, (s, k)) | distinct;
@@ -78,7 +78,7 @@ let checks = (pinned | map((key, v) -> (key inject RowRevision, v)))
 
 -- 3. What if a read saw no permanent result?
 --
--- The missing flag is 1. Translate the output source back to the workflow
+-- The read is Missing. Translate the output source back to the workflow
 -- that can publish the key. An earlier winner in this very batch can fill
 -- the absence before ticket 3 gets its turn. Admission handles that ordering.
 --
@@ -87,7 +87,7 @@ let checks = (pinned | map((key, v) -> (key inject RowRevision, v)))
 --   by_name    quotes -> quote
 --   example    missing (quotes,A17) becomes the key (quote,A17)
 let by_name = names | map((fn, s) -> (s, fn));
-let negatives = final_reads(t, ((s, k), 1)) * by_name(s, fn) |- (t, (fn, k)) | distinct;
+let negatives = final_reads(t, ((s, k), Missing())) * by_name(s, fn) |- (t, (fn, k)) | distinct;
 
 -- Place in the program
 --   inputs       rows, blocked_sources and workflow output names

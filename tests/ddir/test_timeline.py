@@ -8,11 +8,11 @@ from pydantic import BaseModel
 
 from mz_workflows import App, Live
 from mz_workflows_runtime.bridge import Cut
-from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.codec import Tagged, Update
 from mz_workflows_runtime.engine import closed_batches, output_batches
-from mz_workflows_runtime.inputs import Slot
+from mz_workflows_runtime.inputs import Audience, CallEnd, Operation, Outcome, Question, ReceiptKey, Slot
 from mz_workflows_runtime.server import Tail, pulse, server
-from tests.ddir.programs import INPUTS, program
+from tests.ddir.programs import INPUTS, evaluation, program
 
 from .desk import drive
 
@@ -69,12 +69,14 @@ def test_deadlines_inside_a_frontier_jump():
             changes = []
             for ticket, job in enumerate(jobs, 1):
                 assert isinstance(job.value, tuple)
-                owner, _ = job.value
+                kind, _ = job.value
+                assert isinstance(kind, Tagged)
+                owner = kind.payload
                 assert isinstance(owner, tuple)
                 due = start + (500 if owner[1] == "a" else 900)
                 changes.extend(pulse("done", job.key, (), reply))
                 changes.extend(pulse("replies", ticket, owner, reply))
-                changes.extend(pulse("returns", ticket, (("quote", ""), ("", due, 0)), reply))
+                changes.extend(pulse("returns", ticket, (Question.ROOT("quote"), CallEnd.TIMER(due)), reply))
             await db.advance(changes, reply)
             assert not [r for r in assignments.drain(reply) if r.diff > 0]
 
@@ -83,9 +85,9 @@ def test_deadlines_inside_a_frontier_jump():
             end = start + 1_000_000
             await db.advance([("rows", Update(("orders", "c"), "c", -1, start + 900))], end)
             assigned = [r for r in assignments.drain(end) if r.diff > 0]
-            assert sorted((r.time, r.value) for r in assigned) == [
-                (start + 500, (("quote", "a"), ("quote", "a"))),
-                (start + 900, (("quote", "b"), ("quote", "b"))),
+            assert sorted(((r.time, r.value) for r in assigned), key=lambda row: row[0]) == [
+                (start + 500, evaluation(("quote", "a"), "a")),
+                (start + 900, evaluation(("quote", "b"), "b")),
             ]
             for row in assigned:
                 assert isinstance(row.key, tuple) and row.key[1] == row.time
@@ -110,11 +112,14 @@ def test_restock_at_receipt_time():
         desk.live(stock, "sku", units=1)
         assert await desk.cut() == ["a"]
         granted = desk.db.epoch
-        key = ("a", "target", 1, ("claim", "a"))
+        key = ReceiptKey("a", "target", Operation.MAINTAIN(), Audience.PRIVATE(("claim", "a")))
         await desk.cut()
-        for at, outcome in ((granted, (0, "short: stock/sku is 1 short")), (granted + 1, (1, "target"))):
+        for at, outcome in (
+            (granted, Outcome.UNFIT("short: stock/sku is 1 short")),
+            (granted + 1, Outcome.SUCCESS("target")),
+        ):
             [receipt] = await desk.db.peek("receipts", at, key)
-            assert isinstance(receipt.value, tuple) and receipt.value[1:3] == outcome
+            assert isinstance(receipt.value, tuple) and receipt.value[1] == outcome
         assert await desk.balance("stock/sku") == 1
 
     drive(scenario)

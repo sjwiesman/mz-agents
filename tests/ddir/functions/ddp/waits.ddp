@@ -1,6 +1,6 @@
 let hidden = input "hidden" : ((Occurrence, WaitGroup), int);
 let effects = input "effects" : ((Occurrence, WaitGroup), UseSite);
-let observations = input "observations" : ((Occurrence, WaitGroup), WireIntent);
+let observations = input "observations" : ((Occurrence, WaitGroup), ObservationSite);
 let ends = input "ends" : (Occurrence, (int, EndSite));
 let checked = call check_waits {
     hidden_members = hidden, effect_members = effects,

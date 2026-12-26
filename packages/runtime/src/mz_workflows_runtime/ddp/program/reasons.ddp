@@ -15,34 +15,52 @@
 
 -- 1. Which rules failed?
 --
---   said_no         request -> () for an allocation or a call
---   failed_rules    (request, condition) -> a term of a firm condition that failed
---   excess          (request, condition) -> how far it was from passing
+--   said_no        request -> () for an allocation or a call
+--   failed_tests   (request, condition) -> a ConditionTerm of a firm condition that failed
+--   excess         (request, condition) -> how far it was from passing
 let said_no = (ruling::refused(Allocating(k), _) |- (k inject Allocating, ()))
     + (ruling::refused(Calling(k), _) |- (k inject Calling, ()));
 let failed_conditions = ruling::failed(p, c) * said_no(p, _) |- ((p, c), ());
-let refused_terms = rules_now(p, rule) * said_no(p, _) |- (p, rule)
-    | filter((_, rule : Rule) -> ((rule.part, 1) le, (rule.name len, 0) gt) all)
-    | map((p, rule : Rule) -> ((p, rule.condition), rule));
-let failed_rules = refused_terms(k, rule) * failed_conditions(k, _) |- (k, rule);
+let refused_tests = rules_now(p, Tests(test)) * said_no(p, _) |- (p, test)
+    | map((p, test : ConditionTerm) -> ((p, test.condition), test));
+let failed_tests = refused_tests(k, test) * failed_conditions(k, _) |- (k, test);
 let excess = ruling::reasons(p, (c, n)) * said_no(p, _) |- ((p, c), n);
 
 -- 2. What was the rule about?
 --
 -- As in waiting.ddp, a condition that reads a balance is about that balance,
 -- and any other is about the fields it reads. One that compares only constants
--- can never pass.
+-- can never pass. Unit is the constant, so it is no subject.
 --
---   subjects   (request, condition) -> (name, whether it is short)
+--   about_accounts   (request, condition) -> (name, multiplier, partition it takes from)
+--   about_fields     the same for the facts of a condition that reads no balance
+--   subjects         (request, condition) -> (name, whether it is short)
 --
 -- A pool that has too little is short. A counter or a field that is too high is
 -- over. A minus sign turns that around, as in a rule that wants two signatures.
--- Only the rules of a pool carry the name of an account under rate.
-let about_accounts = failed_rules | filter((_, rule : Rule) -> (rule.part, 1) eq) | map((k, _) -> (k, ())) | distinct;
-let account_rules = failed_rules | filter((_, rule : Rule) -> (rule.part, 1) eq);
-let field_rules = failed_rules(k, rule) * !about_accounts(k, _) |- (k, rule);
-let subjects = account_rules + field_rules
-    | map((k, rule : Rule) -> (k, (rule.name, ((rule.units, 0) lt, (rule.rate len, 0) gt) any))) | distinct;
+-- Only the condition of an allocation on a pool says that it takes from there.
+--
+-- This is the one place where the engine writes the name of an account or a
+-- fact, because the sentence needs it. identities.py writes the same names.
+let about_accounts = failed_tests(k, ConditionTerm { operand = Balance(account), units, taking, .. })
+        |- (k, (account, units, taking))
+    | map((k, (account, units, taking)) ->
+        let name = account match (
+            PoolUse (p : Partition -> ((p.pool, "/") append, p.key) append),
+            UndoUse (p : Partition -> ((("release:", p.pool) append, "/") append, p.key) append),
+            CounterUse (c : CounterKey -> ((c.counter, "/") append, c.key) append)) in
+        (k, (name, units, taking)));
+let about_fields = failed_tests(k, ConditionTerm { operand = FactValue(fact), units, taking, .. }) * !about_accounts(k, _)
+        |- (k, (fact, units, taking))
+    | filter((_, (fact, _, _)) -> (fact, () inject Unit) ne)
+    | map((k, (fact, units, taking)) ->
+        let name = fact match (
+            Unit (_ -> ""),
+            LiveField (f : FieldKey -> ((((f.view, ".") append, f.field) append, "/") append, f.key) append),
+            SampledCount (p : Partition -> ((("@", p.pool) append, "/") append, p.key) append)) in
+        (k, (name, units, taking)));
+let subjects = about_accounts + about_fields | map((k, (name, units, taking)) ->
+    (k, (name, ((units, 0) lt, taking match (None (_ -> 0), Some (_ -> 1))) any))) | distinct;
 let impossible = failed_conditions(k, _) * !subjects(k, _) |- (k, ());
 
 -- 3. Put it in words.

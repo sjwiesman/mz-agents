@@ -4,16 +4,24 @@ import asyncio
 from collections.abc import Awaitable, Callable, Iterable
 from typing import NamedTuple
 
-from .codec import Update, checked, term
-from .inputs import AssignmentId
+from .codec import OneOf, Update, checked, term
+from .inputs import AssignmentId, ReceiptKey, Variant
 from .programs import source
 from .providers import ANSWER, Answer, receipt
 from .server import Server, ServerError
 
 FEED_BYTES = 1 << 20
-QUERY = source("waits")
-type Member = tuple[str, str, int]
-type ReceiptKey = tuple[str, str, int, tuple[str, str]]
+# The query shares the declarations of ReceiptKey and Answer with the main program.
+QUERY = source("types", "waits")
+
+
+class WaitResult(Variant):
+    """One row of the result. All rows of a result have the same variant."""
+
+    ANSWER_AT, MISSING_AT, AMBIGUOUS = range(3)
+
+
+WAIT_RESULT = OneOf(((int, ANSWER), int, ()))
 
 
 class Group(NamedTuple):
@@ -25,23 +33,26 @@ class Group(NamedTuple):
 def decode(rows: list[Update], size: int) -> Group:
     if not rows:
         raise ServerError("missing wait result")
-    disposition = rows[0].key
-    if disposition not in (0, 1):
-        raise ServerError("ambiguous receipt")
-    waiting = disposition == 1
+    kinds = set()
     members: dict[int, Answer | None] = {}
     for row in rows:
-        if row.key != disposition or row.diff != 1 or not isinstance(row.value, tuple) or len(row.value) != 2:
+        try:
+            result = checked(WAIT_RESULT, row.value)
+        except ValueError as exc:
+            raise ServerError("invalid wait result") from exc
+        kind = WaitResult.of(result)
+        if kind is WaitResult.AMBIGUOUS:
+            raise ServerError("ambiguous receipt")
+        i, answer = result.payload if kind is WaitResult.ANSWER_AT else (result.payload, None)
+        if row.key != () or row.diff != 1:
             raise ServerError("invalid wait result")
-        i, raw = row.value
-        if not isinstance(i, int) or i in members or not 0 <= i < size:
+        if i in members or not 0 <= i < size:
             raise ServerError("invalid wait position")
-        if waiting:
-            if raw != ("", 0, "", ("", "")):
-                raise ServerError("partial disclosure")
-            members[i] = None
-        else:
-            members[i] = Answer(*checked(ANSWER, raw))
+        kinds.add(kind)
+        members[i] = None if answer is None else Answer(*answer)
+    if len(kinds) != 1:
+        raise ServerError("partial disclosure")
+    waiting = kinds == {WaitResult.MISSING_AT}
     if not waiting and len(members) != size:
         raise ServerError("incomplete ready group")
     return Group(waiting, members)
@@ -79,8 +90,8 @@ async def query(
         await request(f"drop {name}")
 
 
-async def resolve(db: Server, assignment: AssignmentId, owner: tuple[str, str], members: list[Member]) -> Group:
+async def resolve(db: Server, assignment: AssignmentId, members: list[ReceiptKey]) -> Group:
     if len(members) == 1:
-        answer = await receipt(db, assignment.epoch, owner, *members[0])
+        answer = await receipt(db, assignment.epoch, members[0])
         return Group(answer is None, {0: answer})
-    return await query(db.request, assignment, ((*member, owner) for member in members))
+    return await query(db.request, assignment, members)
