@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import timedelta
+from itertools import pairwise
 
 import pytest
 from pydantic import BaseModel
@@ -168,8 +169,9 @@ def test_observation_expiry(mz):
         app = App("expiry")
         source = app.view("app.orders", "id", Order)
         calls = []
+        ttl_ms = 2000
 
-        @app.observable(ttl=timedelta(milliseconds=800))
+        @app.observable(ttl=timedelta(milliseconds=ttl_ms))
         async def ask(zone: str) -> int:
             calls.append(zone)
             return len(calls)
@@ -179,9 +181,15 @@ def test_observation_expiry(mz):
             return await ctx.call(ask, order.zone)
 
         async with sandbox(app, setup) as demo, asyncio.timeout(20):
-            while not demo.rows("SELECT owner FROM workflow_outputs WHERE encoded='2'"):
+            # The second answer can expire before the next poll. The mirror
+            # retains its publication even after workflow_outputs moves on.
+            while not demo.rows("SELECT epoch FROM mirror WHERE kind='live' AND encoded='2'"):
                 await asyncio.sleep(0.05)
-            assert calls == ["West", "West"]
+            deliveries = demo.rows("SELECT started_ms, settled_at FROM delivery_log ORDER BY started_ms")
+            assert len(deliveries) >= 2
+            assert set(calls) == {"West"}
+            for (_, settled), (started, _) in pairwise(deliveries):
+                assert started >= settled + ttl_ms
 
     asyncio.run(run())
 
