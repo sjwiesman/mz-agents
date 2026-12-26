@@ -500,13 +500,13 @@ ORDER BY place;
 
 | `reason` | What `name` is |
 | --- | --- |
-| `balance` | A pool that is short or a counter that is too high. `needs` is what the request would take. If `available` covers it, an earlier request holds the difference. |
+| `balance` | A pool that is short or a counter that is too high. `needs` is what the request would take, or 0 if it only reads the balance. If `available` covers a positive `needs`, an earlier request holds the difference. |
 | `field` | A live field of a view that fails a test, or that makes an amount or a price negative. |
 | `missing` | A price or limit with no value. |
 | `worker` | Empty. The call only needs a free worker. |
 | `never` | Empty. The rule compares nothing but constants, such as a pool with itself, and can never pass. |
 
-`place` is a time in milliseconds, and a lower one goes first. A refused hold has its answer, so it is not listed. `undo` marks a row about the [separate balance for undoing](#limit-provider-calls), and `available` then says what is left there. `mw.pool_balances` gives the limit, use and availability of each pool key, with `undo_used` for that separate balance, and `mw.counter_values` gives each counter.
+`needs` is `NULL` for every reason but `balance`. `place` is a time in milliseconds, and a lower one goes first. A refused hold has its answer, so it is not listed. `undo` marks a row about the [separate balance for undoing](#limit-provider-calls), and `available` then says what is left there. `mw.pool_balances` gives the limit, use and availability of each pool key, with `undo_used` for that separate balance, and `mw.counter_values` gives each counter.
 
 ### Value each unit at its current price
 
