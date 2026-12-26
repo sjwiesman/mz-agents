@@ -14,7 +14,6 @@ The whole file needs Node and both builds:
     uv run --locked pytest -q sdk-core/tests/test_parity.py
 """
 
-from importlib import import_module
 from typing import Any
 
 import pytest
@@ -22,6 +21,7 @@ from conftest import Native, Wasm
 
 from mz_workflows_contracts import application_id, decode_application, encode_application, schema_pb2 as schema
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from mz_workflows_host import expansion_pb2 as expansion
 from tests.conformance.test_registration import application as generated
 from tests.contracts.test_contracts import invalid_applications
 from tests.contracts.vectors import application
@@ -211,7 +211,6 @@ def test_registration(host, engines):
 
 
 def test_expand_a_loop_in_both_targets(host, engines):
-    expansion = import_module("mz_workflows_host.expansion_pb2")
     integer = schema.Schema(root=schema.Type(integer=schema.Integer()))
     request = expansion.Expansion(application=application())
     request.loops.add(name="walk", state=integer, inputs=integer)

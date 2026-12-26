@@ -8,10 +8,9 @@ resolution-markers = [
 
 [manifest]
 members = [
-    "mz-sdk-python",
     "mz-workflows",
     "mz-workflows-contracts",
-    "mz-workflows-core",
+    "mz-workflows-host",
     "mz-workflows-runtime",
 ]
 
@@ -751,32 +750,13 @@ wheels = [
 ]
 
 [[package]]
-name = "mz-sdk-python"
-version = "0.1.0"
-source = { editable = "sdk-core/python" }
-dependencies = [
-    { name = "mz-workflows-contracts" },
-    { name = "protobuf" },
-    { name = "pydantic" },
-    { name = "websockets" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "mz-workflows-contracts", editable = "packages/contracts" },
-    { name = "protobuf", specifier = ">=7.35.1" },
-    { name = "pydantic", specifier = ">=2.12" },
-    { name = "websockets", specifier = ">=15.0" },
-]
-
-[[package]]
 name = "mz-workflows"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "greenlet" },
-    { name = "mz-sdk-python" },
     { name = "mz-workflows-contracts" },
+    { name = "mz-workflows-host" },
     { name = "pydantic" },
     { name = "websockets" },
 ]
@@ -793,7 +773,6 @@ openai = [
 dev = [
     { name = "aiohttp" },
     { name = "grpcio-tools" },
-    { name = "mz-workflows-core" },
     { name = "mz-workflows-runtime" },
     { name = "pytest" },
     { name = "ruff" },
@@ -804,8 +783,8 @@ dev = [
 requires-dist = [
     { name = "anthropic", marker = "extra == 'anthropic'", specifier = ">=2.14,<3" },
     { name = "greenlet", specifier = ">=3.5.6" },
-    { name = "mz-sdk-python", editable = "sdk-core/python" },
     { name = "mz-workflows-contracts", editable = "packages/contracts" },
+    { name = "mz-workflows-host", editable = "sdk-core/python" },
     { name = "openai", marker = "extra == 'openai'", specifier = ">=2,<3" },
     { name = "pydantic", specifier = ">=2.12" },
     { name = "websockets", specifier = ">=15.0" },
@@ -816,7 +795,6 @@ provides-extras = ["anthropic", "openai"]
 dev = [
     { name = "aiohttp", specifier = ">=3.12,<4" },
     { name = "grpcio-tools", specifier = ">=1.86" },
-    { name = "mz-workflows-core", editable = "packages/core" },
     { name = "mz-workflows-runtime", editable = "packages/runtime" },
     { name = "pytest", specifier = ">=8" },
     { name = "ruff", specifier = ">=0.14" },
@@ -835,15 +813,19 @@ dependencies = [
 requires-dist = [{ name = "protobuf", specifier = ">=7.35.1" }]
 
 [[package]]
-name = "mz-workflows-core"
+name = "mz-workflows-host"
 version = "0.1.0"
-source = { editable = "packages/core" }
+source = { editable = "sdk-core/python" }
 dependencies = [
     { name = "mz-workflows-contracts" },
+    { name = "protobuf" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "mz-workflows-contracts", editable = "packages/contracts" }]
+requires-dist = [
+    { name = "mz-workflows-contracts", editable = "packages/contracts" },
+    { name = "protobuf", specifier = ">=7.35.1" },
+]
 
 [[package]]
 name = "mz-workflows-runtime"

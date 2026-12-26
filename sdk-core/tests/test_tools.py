@@ -1,17 +1,15 @@
 """Drive tools, their remembered requests and compensation through native Rust and Wasm.
 
-`Mirror` gives each operation to the Python core as well. Both builds have to send the same facts and return
-the same answers. Each test also states the outcome that it is about.
+Each test spells out the facts that go on the wire and the answers that come back. `Exchange` holds both builds
+to them, and to the same bytes.
 """
 
-from collections.abc import Callable, Generator
-from contextlib import contextmanager
-from importlib import import_module
+from collections.abc import Generator
 from typing import Any
 
 import pytest
 from google.protobuf.json_format import ParseDict
-from test_decisions import reject, start
+from test_decisions import ended, last, reject, start
 from test_effects import Exchange, frame
 
 from mz_workflows_contracts import (
@@ -20,24 +18,9 @@ from mz_workflows_contracts import (
     rules_pb2 as rules,
     schema_pb2 as schema,
 )
-from mz_workflows_contracts.application import Names
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
-from mz_workflows_contracts.protocol.session import ProtocolError
-from mz_workflows_core.events import (
-    Answered,
-    Blocked,
-    Enter,
-    Event,
-    Finished,
-    Left,
-    Refused,
-    Returned,
-    Row,
-    Unknown,
-)
-from mz_workflows_core.invocation import Invocation
-from mz_workflows_core.tools import Declined, Effect
-from tests.conformance.replay import fixture
+from mz_workflows_host import expansion_pb2 as expansion, host_pb2
+from tests.conformance import fixture
 from tests.contracts.vectors import application as shop
 
 PEN = '{"order":"o1","sku":"pen","units":2}'
@@ -67,9 +50,6 @@ def application() -> app_pb.Application:
     return spec
 
 
-NAMES = Names.of(application())
-
-
 @pytest.fixture
 def worker(host, engines) -> Generator[Exchange]:
     exchange = Exchange(host, engines, encode_application(application()))
@@ -79,203 +59,92 @@ def worker(host, engines) -> Generator[Exchange]:
         exchange.close()
 
 
-class Mirror:
-    """One assignment in the Rust session and in the Python core.
-
-    A method returns the event of the Python core once the output of Rust agrees with it. A request that both
-    refuse raises the error of the Python core, and `code` is then the code from Rust. Handles are Rust's.
-    """
+class Run:
+    """The callback that has control. A method takes one step and checks the kind of transfer that follows."""
 
     def __init__(self, worker: Exchange, fn: str = "support", *, epoch: int = 10):
-        self.host, self.worker, self.epoch = worker.host, worker, epoch
-        self.core = Invocation(NAMES, fn, "{}", read_at=epoch)
-        # The token and the core's number of each running call.
-        self.stack = [(start(worker, fn, epoch=epoch, args="{}"), self.core.root.call)]
-        self.handles: dict[int, int] = {}
-        self.facts: list[pb.Fact] = []
-        self.code = ""
+        self.worker, self.epoch = worker, epoch
+        self.token = start(worker, fn, epoch=epoch, args="{}")
 
-    @property
-    def token(self) -> int:
-        return self.stack[-1][0]
+    def step(self, expected: str, name: str, /, *frames: pb.Frame, **fields: Any) -> Any:
+        return self.worker.step(expected, *frames, **{name: {"token": self.token, **fields}})
 
-    # Operations
+    def enter(self, tool: app_pb.Function, effects: dict[str, host_pb2.Remembered] | None = None):
+        resume = self.step("resume", "enter_tool", function=tool.SerializeToString(), effects=effects or {})
+        assert resume == self.resumed()
 
-    def enter(self, tool: app_pb.Function, effects: dict[str, Effect] | None = None):
-        effects = effects or {}
-        known = {key: self._remembered(effect) for key, effect in effects.items()}
-        operation = self._operation("enter_tool", function=tool.SerializeToString(), effects=known)
-        self._try(lambda call: self.core.enter_tool(call, tool, effects), operation)
-        self._resume(self.host.Resume(token=self.token), operation)
+    def leave(self) -> host_pb2.Resume:
+        """End a tool whose requests all have answers."""
+        return self.step("resume", "leave_tool")
 
-    def leave(self) -> Event | None:
-        return self._ask(self.core.leave_tool, "leave_tool")
-
-    def declare(self, action: str, target: str, *, maintain: bool = False, delay: int | None = None) -> int:
-        """Run the policy only for a request that is new, as the Python binding does."""
-        kind = "maintain" if maintain else "commit"
-        operation = self._operation("declare", action=action, target=target, maintain=maintain, promote_after_ms=delay)
-        known = self._try(lambda call: self.core.claim(call, action, kind, target, delay), operation)
-        if known is not None:
-            return self._handle(known, operation)
-        quoted = None
-        if NAMES.actions[action].provider.HasField("rules"):
-            quoted = rules.Rules()
-            policy = self.worker.step("policy", **operation)
-            assert (policy.name, policy.payload) == (action, target)
-            operation = {"policy_result": {"token": policy.token, "rules": b""}}
-        call = self.stack[-1][1]
-        number = self.core.declare(call, action, kind, target, promote_after_ms=delay, rules=quoted)
-        return self._handle(number, operation)
+    def declare(self, action: str, target: str, *, policy: bool = False, **terms: Any) -> int:
+        """The handle of a request. `policy` says whether the core has to ask for its rules first."""
+        if not policy:
+            return self.handle(self.step("resume", "declare", action=action, target=target, **terms))
+        asked = self.step("policy", "declare", action=action, target=target, **terms)
+        assert asked == host_pb2.RunPolicy(token=asked.token, name=action, payload=target)
+        return self.handle(self.worker.step("resume", policy_result={"token": asked.token, "rules": b""}))
 
     def compensate(self, handle: int) -> int:
-        operation = self._operation("compensate", handle=handle)
-        known = self.handles.get(handle, 0)
-        return self._handle(self._try(lambda call: self.core.compensate(call, known), operation), operation)
+        return self.handle(self.step("resume", "compensate", handle=handle))
 
-    def observe(self, name: str, args: str) -> int:
-        operation = self._operation("observe", name=name, args=args)
-        return self._handle(self._try(lambda call: self.core.observe(call, name, args), operation), operation)
-
-    def inspect(self, handle: int) -> pb.Answer | None:
-        """What the handle has led to. An answer without an outcome says that nobody has waited for it."""
-        answer = self.core.answer(self.stack[-1][1], self.handles[handle])
-        resume = self.worker.step("resume", **self._operation("inspect", handle=handle))
-        assert resume.token == self.token
-        assert resume.answer == (self.host.Answer() if answer is None else self._answer(answer))
-        return answer
-
-    def wait(self, *handles: int) -> Event | None:
-        known = [self.handles[handle] for handle in handles]
-        return self._ask(lambda call: self.core.wait(call, known, []), "wait", handles=handles)
-
-    def read(self, source: str, key: str) -> Event | None:
-        return self._ask(lambda call: self.core.read(call, source, key), "read", source=source, key=key)
-
-    def call(self, fn: str, args: str) -> Event | None:
-        return self._ask(lambda call: self.core.call(call, fn, args), "call", fn=fn, args=args)
-
-    def complete(self, result: str) -> Event | None:
-        return self._ask(lambda call: self.core.complete(call, result), "complete", ends=True, result=result)
-
-    def unwound(self) -> Event | None:
-        return self._ask(self.core.suspend, "unwound", ends=True)
-
-    def reply(self, **message: Any) -> Event | None:
-        event = self.core.receive(pb.Frame(**message))
-        return self._settle(event, {"frame": frame(self.epoch, **message)})
-
-    def answer(self, *answers: pb.Answer) -> Event | None:
-        return self.reply(values=pb.Values(answers=answers))
-
-    @contextmanager
-    def refuses(self, code: str | None = None) -> Generator[None]:
-        """Name the code only where host.proto settles which one it is."""
-        with pytest.raises(ProtocolError):
-            yield
-        assert code in (None, self.code)
-
-    # Comparison
-
-    def _operation(self, name: str, /, **fields: Any) -> dict[str, Any]:
-        return {name: {"token": self.token, **fields}}
-
-    def _try(self, command: Callable[[int], Any], operation: dict[str, Any]) -> Any:
-        """Run the command in the Python core. If that refuses, Rust has to refuse and send nothing."""
-        token, call = self.stack[-1]
-        try:
-            return command(call)
-        except (Declined, ProtocolError) as error:
-            refusal = self.worker.step("rejected", **operation)
-            assert refusal.token == token
-            self.code = self.host.Rejected.Code.Name(refusal.code)
-            if isinstance(error, Declined):
-                # The model reads this text, so it is part of the behavior.
-                assert (self.code, refusal.message) == ("CODE_DECLINED", str(error))
-            else:
-                assert self.code not in ("CODE_UNSPECIFIED", "CODE_DECLINED") and refusal.message
-            raise
-
-    def _ask(self, command: Callable[[int], Any], name: str, *, ends: bool = False, **fields: Any) -> Event | None:
-        operation = self._operation(name, **fields)
-        event = self._try(command, operation)
-        if ends:
-            self.stack.pop()
-        return self._settle(event, operation)
-
-    def _sent(self) -> list[pb.Frame]:
-        batches = list(iter(self.core.take, None))
-        self.facts = [fact for batch in batches for fact in batch.facts]
-        return [frame(self.epoch, batch=batch) for batch in batches]
-
-    def _settle(self, event: Event | None, operation: dict[str, Any]) -> Event | None:
-        match event:
-            case None:
-                self.worker.step("await_reply", *self._sent(), **operation)
-            case Blocked():
-                assert self.worker.step("unwind", *self._sent(), **operation).token == self.token
-            case Finished(count):
-                finish = frame(self.epoch, finish=pb.Finish(count=count))
-                self.worker.step("idle", *self._sent(), finish, **operation)
-            case Enter(call, fn, args):
-                run = self.worker.step("run", *self._sent(), **operation)
-                assert (run.fn, run.args) == (fn, args)
-                self.stack.append((run.token, call))
-            case _:
-                self._resume(self._expected(event), operation)
-        return event
-
-    def _resume(self, expected: Any, operation: dict[str, Any]):
-        assert self.worker.step("resume", *self._sent(), **operation) == expected
-
-    def _handle(self, known: int, operation: dict[str, Any]) -> int:
-        """Rust and Python number handles differently, but a repeated request has one handle in both."""
-        resume = self.worker.step("resume", *self._sent(), **operation)
-        assert resume.HasField("handle")
-        assert resume == self.host.Resume(token=self.token, handle=resume.handle)
-        assert self.handles.setdefault(resume.handle, known) == known
-        assert len(set(self.handles.values())) == len(self.handles)
+    def handle(self, resume: host_pb2.Resume) -> int:
+        assert resume.HasField("handle") and resume == self.resumed(handle=resume.handle)
         return resume.handle
 
-    def _expected(self, event: Event) -> Any:
-        match event:
-            case Row(payload):
-                fields = {"value": payload}
-            case Returned(value):
-                fields = {"value": value}
-            case Answered(results):
-                fields = {"results": results}
-            case Refused(reason, observation):
-                fields = {"refusal": reason, "observation_failed": observation}
-            case Unknown(reason):
-                fields = {"unknown": reason}
-            case Left(effects, unknown, refusal):
-                known = {key: self._remembered(effect) for key, effect in effects.items()}
-                fields = {"left": self.host.Left(effects=known, unknown=unknown, refusal=refusal)}
-            case _:
-                raise AssertionError(f"{event} is not an answer")
-        return self.host.Resume(token=self.token, **fields)
+    def inspect(self, handle: int) -> host_pb2.Answer:
+        """What the handle has led to. The answer is absent, and so reads as empty, before anybody has waited for it."""
+        resume = self.step("resume", "inspect", handle=handle)
+        known = {"answer": resume.answer} if resume.HasField("answer") else {}
+        assert resume == self.resumed(**known)
+        return resume.answer
 
-    def _answer(self, answer: pb.Answer) -> Any:
-        kind = answer.WhichOneof("terminal")
-        terminal = {} if kind is None else {kind: getattr(answer, kind)}
-        return self.host.Answer(acquired=answer.acquired, **terminal)
+    def wait(self, *handles: int) -> host_pb2.Resume:
+        """Wait for answers that the core already has."""
+        return self.step("resume", "wait", handles=handles)
 
-    def _remembered(self, effect: Effect) -> Any:
-        return self.host.Remembered(
-            kind=effect.kind,
-            target=effect.target,
-            promote_after_ms=effect.promote_after_ms,
-            answer=self._answer(effect.answer),
-        )
+    def ask(self, name: str, /, *facts: pb.Fact, first: int = 1, **fields: Any):
+        """Take a step that the runtime has to answer, after a batch of exactly these facts."""
+        self.step("await_reply", name, frame(self.epoch, batch=pb.Batch(first=first, facts=facts)), **fields)
+
+    def reply(self, *answers: pb.Answer) -> host_pb2.Resume:
+        return self.worker.step("resume", frame=frame(self.epoch, values=pb.Values(answers=answers)))
+
+    def complete(self, *facts: pb.Fact, first: int):
+        """End the job. The facts come before its end in the last batch."""
+        done = last(*facts, ended(result=DONE), first=first, epoch=self.epoch)
+        self.step("idle", "complete", *done, result=DONE)
+
+    def refuse(self, code: str | None, name: str, /, **fields: Any):
+        """Name the code only where host.proto settles which one it is."""
+        reject(self.worker, code, **{name: {"token": self.token, **fields}})
+
+    def decline(self, message: str, action: str, target: str, **terms: Any):
+        """The model reads the message, so it is part of the behavior."""
+        refusal = self.step("rejected", "declare", action=action, target=target, **terms)
+        code = host_pb2.Rejected.CODE_DECLINED
+        assert refusal == host_pb2.Rejected(token=self.token, code=code, message=message)
+
+    # Expected answers
+
+    def resumed(self, **fields: Any) -> host_pb2.Resume:
+        return host_pb2.Resume(token=self.token, **fields)
+
+    def left(self, effects: dict[str, host_pb2.Remembered], **reported: str) -> host_pb2.Resume:
+        return self.resumed(left=host_pb2.Left(effects=effects, **reported))
 
 
-def commit(target: str, **outcome: Any) -> Effect:
-    return Effect("commit", target, **outcome)
+def remembered(kind: str, target: str, *, promote_after_ms: int | None = None, **outcome: Any) -> host_pb2.Remembered:
+    answer = host_pb2.Answer(**outcome)
+    return host_pb2.Remembered(kind=kind, target=target, promote_after_ms=promote_after_ms, answer=answer)
 
 
-def declared(action: str, payload: str, **fields: Any) -> pb.Fact:
-    return pb.Fact(declare=pb.Declaration(action=action, payload=payload, kind="commit", **fields))
+def commit(target: str, **outcome: Any) -> host_pb2.Remembered:
+    return remembered("commit", target, **outcome)
+
+
+def declared(action: str, payload: str, *, kind: str = "commit", **fields: Any) -> pb.Fact:
+    return pb.Fact(declare=pb.Declaration(action=action, payload=payload, kind=kind, **fields))
 
 
 def fetched(fn: str, *effects: int) -> pb.Fact:
@@ -286,148 +155,180 @@ def fetched(fn: str, *effects: int) -> pb.Fact:
 
 
 @pytest.mark.parametrize(
-    ("answer", "reported"),
+    ("outcome", "reported"),
     [
-        (pb.Answer(result=RECEIPT), {}),
-        (pb.Answer(refusal="sold out"), {"refusal": "sold out"}),
-        (pb.Answer(unknown="timed out"), {"unknown": "timed out"}),
+        ({"result": RECEIPT}, {}),
+        ({"refusal": "sold out"}, {"refusal": "sold out"}),
+        ({"unknown": "timed out"}, {"unknown": "timed out"}),
     ],
     ids=["result", "refusal", "unknown"],
 )
-def test_leaving_waits_for_what_the_tool_did_not(worker, answer, reported):
+def test_leaving_waits_for_what_the_tool_did_not(worker, outcome, reported):
     """An equal request adds no fact. An observation that nobody waits for is never asked."""
-    run = Mirror(worker)
-    tool = app_pb.Function(name="buy", commit=["purchase"], observes=["model"])
-    run.enter(tool)
+    run = Run(worker)
+    run.enter(app_pb.Function(name="buy", commit=["purchase"], observes=["model"]))
     handle = run.declare("purchase", PEN)
     assert run.declare("purchase", PEN) == handle
-    run.observe("model", '["hi"]')
-    assert run.leave() is None
-    assert run.facts == [declared("purchase", PEN), fetched("support", 1)]
-    outcome = {answer.WhichOneof("terminal"): getattr(answer, answer.WhichOneof("terminal"))}
-    assert run.answer(answer) == Left({"purchase/o1/pen": commit(PEN, **outcome)}, **reported)
-    assert run.complete(DONE) == Finished(3)
+    assert run.handle(run.step("resume", "observe", name="model", args='["hi"]')) != handle
+    run.ask("leave_tool", declared("purchase", PEN), fetched("support", 1))
+    assert run.reply(pb.Answer(**outcome)) == run.left({"purchase/o1/pen": commit(PEN, **outcome)}, **reported)
+    run.complete(first=3)
 
 
 def test_a_tool_that_asks_for_nothing(worker):
-    run = Mirror(worker)
+    run = Run(worker)
     run.enter(THINK)
-    assert run.leave() == Left({})
+    assert run.leave() == run.left({})
     run.enter(BUY)
-    assert run.leave() == Left({})
+    assert run.leave() == run.left({})
 
 
 def test_suspend_replay_and_recall(worker):
     """A replay makes the same request again. A later tool of the run gets its answer without a fact."""
-    first = Mirror(worker)
+    asked = declared("purchase", PEN), fetched("support", 1)
+    first = Run(worker)
     first.enter(BUY)
     first.declare("purchase", PEN)
-    assert first.leave() is None
-    assert first.answer(pb.Answer()) == Blocked()
-    stale = first.token
-    reject(worker, "CODE_STOPPED", leave_tool={"token": stale})
-    assert first.unwound() == Finished(3)
-    assert first.facts == [pb.Fact(end=pb.End(suspended=True))]
+    first.ask("leave_tool", *asked)
+    missing = frame(10, values=pb.Values(answers=[pb.Answer()]))
+    assert worker.step("unwind", frame=missing).token == first.token
+    first.refuse("CODE_STOPPED", "leave_tool")
+    first.step("idle", "unwound", *last(ended(suspended=True), first=3))
 
-    again = Mirror(worker, epoch=11)
-    reject(worker, "CODE_INACTIVE_TOKEN", leave_tool={"token": stale})
+    again = Run(worker, epoch=11)
+    first.refuse("CODE_INACTIVE_TOKEN", "leave_tool")
     again.enter(BUY)
     again.declare("purchase", PEN)
-    assert again.leave() is None
-    left = again.answer(pb.Answer(result=RECEIPT))
-    assert left == Left({"purchase/o1/pen": commit(PEN, result=RECEIPT)})
+    again.ask("leave_tool", *asked)
+    effects = {"purchase/o1/pen": commit(PEN, result=RECEIPT)}
+    assert again.reply(pb.Answer(result=RECEIPT)) == again.left(effects)
 
-    assert isinstance(left, Left)
-    again.enter(BUY, left.effects)
-    handle = again.declare("purchase", PEN)
-    assert again.declare("purchase", PEN) == handle
-    assert again.inspect(handle) == pb.Answer(result=RECEIPT)
-    assert again.wait(handle) == Answered((RECEIPT,))
+    again.enter(BUY, effects)
+    pen = again.declare("purchase", PEN)
+    assert again.declare("purchase", PEN) == pen
+    assert again.inspect(pen) == host_pb2.Answer(result=RECEIPT)
+    assert again.wait(pen) == again.resumed(results=[RECEIPT])
     ink = again.declare("purchase", INK)
-    assert again.wait(ink, handle, ink) is None
-    assert again.facts == [declared("purchase", INK), fetched("support", 3)]
-    assert again.answer(pb.Answer(result='"r2"')) == Answered(('"r2"', RECEIPT, '"r2"'))
-    assert again.leave() == Left(
-        {"purchase/o1/pen": commit(PEN, result=RECEIPT), "purchase/o1/ink": commit(INK, result='"r2"')}
-    )
-    assert again.complete(DONE) == Finished(5)
+    assert ink != pen
+    again.ask("wait", declared("purchase", INK), fetched("support", 3), first=3, handles=[ink, pen, ink])
+    assert again.reply(pb.Answer(result='"r2"')) == again.resumed(results=['"r2"', RECEIPT, '"r2"'])
+    assert again.leave() == again.left(effects | {"purchase/o1/ink": commit(INK, result='"r2"')})
+    again.complete(first=5)
 
 
 def test_an_earlier_refusal_is_reported_until_the_tool_sees_it(worker):
-    run = Mirror(worker)
+    run = Run(worker)
     effects = {"purchase/o1/pen": commit(PEN, refusal="sold out")}
     run.enter(BUY, effects)
-    assert run.leave() == Left(effects)
+    assert run.leave() == run.left(effects)
     run.enter(BUY, effects)
     run.declare("purchase", PEN)
-    assert run.leave() == Left(effects, refusal="sold out")
+    assert run.leave() == run.left(effects, refusal="sold out")
     run.enter(BUY, effects)
-    assert run.wait(run.declare("purchase", PEN)) == Refused("sold out", False)
-    assert run.leave() == Left(effects)
+    assert run.wait(run.declare("purchase", PEN)) == run.resumed(refusal="sold out")
+    assert run.leave() == run.left(effects)
+
+
+HOLD = {"maintain": True}
+PROMOTED = {"maintain": True, "promote_after_ms": 5}
 
 
 @pytest.mark.parametrize(
-    ("first", "changed", "key"),
+    ("first", "changed", "key", "fact", "effect"),
     [
-        (("purchase", PEN, {}), (MORE, {}), "purchase/o1/pen"),
-        (("charge", CHARGE, {}), (CHARGE, {"maintain": True}), "charge/o1"),
-        (("charge", CHARGE, {"maintain": True}), (CHARGE, {"maintain": True, "delay": 5}), "charge/o1"),
+        (
+            ("purchase", PEN, {}),
+            (MORE, {}),
+            "purchase/o1/pen",
+            declared("purchase", PEN),
+            commit(PEN, result=RECEIPT),
+        ),
+        (
+            ("charge", CHARGE, {}),
+            (CHARGE, HOLD),
+            "charge/o1",
+            declared("charge", CHARGE, rules=rules.Rules()),
+            commit(CHARGE, result=RECEIPT),
+        ),
+        (
+            ("charge", CHARGE, HOLD),
+            (CHARGE, PROMOTED),
+            "charge/o1",
+            declared("charge", CHARGE, kind="maintain", rules=rules.Rules()),
+            remembered("maintain", CHARGE, result=RECEIPT),
+        ),
+        (
+            ("charge", CHARGE, PROMOTED),
+            (CHARGE, HOLD),
+            "charge/o1",
+            declared("charge", CHARGE, kind="maintain", promote_after_ms=5, rules=rules.Rules()),
+            remembered("maintain", CHARGE, promote_after_ms=5, result=RECEIPT),
+        ),
     ],
-    ids=["target", "kind", "promotion"],
+    ids=["target", "kind", "promotion", "no promotion"],
 )
 @pytest.mark.parametrize("later", [False, True], ids=["same tool", "later tool"])
-def test_other_terms_are_declined(worker, first, changed, key, later):
+def test_other_terms_are_declined(worker, first, changed, key, fact, effect, later):
     """The core declines before it asks for a policy. The first request still stands."""
-    (action, target, options), (other, terms) = first, changed
-    run = Mirror(worker)
+    (action, target, terms), (other, others) = first, changed
+    run = Run(worker)
     run.enter(PAY)
-    handle = run.declare(action, target, **options)
+    handle = run.declare(action, target, policy=action == "charge", **terms)
     if later:
-        assert run.leave() is None
-        left = run.answer(pb.Answer(result=RECEIPT))
-        assert isinstance(left, Left)
-        run.enter(PAY, left.effects)
-        handle = run.declare(action, target, **options)
-    with pytest.raises(Declined) as caught:
-        run.declare(action, other, **terms)
-    assert str(caught.value) == (f"This run already asked for {key} with other terms. It cannot change or repeat that.")
-    assert run.declare(action, target, **options) == handle
+        run.ask("leave_tool", fact, fetched("support", 1))
+        assert run.reply(pb.Answer(result=RECEIPT)) == run.left({key: effect})
+        run.enter(PAY, {key: effect})
+        handle = run.declare(action, target, **terms)
+    message = f"This run already asked for {key} with other terms. It cannot change or repeat that."
+    run.decline(message, action, other, **others)
+    assert run.declare(action, target, **terms) == handle
 
 
 @pytest.mark.parametrize("later", [False, True], ids=["same tool", "later tool"])
 def test_an_unknown_outcome_holds_back_the_action(worker, later):
     """No other commit of the action goes ahead. Holds and other actions do."""
-    run = Mirror(worker)
+    run = Run(worker)
     unknown = commit(CHARGE, unknown="timed out")
     run.enter(PAY, {"charge/o1": unknown} if later else {})
-    handle = run.declare("charge", CHARGE)
+    charge = run.declare("charge", CHARGE, policy=not later)
     if not later:
-        assert run.wait(handle) is None
-        assert run.answer(pb.Answer(unknown="timed out")) == Unknown("timed out")
-    with pytest.raises(Declined) as caught:
-        run.declare("charge", OTHER)
-    assert str(caught.value) == ("Not attempted. Nobody knows yet whether charge/o1 happened. Say that in your answer.")
-    assert run.declare("charge", CHARGE) == handle
-    assert run.wait(handle) == Unknown("timed out")
-    hold, pen = run.declare("charge", OTHER, maintain=True), run.declare("purchase", PEN)
-    assert run.wait(hold, pen) is None
-    assert run.answer(pb.Answer(result=RECEIPT), pb.Answer(result=RECEIPT)) == Answered((RECEIPT, RECEIPT))
-    left = run.leave()
-    assert isinstance(left, Left)
-    assert left.effects["charge/o1"] == unknown and left.unknown is None
+        facts = declared("charge", CHARGE, rules=rules.Rules()), fetched("support", 1)
+        run.ask("wait", *facts, handles=[charge])
+        assert run.reply(pb.Answer(unknown="timed out")) == run.resumed(unknown="timed out")
+    message = "Not attempted. Nobody knows yet whether charge/o1 happened. Say that in your answer."
+    run.decline(message, "charge", OTHER)
+    assert run.declare("charge", CHARGE) == charge
+    assert run.wait(charge) == run.resumed(unknown="timed out")
+
+    hold, pen = run.declare("charge", OTHER, policy=True, maintain=True), run.declare("purchase", PEN)
+    assert len({charge, hold, pen}) == 3
+    requests = declared("charge", OTHER, kind="maintain", rules=rules.Rules()), declared("purchase", PEN)
+    first, second = (1, 2) if later else (3, 4)
+    run.ask("wait", *requests, fetched("support", first, second), first=first, handles=[hold, pen])
+    answers = pb.Answer(result=RECEIPT), pb.Answer(result='"r2"')
+    assert run.reply(*answers) == run.resumed(results=[RECEIPT, '"r2"'])
+    assert run.leave() == run.left(
+        {
+            "charge/o1": unknown,
+            "charge/o2": remembered("maintain", OTHER, result=RECEIPT),
+            "purchase/o1/pen": commit(PEN, result='"r2"'),
+        }
+    )
 
 
 def test_a_refusal_does_not_hide_an_unknown_outcome(worker):
     """Inspecting the unknown outcome does not count as telling the model about it."""
-    run = Mirror(worker)
+    run = Run(worker)
     run.enter(BUY)
     pen, ink = run.declare("purchase", PEN), run.declare("purchase", INK)
-    assert run.inspect(ink) is None
-    assert run.wait(pen, ink) is None
+    assert run.inspect(ink) == host_pb2.Answer()
+    requests = declared("purchase", PEN), declared("purchase", INK)
+    run.ask("wait", *requests, fetched("support", 1, 2), handles=[pen, ink])
     answers = pb.Answer(refusal="sold out"), pb.Answer(unknown="timed out")
-    assert run.answer(*answers) == Refused("sold out", False)
-    assert (run.inspect(pen), run.inspect(ink)) == answers
-    assert run.leave() == Left(
+    assert run.reply(*answers) == run.resumed(refusal="sold out")
+    assert run.inspect(pen) == host_pb2.Answer(refusal="sold out")
+    assert run.inspect(ink) == host_pb2.Answer(unknown="timed out")
+    assert run.leave() == run.left(
         {"purchase/o1/pen": commit(PEN, refusal="sold out"), "purchase/o1/ink": commit(INK, unknown="timed out")},
         unknown="timed out",
     )
@@ -438,58 +339,59 @@ def test_a_refusal_does_not_hide_an_unknown_outcome(worker):
 
 def test_a_tool_has_only_its_own_grants(worker):
     """A refused operation changes nothing. The grants of the function come back when the tool ends."""
-    run = Mirror(worker)
-    with run.refuses("CODE_NOT_GRANTED"):
-        run.enter(app_pb.Function(name="spy", views=["app.orders"]))
-    with run.refuses("CODE_NOT_GRANTED"):
-        run.enter(app_pb.Function(name="stock", calls=["restock"]))
-    with run.refuses():
-        run.leave()
-    reject(worker, enter_tool={"token": run.token, "function": b"\xff"})
+    run = Run(worker)
+    for tool in (app_pb.Function(name="spy", views=["app.orders"]), app_pb.Function(name="stock", calls=["restock"])):
+        run.refuse("CODE_NOT_GRANTED", "enter_tool", function=tool.SerializeToString())
+    run.refuse(None, "leave_tool")
+    run.refuse(None, "enter_tool", function=b"\xff")
 
     run.enter(THINK)
-    for ask in (
-        lambda: run.read("app.accounts", "ann"),
-        lambda: run.read("@admit", "o1"),
-        lambda: run.call("quote", '["pen",1]'),
-        lambda: run.observe("model", '["hi"]'),
-        lambda: run.declare("purchase", PEN),
-        lambda: run.declare("charge", CHARGE, maintain=True),
-    ):
-        with run.refuses("CODE_NOT_GRANTED"):
-            ask()
-    with run.refuses():
-        run.enter(THINK)
-    with run.refuses():
-        run.complete(DONE)
-    assert run.leave() == Left({})
+    denied: list[tuple[str, dict[str, Any]]] = [
+        ("read", {"source": "app.accounts", "key": "ann"}),
+        ("read", {"source": "@admit", "key": "o1"}),
+        ("call", {"fn": "quote", "args": '["pen",1]'}),
+        ("observe", {"name": "model", "args": '["hi"]'}),
+        ("declare", {"action": "purchase", "target": PEN}),
+        ("declare", {"action": "charge", "target": CHARGE, "maintain": True}),
+    ]
+    for name, fields in denied:
+        run.refuse("CODE_NOT_GRANTED", name, **fields)
+    run.refuse(None, "enter_tool", function=THINK.SerializeToString())
+    run.refuse(None, "complete", result=DONE)
+    assert run.leave() == run.left({})
 
-    assert run.read("app.accounts", "ann") is None
-    assert run.reply(values=pb.Values(read_id=1, payload='{"limit_cents":9}')) == Row('{"limit_cents":9}')
+    fetch = pb.Fetch(fn="support", source="app.accounts", key="ann")
+    run.ask("read", pb.Fact(fetch=fetch), source=fetch.source, key=fetch.key)
+    row = frame(10, values=pb.Values(read_id=1, payload='{"limit_cents":9}'))
+    assert worker.step("resume", frame=row) == run.resumed(value='{"limit_cents":9}')
     run.declare("purchase", PEN)
-    assert run.complete(DONE) == Finished(3)
+    run.complete(declared("purchase", PEN), first=2)
 
 
 def test_a_compute_does_not_run_inside_the_tool_that_calls_it(worker):
     """The compute has its own grants and makes its own requests. The tool goes on when it returns."""
-    run = Mirror(worker)
+    run = Run(worker)
     run.enter(app_pb.Function(name="stock", calls=["restock"], commit=["purchase"]))
     handle = run.declare("purchase", PEN)
-    assert run.call("restock", '["pen"]') is None
-    child = run.reply(found=pb.Found(reference=pb.Reference(position=1, occurrence="1")))
-    assert isinstance(child, Enter) and child.fn == "restock"
-    with run.refuses():
-        run.leave()
-    with run.refuses():
-        run.compensate(handle)
-    assert run.declare("purchase", PEN) != handle
-    assert run.declare("purchase", MORE) != handle
-    assert run.complete('"ok"') == Returned('"ok"')
+    call = pb.Lookup(caller="support", fn="restock", args='["pen"]')
+    run.ask("call", declared("purchase", PEN), pb.Fact(lookup=call), fn=call.fn, args=call.args)
+    found = pb.Found(reference=pb.Reference(position=2, occurrence="1"))
+    child = worker.step("run", frame=frame(10, found=found))
+    assert child == host_pb2.Run(token=child.token, fn=call.fn, args=call.args)
+
+    caller, run.token = run.token, child.token
+    run.refuse(None, "leave_tool")
+    run.refuse(None, "compensate", handle=handle)
+    assert len({handle, run.declare("purchase", PEN), run.declare("purchase", MORE)}) == 3
+    returned = run.step("resume", "complete", result='"ok"')
+    run.token = caller
+    assert returned == run.resumed(value='"ok"')
+
     assert run.declare("purchase", PEN) == handle
-    assert run.leave() is None
-    assert run.facts[-1] == fetched("support", 1)
-    left = run.answer(pb.Answer(result=RECEIPT))
-    assert left == Left({"purchase/o1/pen": commit(PEN, result=RECEIPT)})
+    inner = declared("purchase", PEN), declared("purchase", MORE), ended(result='"ok"')
+    run.ask("leave_tool", *inner, fetched("support", 1), first=3)
+    effects = {"purchase/o1/pen": commit(PEN, result=RECEIPT)}
+    assert run.reply(pb.Answer(result=RECEIPT)) == run.left(effects)
 
 
 # Tools of a generated agent step
@@ -501,7 +403,6 @@ RANGE = '[0,2,"0","null"]'
 @pytest.fixture
 def agent(host, engines) -> Generator[Exchange]:
     """An agent with a tool that runs a loop, one that commits and one that proposes. `support` runs the loop too."""
-    expansion = import_module("mz_workflows_host.expansion_pb2")
     text = schema.Schema(root=schema.Type(text=schema.Text()))
     spec = application()
     next(fn for fn in spec.functions if fn.name == "support").calls.append("climb")
@@ -601,72 +502,69 @@ def test_a_tool_of_an_ordinary_function_has_what_the_host_lists(agent):
 
 
 @pytest.mark.parametrize(
-    ("answer", "event"),
+    ("outcome", "event"),
     [
-        (pb.Answer(result="null"), Answered(("null",))),
-        (pb.Answer(refusal="too late"), Refused("too late", False)),
-        (pb.Answer(unknown="timed out"), Unknown("timed out")),
+        ({"result": "null"}, {"results": ["null"]}),
+        ({"refusal": "too late"}, {"refusal": "too late"}),
+        ({"unknown": "timed out"}, {"unknown": "timed out"}),
     ],
     ids=["result", "refusal", "unknown"],
 )
-def test_reverse_an_acquired_commit(worker, answer, event):
-    run = Mirror(worker, "sell")
-    charge = run.declare("charge", CHARGE)
-    assert run.inspect(charge) is None
-    with run.refuses():
-        run.compensate(charge)
-    assert run.wait(charge, charge) is None
-    assert run.facts == [declared("charge", CHARGE, rules=rules.Rules()), fetched("sell", 1)]
-    acquired = pb.Answer(result=RECEIPT, acquired=True)
-    assert run.answer(acquired) == Answered((RECEIPT, RECEIPT))
+def test_reverse_an_acquired_commit(worker, outcome, event):
+    run = Run(worker, "sell")
+    charge = run.declare("charge", CHARGE, policy=True)
+    assert run.inspect(charge) == host_pb2.Answer()
+    run.refuse(None, "compensate", handle=charge)
+    facts = declared("charge", CHARGE, rules=rules.Rules()), fetched("sell", 1)
+    run.ask("wait", *facts, handles=[charge, charge])
+    assert run.reply(pb.Answer(result=RECEIPT, acquired=True)) == run.resumed(results=[RECEIPT, RECEIPT])
 
     # Nothing is open, so a second reply cannot replace the first.
     duplicate = frame(10, values=pb.Values(answers=[pb.Answer(refusal="late")]))
-    assert worker.step("rejected", frame=duplicate).code == worker.host.Rejected.CODE_UNEXPECTED_INPUT
+    assert worker.step("rejected", frame=duplicate).code == host_pb2.Rejected.CODE_UNEXPECTED_INPUT
+    acquired = host_pb2.Answer(result=RECEIPT, acquired=True)
     assert run.inspect(charge) == run.inspect(charge) == acquired
-    assert run.wait(charge) == Answered((RECEIPT,))
-    assert run.facts == []
+    assert run.wait(charge) == run.resumed(results=[RECEIPT])
 
     reversal = run.compensate(charge)
-    assert reversal != charge and run.inspect(reversal) is None
+    assert reversal != charge and run.inspect(reversal) == host_pb2.Answer()
     # The saga planner emits one reversal. A faulty host cannot cause a second one.
-    again = worker.step("rejected", compensate=dict(token=run.token, handle=charge))
-    assert again.code == worker.host.Rejected.CODE_NOT_GRANTED
-    assert run.wait(reversal) is None
-    assert run.facts == [pb.Fact(compensate=1), fetched("sell", 3)]
-    assert run.answer(answer) == event
-    assert run.inspect(reversal) == answer
-    with run.refuses():
-        run.compensate(reversal)
-    assert run.complete(DONE) == Finished(5)
+    run.refuse("CODE_NOT_GRANTED", "compensate", handle=charge)
+    run.ask("wait", pb.Fact(compensate=1), fetched("sell", 3), first=3, handles=[reversal])
+    assert run.reply(pb.Answer(**outcome)) == run.resumed(**event)
+    assert run.inspect(reversal) == host_pb2.Answer(**outcome)
+    run.refuse(None, "compensate", handle=reversal)
+    run.complete(first=5)
 
 
 @pytest.mark.parametrize(
-    "answer",
-    [pb.Answer(result=RECEIPT), pb.Answer(refusal="declined"), pb.Answer(unknown="timed out")],
+    ("outcome", "event"),
+    [
+        ({"result": RECEIPT}, {"results": [RECEIPT]}),
+        ({"refusal": "declined"}, {"refusal": "declined"}),
+        ({"unknown": "timed out"}, {"unknown": "timed out"}),
+    ],
     ids=["result", "refusal", "unknown"],
 )
-def test_only_an_acquired_commit_can_be_reversed(worker, answer):
-    run = Mirror(worker, "sell")
-    charge = run.declare("charge", CHARGE)
-    assert run.wait(charge) is None
-    run.answer(answer)
-    assert run.inspect(charge) == answer
-    with run.refuses():
-        run.compensate(charge)
-    with run.refuses():
-        run.compensate(charge + 1)
-    assert run.complete(DONE) == Finished(3)
+def test_only_an_acquired_commit_can_be_reversed(worker, outcome, event):
+    run = Run(worker, "sell")
+    charge = run.declare("charge", CHARGE, policy=True)
+    facts = declared("charge", CHARGE, rules=rules.Rules()), fetched("sell", 1)
+    run.ask("wait", *facts, handles=[charge])
+    assert run.reply(pb.Answer(**outcome)) == run.resumed(**event)
+    assert run.inspect(charge) == host_pb2.Answer(**outcome)
+    run.refuse(None, "compensate", handle=charge)
+    run.refuse(None, "compensate", handle=charge + 1)
+    run.complete(first=3)
 
 
 def test_a_recalled_commit_cannot_be_reversed(worker):
     """Another step obtained it. This call has no declaration to name in the fact."""
-    run = Mirror(worker)
+    run = Run(worker)
     run.enter(PAY, {"charge/o1": commit(CHARGE, result=RECEIPT)})
     charge = run.declare("charge", CHARGE)
-    assert run.wait(charge) == Answered((RECEIPT,))
-    with run.refuses():
-        run.compensate(charge)
+    assert run.wait(charge) == run.resumed(results=[RECEIPT])
+    run.refuse(None, "compensate", handle=charge)
 
 
 # Tokens
@@ -700,8 +598,7 @@ def test_only_the_active_callback_has_control(worker, name, fields):
     refused(token, "CODE_UNEXPECTED_INPUT")
     worker.step("unwind", frame=frame(10, values=pb.Values(answers=[pb.Answer()])))
     refused(token, "CODE_STOPPED")
-    ended = frame(10, batch=pb.Batch(first=3, facts=[pb.Fact(end=pb.End(suspended=True))]))
-    worker.step("idle", ended, frame(10, finish=pb.Finish(count=3)), unwound={"token": token})
+    worker.step("idle", *last(ended(suspended=True), first=3), unwound={"token": token})
     refused(token, "CODE_UNEXPECTED_INPUT")
 
     assert start(worker, "sell", epoch=11, args="{}") > policy.token

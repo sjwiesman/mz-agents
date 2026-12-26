@@ -13,8 +13,6 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from mz_sdk_python import _native
-from mz_sdk_python.protocol import expansion_pb2, host_pb2
 from pydantic import TypeAdapter
 
 from mz_workflows.sdk.app import Action, Function, Page, View
@@ -23,6 +21,7 @@ from mz_workflows.sdk.rules import Counter, Pool
 from mz_workflows.sdk.schemas import wire
 from mz_workflows_contracts import ContractError, application_pb2 as pb
 from mz_workflows_contracts.application import VERSION, Names
+from mz_workflows_host import _native, expansion_pb2, host_pb2
 
 if TYPE_CHECKING:
     from mz_workflows.sdk.app import App

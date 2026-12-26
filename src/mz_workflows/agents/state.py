@@ -7,9 +7,8 @@ classes and their fields are part of the artifact. Values of the type Any are pl
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from mz_sdk_python.planning import Plan, PlanError
-
 from mz_workflows.agents.model import Stopped
+from mz_workflows_host.planning import Plan, PlanError
 
 
 @dataclass(frozen=True)

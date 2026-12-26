@@ -1,12 +1,12 @@
 [package]
-name = "mz-sdk-python"
+name = "mz-workflows-host"
 version = "0.1.0"
 edition = "2024"
 publish = false
 description = "The PyO3 adapter of the Rust worker core"
 
 [lib]
-name = "mz_sdk_python"
+name = "mz_workflows_host"
 crate-type = ["cdylib"]
 # An extension takes the symbols of Python from the interpreter that loads it, so a test binary cannot link.
 test = false

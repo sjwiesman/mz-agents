@@ -1,6 +1,6 @@
 """Drive clocks, timers and decisions through native Rust and Wasm.
 
-Expected frames come from the wire contract. The Python core checks the same proposals as a second opinion.
+Each test spells out the frames that the wire contract asks for.
 """
 
 from collections.abc import Generator
@@ -17,10 +17,8 @@ from mz_workflows_contracts import (
     rules_pb2 as rules,
     schema_pb2 as schema,
 )
-from mz_workflows_contracts.application import MAX_NUMBER, Names
+from mz_workflows_contracts.application import MAX_NUMBER
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
-from mz_workflows_contracts.protocol.session import ProtocolError
-from mz_workflows_core.invocation import Invocation
 from tests.protocol.traces import app, traces
 
 # Materialize does not write canonical JSON. A callback and its policy both get these exact bytes.
@@ -90,16 +88,10 @@ def reject(worker: Exchange, code: str | None = None, **operation: Any):
     refusal = worker.step("rejected", **operation)
     (fields,) = operation.values()
     assert refusal.token == fields["token"]
-    assert refusal.code != worker.host.Rejected.CODE_UNSPECIFIED
+    assert refusal.code not in (worker.host.Rejected.CODE_UNSPECIFIED, worker.host.Rejected.CODE_DECLINED)
+    assert refusal.message
     if code is not None:
         assert refusal.code == getattr(worker.host.Rejected, code)
-
-
-def oracle(fn: str, final: pb.Final) -> pb.Batch | None:
-    """What the Python core sends for a proposal."""
-    core = Invocation(Names.of(application()), fn, ROW, read_at=10)
-    core.decide(core.root.call, final)
-    return core.take()
 
 
 def review(**changes: Any) -> dict[str, Any]:
@@ -270,22 +262,15 @@ def test_only_a_decision_decides(host, engines):
         ("offer", review(release={"expired": NO})),
         ("award", {"otherwise": NO}),
         ("award", {"otherwise": NO, "deadline_ms": 99}),
-        # A time in the past is still a time. The wire has only positive ones.
-        ("award", {"otherwise": NO, "deadline_ms": 5}),
-        ("award", {"otherwise": NO, "deadline_ms": 0}),
-        ("award", {"otherwise": NO, "deadline_ms": -7}),
         ("award", {"otherwise": NO, "deadline_ms": 99, **review()}),
     ],
 )
 def test_proposals(host, engines, fn, proposal):
     result = '["yes"]' if fn == "settle" else YES
     final = pb.Final(result=result, **proposal)
-    if final.HasField("deadline_ms"):
-        final.deadline_ms = max(final.deadline_ms, 1)
     if fn == "award":
         final.rules.SetInParent()
     done = last(ended(final=final))
-    assert oracle(fn, final) == done[0].batch
     with session(host, engines) as worker:
         token = start(worker, fn, args='{"items": [{"id": "a"}]}' if fn == "settle" else ROW)
         decide = dict(token=token, result=result, **proposal)
@@ -294,6 +279,16 @@ def test_proposals(host, engines, fn, proposal):
             worker.step("idle", *done, policy_result=dict(token=policy.token, rules=b""))
         else:
             worker.step("idle", *done, decide=decide)
+
+
+@pytest.mark.parametrize(("deadline", "sent"), [(5, 5), (1, 1), (0, 1), (-7, 1)])
+def test_a_deadline_in_the_past(host, engines, deadline, sent):
+    """It is still a deadline. The wire has only positive times."""
+    final = pb.Final(result=YES, otherwise=NO, deadline_ms=sent, rules=rules.Rules())
+    with session(host, engines) as worker:
+        token = start(worker, "award")
+        policy = worker.step("policy", decide=dict(token=token, result=YES, otherwise=NO, deadline_ms=deadline))
+        worker.step("idle", *last(ended(final=final)), policy_result=dict(token=policy.token, rules=b""))
 
 
 @pytest.mark.parametrize(
@@ -320,8 +315,6 @@ def test_proposals(host, engines, fn, proposal):
 def test_invalid_proposals(host, engines, fn, proposal):
     """The proposal is checked before its policy runs. The callback can still return another one."""
     result = '["yes"]' if fn == "settle" else YES
-    with pytest.raises(ProtocolError):
-        oracle(fn, pb.Final(result=result, **proposal))
     with session(host, engines) as worker:
         token = start(worker, fn, args='{"items":[{"id":"a"}]}' if fn == "settle" else ROW)
         reject(worker, decide=dict(token=token, result=result, **proposal))
@@ -369,7 +362,6 @@ def test_a_policy_ends_the_decision(host, engines):
             reject(worker, "CODE_INVALID_INPUT", policy_result=dict(token=policy.token, rules=invalid))
         final = pb.Final(rules=normal, **proposal)
         done = last(ended(final=final))
-        assert oracle("award", final) == done[0].batch
         worker.step("idle", *done, policy_result=dict(token=policy.token, rules=data))
 
         # Neither token survives the job.

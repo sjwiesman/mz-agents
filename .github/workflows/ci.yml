@@ -36,9 +36,9 @@ jobs:
       - run: rustup toolchain install nightly-2026-09-02 --profile minimal
       - run: bash scripts/check_sdk_sanitizers.sh
   sdk:
-    name: Java, Python and Wasm workers
+    name: Java, Python and TypeScript workers
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     services:
       materialize:
         image: materialize/materialized:v26.47.0
@@ -71,12 +71,11 @@ jobs:
         run: |
           MZ_TEST_EXPANDED_PATH="$RUNNER_TEMP/expanded.pb" uv run --locked pytest -q sdk-core/python/tests
           cmp "$RUNNER_TEMP/expanded.pb" sdk-java/build/tests/expanded.pb
-          sdk-core/python/export.sh "$RUNNER_TEMP/shipping.pb"
+          uv run --locked mz-workflows-sdk build examples.workflows.shipping.app --out "$RUNNER_TEMP/shipping.pb"
           cmp "$RUNNER_TEMP/shipping.pb" sdk-java/build/tests/shipping.pb
           eval "$(bash scripts/build_ddir.sh --release)"
-          uv run --locked python -m tests.conformance.embedded.check reference python java
+          uv run --locked python -m tests.conformance.embedded.check python java
           uv run --locked python -m tests.conformance.embedded.mixed sdk-java/build/tests/shipping.pb
-          uv run --locked python -m tests.conformance.embedded.mixed --async-python sdk-java/build/tests/shipping.pb
           uv run --locked python -m tests.conformance.embedded.paired
           uv run --locked python -m tests.conformance.embedded.live_plans
           uv run --locked python -m tests.conformance.embedded.providers
@@ -85,16 +84,27 @@ jobs:
           rustup target add wasm32-unknown-unknown
           cargo build --manifest-path sdk-core/Cargo.toml --locked --release --target wasm32-unknown-unknown
           JAVA_RELEASE=27 MZ_PLAN_HOSTS=1 uv run --locked pytest -q sdk-core/tests/test_plans.py sdk-core/tests/test_values.py
-      - name: Run the standalone JavaScript worker on the same artifact
+      - name: Test the TypeScript package and mix its workers with Java and Python
         run: |
-          npm ci --prefix sdk-core/example-js --ignore-scripts --no-fund --no-audit
-          npm test --prefix sdk-core/example-js
-          node sdk-core/example-js/shipping.mjs "$RUNNER_TEMP/wasm.pb"
+          npm ci --prefix sdk-typescript --ignore-scripts --no-fund --no-audit
+          npm test --prefix sdk-typescript
+          node sdk-typescript/build/examples/shipping.js "$RUNNER_TEMP/wasm.pb"
           cmp "$RUNNER_TEMP/wasm.pb" sdk-java/build/tests/shipping.pb
           eval "$(bash scripts/build_ddir.sh --release)"
+          bash sdk-typescript/consumer/check.sh
           uv run --locked python -m tests.conformance.embedded.check wasm
           uv run --locked python -m tests.conformance.embedded.mixed --workers java wasm sdk-java/build/tests/shipping.pb
-          uv run --locked python -m tests.conformance.embedded.mixed --workers python wasm --async-python sdk-java/build/tests/shipping.pb
+          uv run --locked python -m tests.conformance.embedded.mixed --workers python wasm sdk-java/build/tests/shipping.pb
+      - name: Share plans, providers and agents across TypeScript and Python
+        env:
+          MZ_SECOND_SDK: typescript
+        run: |
+          eval "$(bash scripts/build_ddir.sh --release)"
+          uv run --locked python -m tests.conformance.embedded.paired
+          uv run --locked python -m tests.conformance.embedded.providers
+          uv run --locked python -m tests.conformance.embedded.live_plans
+          uv run --locked python -m tests.conformance.embedded.live_providers
+          uv run --locked python -m tests.conformance.embedded.agent_workflow
       - name: Verify benchmark workloads and frame counts
         run: |
           bash sdk-core/bench/test.sh --jobs 200 --warmup 100 --rounds 1
@@ -203,8 +213,6 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.13"
-      - name: Check the contracts and the core without a runtime or an SDK
-        run: uv run --locked --isolated --package mz-workflows-core --with pytest pytest -q tests/contracts tests/core
       - run: uv sync --locked --all-extras
       - name: Check the conformance vectors
         run: bash scripts/check_vectors.sh
@@ -213,12 +221,11 @@ jobs:
       - name: Check generated files
         run: |
           scripts/gen_proto.sh
-          uv run --locked python sdk-core/python/stage.py generate
           uv run python -m tests.protocol.vectors
           uv run python -m tests.protocol.fixtures
           uv run python -m tests.contracts.vectors
           git diff --exit-code
-      - run: uv run pytest -q tests/test_packages.py tests/contracts tests/core tests/runtime tests/protocol tests/sdk
+      - run: uv run pytest -q tests/test_packages.py tests/runtime tests/protocol tests/sdk
       - name: Wait for Materialize
         run: |
           for _ in {1..90}; do

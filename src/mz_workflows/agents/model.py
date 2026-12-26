@@ -6,12 +6,12 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import TYPE_CHECKING, Literal, cast
 
-from mz_sdk_python.planning import advance
 from pydantic import BaseModel, Field, JsonValue
 
 from mz_workflows.sdk.policy import Measured, Observable, Place
 from mz_workflows.sdk.rules import Rule
 from mz_workflows_contracts import ContractError, dumps
+from mz_workflows_host.planning import advance
 
 if TYPE_CHECKING:
     from mz_workflows.sdk.app import App

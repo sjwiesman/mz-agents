@@ -1,0 +1,36 @@
+{
+  "name": "@materialize/workflows",
+  "version": "0.0.0",
+  "description": "Write Materialize workflows and serve them from Node",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.2"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "default": "./dist/testing.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node scripts/assets.mjs && tsc",
+    "build:test": "rm -rf build && tsc -p tsconfig.test.json && cp dist/internal/*.wasm dist/internal/*.json build/src/internal/",
+    "test": "npm run build && npm run build:test && node --test build/test/*.test.js"
+  },
+  "dependencies": {
+    "protobufjs": "7.6.6"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "typescript": "5.9.3"
+  }
+}

@@ -12,12 +12,10 @@ while user code runs or the worker waits.
 import logging
 from collections.abc import Callable, Sequence
 
-from mz_sdk_python import _native
-from mz_sdk_python.protocol import host_pb2 as pb
-
 from mz_workflows.sdk.export import Bindings
 from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_contracts.rules_pb2 import Rules
+from mz_workflows_host import _native, host_pb2 as pb
 
 log = logging.getLogger(__name__)
 

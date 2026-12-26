@@ -17,15 +17,17 @@ Options:
 
 Totals are rounded up to a multiple of the sessions. A scripted runtime in this process sends the trace
 `nested call and repeat` from tests/protocol/traces.json, and every frame of the worker has to match.
+The artifact is that of examples/workflows/pricing/app.py, which declares only the functions in the trace.
 
 - `nested` runs whole jobs on open connections. The latency is from the invoke to the finish.
 - `replay` closes the socket with code 1012 while a callback waits, in turn for the lookup and for the read.
   The session connects again and gets the job from the start. The latency is from the close to the finish,
   so it covers the closing handshake, a new connection and a new native session.
+  A Python session also builds its bindings again, as every call of `serve` does.
 
-Each case has one worker process, whatever the number of sessions. The Python sessions are threads that
-share one interpreter lock, and the Java sessions are virtual threads in one JVM. So more sessions measure
-the capacity of one process.
+Each case has one worker process, whatever the number of sessions. The Python sessions are tasks in one
+event loop, and the Java sessions are virtual threads in one JVM. So more sessions measure the capacity of
+one process, which for Python is one thread.
 
 The output is one JSON object per line: the environment, then one for each measured round. No timing fails
 the run. `worker_cpu_s` and `worker_rss_mib` come from ps, and are null without it. The CPU time covers the
@@ -42,6 +44,7 @@ import math
 import os
 import platform
 import subprocess
+import sys
 import time
 from collections.abc import Callable, Coroutine
 from pathlib import Path
@@ -51,20 +54,24 @@ from typing import Any
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.frames import CloseCode
 
+from examples.workflows.pricing.app import app
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from mz_workflows_contracts.protocol.session import VERSION
 from tests.conformance.embedded.check import ROOT, START, STEP
 from tests.conformance.embedded.mixed import MAX_FRAME, launched, until
 from tests.protocol import traces
 
 # Each takes an artifact, an address and the number of sessions.
 WORKERS = {
-    "python": ("sdk-core/python/launch.sh", "pricing_sessions"),
+    "python": (sys.executable, "-m", "examples.workflows.pricing.sessions"),
     "java": ("sdk-java/launch.sh", "example.traces/traces.TracesSessions"),
 }
-SHARING = {"python": "threads sharing one GIL", "java": "virtual threads in one JVM"}
+SHARING = {"python": "tasks in one event loop", "java": "virtual threads in one JVM"}
 MAX_SESSIONS = 64
 
-HELLO, *JOB = traces.traces()["nested call and repeat"]
+# The recorded hello names the larger tests.protocol.traces app. Send the fingerprint of the benchmark app.
+HELLO = pb.Frame(hello=pb.Hello(manifest=app.fingerprint, version=VERSION)).SerializeToString()
+_, *JOB = traces.traces()["nested call and repeat"]
 # The replies of the runtime. A callback waits before each of them.
 CUTS = [i for i, (side, _) in enumerate(JOB) if side == "runtime"][1:]
 
@@ -107,7 +114,7 @@ class Session:
 
     async def connect(self) -> None:
         self.socket = await self.arrivals.get()
-        await expect(self.socket, HELLO[1].SerializeToString())
+        await expect(self.socket, HELLO)
 
     async def nested(self, count: int, epoch: int) -> list[float]:
         times = []
@@ -138,21 +145,20 @@ WORKLOADS: dict[str, Callable[[Session, int, int], Coroutine[Any, Any, list[floa
 
 
 def usage(group: int) -> tuple[float, float] | None:
-    """CPU seconds and resident MiB of a process group, without the uv process that waits for Python."""
+    """CPU seconds and resident MiB of a process group."""
     try:
         # The group is also a session, which is what Linux selects by.
-        command = ["ps", "-o", "rss=,time=,comm=", "-g", str(group)]
+        command = ["ps", "-o", "rss=,time=", "-g", str(group)]
         listed = subprocess.run(command, capture_output=True, text=True, check=True).stdout
     except (OSError, subprocess.CalledProcessError):
         return None
     cpu, rss = 0.0, 0
     for line in listed.splitlines():
-        size, clock, name = line.split(maxsplit=2)
-        if Path(name).name != "uv":
-            # [[days-]hours:]minutes:seconds
-            parts = reversed(clock.replace("-", ":").split(":"))
-            cpu += sum(float(part) * unit for part, unit in zip(parts, (1, 60, 3600, 86400), strict=False))
-            rss += int(size)
+        size, clock = line.split()
+        # [[days-]hours:]minutes:seconds
+        parts = reversed(clock.replace("-", ":").split(":"))
+        cpu += sum(float(part) * unit for part, unit in zip(parts, (1, 60, 3600, 86400), strict=False))
+        rss += int(size)
     return (cpu, rss / 1024) if rss else None
 
 
@@ -231,7 +237,7 @@ async def run(opts: argparse.Namespace) -> None:
     totals = {"nested": opts.jobs, "replay": opts.replays}
     with TemporaryDirectory() as directory:
         artifact = Path(directory) / "traces.pb"
-        artifact.write_bytes(traces.app.build_artifact())
+        artifact.write_bytes(app.build_artifact())
         for workload in opts.workload:
             for size in opts.sessions:
                 for name in opts.workers:
