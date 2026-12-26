@@ -26,7 +26,7 @@ import psycopg
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import ServerConnection, serve
 
-from examples.embedded.shipping import app
+from examples.workflows.shipping.app import app
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import VERSION
 from tests.conformance.embedded.check import ROOT, START, STEP, scratch
@@ -34,7 +34,7 @@ from tests.conformance.standalone.check import OUTPUT, POOLS, RUNTIME
 
 # Each takes an artifact, an address and the log of its carrier.
 WORKERS = {
-    "python": (sys.executable, "-m", "examples.embedded.shipping_worker"),
+    "python": (sys.executable, "-m", "examples.workflows.shipping.worker"),
     "java": ("sdk-java/ship.sh",),
     "wasm": ("node", "sdk-typescript/build/examples/shipping.js"),
 }

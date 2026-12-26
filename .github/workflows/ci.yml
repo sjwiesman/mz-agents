@@ -71,7 +71,7 @@ jobs:
         run: |
           MZ_TEST_EXPANDED_PATH="$RUNNER_TEMP/expanded.pb" uv run --locked pytest -q sdk-core/python/tests
           cmp "$RUNNER_TEMP/expanded.pb" sdk-java/build/tests/expanded.pb
-          uv run --locked mz-workflows-sdk build examples.embedded.shipping --out "$RUNNER_TEMP/shipping.pb"
+          uv run --locked mz-workflows-sdk build examples.workflows.shipping.app --out "$RUNNER_TEMP/shipping.pb"
           cmp "$RUNNER_TEMP/shipping.pb" sdk-java/build/tests/shipping.pb
           eval "$(bash scripts/build_ddir.sh --release)"
           uv run --locked python -m tests.conformance.embedded.check python java

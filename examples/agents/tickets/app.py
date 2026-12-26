@@ -3,8 +3,8 @@
 A script stands in for the model, so the example needs no API key. To use a provider, pass its adapter
 to app.model in place of Script, such as Claude from mz_workflows.agents.anthropic.
 
-    mz-workflows-sdk build examples.embedded.support:app --out support.pb
-    mz-workflows-sdk serve examples.embedded.support:app
+    mz-workflows-sdk build examples.agents.tickets.app --out tickets.pb
+    mz-workflows-sdk serve examples.agents.tickets.app
 """
 
 from typing import Any

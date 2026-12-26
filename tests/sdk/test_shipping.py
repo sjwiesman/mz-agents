@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from examples.embedded.shipping import shipping
+from examples.workflows.shipping.app import shipping
 from mz_workflows.sdk.worker import evaluate, inquire, perform
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 

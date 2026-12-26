@@ -28,7 +28,14 @@ if SECOND_SDK not in ("java", "typescript"):
 HOSTS = ("python", SECOND_SDK)
 
 
-# The applications that a check declares for itself. The others are public examples.
+# The public examples, by the names of their Java classes.
+EXAMPLES = {
+    "Advice": "examples.agents.advice.app",
+    "Holds": "examples.workflows.holds.app",
+    "Reminders": "examples.workflows.reminders.app",
+    "Returns": "examples.workflows.returns.app",
+}
+# The applications that a check declares for itself.
 CHECKS = {
     "Providers": "tests.conformance.embedded.providers",
     "Dispatch": "tests.conformance.embedded.agent_workflow",
@@ -39,13 +46,17 @@ def python_command(command: str, example: str) -> tuple[str, ...]:
     """The SDK command `build` or `serve` for an example, by the name of its Java class.
 
     The interpreter is isolated, and the command itself adds the working directory to the import path.
-    PYTHON_CONSUMER names an environment that has only the installed wheels. The checks import the test
-    harness, so their applications always run in this environment.
+    Public examples can run with just the installed wheels in PYTHON_CONSUMER.
+    Test applications import the harness, so they always use the test interpreter.
     """
     consumer = os.environ.get("PYTHON_CONSUMER")
-    installed = consumer and example not in CHECKS
-    executable = str(Path(consumer) / "bin/python") if installed else sys.executable
-    module = CHECKS.get(example, f"examples.embedded.{example.lower()}")
+    executable = sys.executable
+    if example in CHECKS:
+        module = CHECKS[example]
+    else:
+        module = EXAMPLES[example]
+        if consumer:
+            executable = str(Path(consumer) / "bin/python")
     return (executable, "-I", "-m", "mz_workflows.sdk.cli", command, module)
 
 

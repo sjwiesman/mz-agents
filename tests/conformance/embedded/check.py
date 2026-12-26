@@ -22,7 +22,7 @@ from psycopg.conninfo import make_conninfo
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 
-from examples.embedded.pricing import app
+from examples.workflows.pricing.app import app
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from tests.conformance.standalone.check import OUTPUT, RUNTIME, URL, running
 from tests.protocol import traces

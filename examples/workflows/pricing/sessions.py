@@ -1,6 +1,6 @@
 """Serve the pricing application on several connections from one event loop.
 
-    uv run --locked python -m examples.embedded.pricing_sessions <artifact-path> <websocket-address> <sessions>
+    uv run --locked python -m examples.workflows.pricing.sessions <artifact-path> <websocket-address> <sessions>
 
 Each session is a task with its own socket and native session. The number of the session is added to the
 address as a path. A session connects again after close code 1012, so the peer can cancel a job and replay
@@ -14,7 +14,7 @@ from pathlib import Path
 from websockets.exceptions import ConnectionClosedError
 from websockets.frames import CloseCode
 
-from examples.embedded.pricing import app
+from examples.workflows.pricing.app import app
 from mz_workflows.sdk.worker import serve
 
 
@@ -36,7 +36,7 @@ async def run(url: str, sessions: int) -> None:
 
 def main() -> None:
     if len(sys.argv) != 4:
-        sys.exit("usage: pricing_sessions <artifact-path> <websocket-address> <sessions>")
+        sys.exit("usage: python -m examples.workflows.pricing.sessions <artifact-path> <websocket-address> <sessions>")
     path, url, sessions = sys.argv[1:]
     if app.build_artifact() != Path(path).read_bytes():
         sys.exit("the artifact is not the one that this application builds")

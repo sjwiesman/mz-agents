@@ -1,4 +1,4 @@
-"""What the support and trips examples do, on the real SDK and core with a simulated runtime."""
+"""What the trips and tickets examples do, on the real SDK and core with a simulated runtime."""
 
 import asyncio
 import json
@@ -8,7 +8,8 @@ from typing import Any
 
 import pytest
 
-from examples.embedded import support, trips
+from examples.agents.tickets import app as tickets
+from examples.workflows.trips import app as trips
 from mz_workflows import App, ObservationFailed
 from mz_workflows.agents import Call, Reply, Request
 from mz_workflows.sdk.worker import evaluate, perform
@@ -208,7 +209,7 @@ DONE = Reply(output={"message": "Done"})
 @pytest.fixture
 def requests(monkeypatch: pytest.MonkeyPatch) -> list[Request]:
     """Every request that the model gets while the example's own script answers."""
-    return play(monkeypatch, support.script)
+    return play(monkeypatch, tickets.script)
 
 
 def play(monkeypatch: pytest.MonkeyPatch, answer: Callable[[Request], Reply]) -> list[Request]:
@@ -219,7 +220,7 @@ def play(monkeypatch: pytest.MonkeyPatch, answer: Callable[[Request], Reply]) ->
         asked.append(request)
         return answer(request)
 
-    monkeypatch.setattr(support, "script", record)
+    monkeypatch.setattr(tickets, "script", record)
     return asked
 
 
@@ -234,7 +235,7 @@ def use(tool: str, **arguments: Any) -> Reply:
 def answer_ticket(
     rows: dict[str, dict[str, Any]] = ORDERS, outcomes: dict[str, pb.Answer] | None = None
 ) -> tuple[Runtime, dict[str, Any]]:
-    runtime = Runtime(support.app, rows, outcomes)
+    runtime = Runtime(tickets.app, rows, outcomes)
     return runtime, json.loads(runtime.run("support", TICKET).result)
 
 
@@ -243,8 +244,8 @@ def told(request: Request) -> list[tuple[bool, Any]]:
     return [(result.error, result.content) for exchange in request.history for result in exchange.results]
 
 
-def test_the_support_artifact():
-    app, functions = declarations(support.app)
+def test_the_tickets_artifact():
+    app, functions = declarations(tickets.app)
     assert app.build == "support-1"
     assert [(view.name, view.key_column) for view in app.views] == [("app.orders", "id"), ("app.tickets", "id")]
     assert set(functions) == {"support", "support$turn", "support$turn$range"}

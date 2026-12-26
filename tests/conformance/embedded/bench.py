@@ -17,7 +17,7 @@ Options:
 
 Totals are rounded up to a multiple of the sessions. A scripted runtime in this process sends the trace
 `nested call and repeat` from tests/protocol/traces.json, and every frame of the worker has to match.
-The artifact is that of examples/embedded/pricing.py, which declares only the functions in the trace.
+The artifact is that of examples/workflows/pricing/app.py, which declares only the functions in the trace.
 
 - `nested` runs whole jobs on open connections. The latency is from the invoke to the finish.
 - `replay` closes the socket with code 1012 while a callback waits, in turn for the lookup and for the read.
@@ -54,7 +54,7 @@ from typing import Any
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.frames import CloseCode
 
-from examples.embedded.pricing import app
+from examples.workflows.pricing.app import app
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import VERSION
 from tests.conformance.embedded.check import ROOT, START, STEP
@@ -63,7 +63,7 @@ from tests.protocol import traces
 
 # Each takes an artifact, an address and the number of sessions.
 WORKERS = {
-    "python": (sys.executable, "-m", "examples.embedded.pricing_sessions"),
+    "python": (sys.executable, "-m", "examples.workflows.pricing.sessions"),
     "java": ("sdk-java/launch.sh", "example.traces/traces.TracesSessions"),
 }
 SHARING = {"python": "tasks in one event loop", "java": "virtual threads in one JVM"}

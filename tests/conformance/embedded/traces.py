@@ -10,7 +10,7 @@ import asyncio
 import sys
 from pathlib import Path
 
-from examples.embedded import pricing
+from examples.workflows.pricing import app as pricing
 from mz_workflows.sdk.worker import serve
 from tests.protocol import traces
 

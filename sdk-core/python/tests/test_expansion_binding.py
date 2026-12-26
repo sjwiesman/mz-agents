@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from examples.embedded.shipping import app
+from examples.workflows.shipping.app import app
 from mz_workflows_contracts import application_id, schema_pb2
 from mz_workflows_contracts.application import decode_application
 from mz_workflows_host import _native, expansion_pb2, host_pb2

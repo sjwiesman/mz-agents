@@ -1,7 +1,7 @@
 """Quote an order, then book a truck once. A lookup settles a booking whose outcome is unknown.
 
-`app` books in shipping.log in the working directory. shipping_worker.py serves the same application with a
-log of your choice.
+`app` books in shipping.log in the working directory. worker.py serves the same application with a log of
+your choice.
 """
 
 from datetime import timedelta

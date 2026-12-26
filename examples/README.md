@@ -2,11 +2,11 @@
 
 Start with [inspection](workflows/inspection/app.py) for a workflow or [freight recovery](agents/freight/app.py) for an agent. Both change an input **after the result is already visible**. Watch which work disappears and which work must run again.
 
-These examples use real Materialize, a WebSocket worker and synthetic business data. Each command creates a fresh database and drops it on exit. The agents play a script unless you choose a model. Carrier reservations, ledger submissions, dispatch blocks and other actions use local stand-ins. The demos never move money or cargo.
+The demos use real Materialize, a WebSocket worker and synthetic business data. Each demo creates a fresh database and drops it on exit. The agents play a script unless you choose a model. Carrier reservations, ledger submissions, dispatch blocks and other actions use local stand-ins. The demos never move money or cargo.
 
 See the [coordination guide](../docs/coordination.md) for the guarantees, installation requirements and failure policies behind each pattern.
 
-For small, standalone worker definitions and cross-language checks, see the [embedded examples](embedded/README.md).
+To try a single application without a demo, [build and serve a worker](#build-and-serve-a-worker) with the SDK command line.
 
 ## Trade in the browser
 
@@ -58,11 +58,24 @@ uv run python -m examples.workflows.reviews.demo
 
 Claims gives the seat to the first valid proposal in resolver order. The order of checkout submissions alone does not determine the winner. Ordered Archive consumes positions assigned by the scanner. The review service publishes assignments and votes in ticket order. The saga reads one immutable order per trip. Its Python code sets the booking order within each trip.
 
+### Workflow definitions
+
+These examples run with the [SDK command line](#build-and-serve-a-worker).
+
+| Workflow | What to look for |
+| --- | --- |
+| [Pricing](workflows/pricing/app.py) | Read a rate, then ask the same nested question twice |
+| [Shipping](workflows/shipping/app.py) | Quote an order and book capacity with a carrier that supports lookups |
+| [Reminders](workflows/reminders/app.py) | Wait for a deadline and decide whether to reserve a truck |
+| [Holds](workflows/holds/app.py) | Maintain a seat reservation and release it when the request disappears |
+| [Returns](workflows/returns/app.py) | Count items in a loop and compensate a pick when shipping fails |
+| [Trips](workflows/trips/app.py) | Sum fares across legs and cancel a flight if the hotel declines the booking |
+
 ## Run an agent
 
 The agents consume structured records from Materialize. The examples separate decisions that depend on operational facts from judgments that require reading text. Each run checks the resulting actions as well as the workflow outputs.
 
-Follow the [local setup](../README.md#try-it-locally), then run one at a time. **No key is needed.** Each example has a `script.py` that answers for the model. The agent, its tools, the ledger, SQL and the actions are real.
+Follow the [local setup](../README.md#try-it-locally), then run one at a time. **No key is needed.** Each demo below has a `script.py` that answers for the model. The agent, its tools, the ledger, SQL and the actions are real.
 
 ```sh
 uv run python -m examples.agents.dispatch.demo
@@ -95,6 +108,10 @@ EXAMPLE_MODEL=openai uv run --extra openai --env-file .env python -m examples.ag
 ```
 
 Name a model and an effort with `EXAMPLE_MODEL=openai:gpt-5.4:medium`.
+
+### Agent definitions
+
+Two smaller examples use a built-in script and the [SDK command line](#build-and-serve-a-worker). [Advice](agents/advice/app.py) asks an agent to propose a refund. [Tickets](agents/tickets/app.py) looks up an order, issues a refund and proposes a discount in separate turns.
 
 ### Do these agents need a model?
 
@@ -178,6 +195,37 @@ The [gallery tests](../tests/examples/test_gallery.py) run every demo with its s
 
 ```sh
 MZ_REQUIRED=1 uv run pytest -q tests/examples/test_gallery.py::test_agent tests/examples/test_cash_application.py
+```
+
+## Build and serve a worker
+
+From the repository root, use the module path of any workflow or agent definition. Building an artifact needs no database.
+
+```sh
+uv run --locked mz-workflows-sdk build examples.workflows.trips.app --out trips.pb
+uv run --locked mz-workflows-sdk build examples.agents.tickets.app --out tickets.pb
+```
+
+Install the artifact on a runtime with the application's input views. Use the WebSocket address printed by the runtime to serve it.
+
+```sh
+uv run --locked mz-workflows-sdk serve examples.workflows.trips.app --connect "$WORKER_URL"
+```
+
+[Shipping](workflows/shipping/worker.py) can also take a shared carrier log so another worker can look up a booking by operation ID. The [pricing benchmark](workflows/pricing/sessions.py) opens one connection per session. Both launchers check the artifact before connecting.
+
+```sh
+uv run --locked mz-workflows-sdk build examples.workflows.shipping.app --out shipping.pb
+uv run --locked python -m examples.workflows.shipping.worker shipping.pb "$WORKER_URL" carrier.log
+
+uv run --locked mz-workflows-sdk build examples.workflows.pricing.app --out pricing.pb
+uv run --locked python -m examples.workflows.pricing.sessions pricing.pb "$BENCHMARK_URL" 2
+```
+
+Run the trips, tickets and shipping tests without a database. The [cross-language checks](../tests/conformance/embedded/README.md) also compare artifacts and hand work between SDKs.
+
+```sh
+uv run --locked pytest -q tests/sdk/test_trips_and_tickets.py tests/sdk/test_shipping.py
 ```
 
 ## How the examples compare

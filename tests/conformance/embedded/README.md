@@ -47,7 +47,7 @@ uv run --locked python -m tests.conformance.embedded.check --stage recorded pyth
 Without a name it runs `python` and `java`. The Python worker is [traces.py](traces.py). Without `--stage` both stages run. Workers replay the trace concurrently and take turns in the live stage.
 
 - **Recorded.** A scripted server sends the runtime's frames of `nested call and repeat` from [tests/protocol/traces.py](../../protocol/traces.py). The worker has to open one connection and send exactly the worker's frames, compared as messages. The artifact also declares `ship` and `book`, which the trace never uses.
-- **Live.** Each worker gets a scratch database, a runtime and the prebuilt artifact of [pricing.py](../../../examples/embedded/pricing.py). An order in a zone with price 4 has the total 8, and an order in a zone without a rate has 0. After the price changes to 5, the first total becomes 10. The check then interrupts the runtime, so a `KeyboardInterrupt` traceback from the runtime is expected.
+- **Live.** Each worker gets a scratch database, a runtime and the prebuilt artifact of [pricing](../../../examples/workflows/pricing/app.py). An order in a zone with price 4 has the total 8, and an order in a zone without a rate has 0. After the price changes to 5, the first total becomes 10. The check then interrupts the runtime, so a `KeyboardInterrupt` traceback from the runtime is expected.
 
 ## Share one application between two languages
 
@@ -59,10 +59,10 @@ uv run --locked python -m tests.conformance.embedded.mixed --workers java wasm s
 uv run --locked python -m tests.conformance.embedded.mixed --workers python wasm sdk-java/build/tests/shipping.pb
 ```
 
-The default workers are `python` and `java`. If one of the two is `python`, the check first compares the artifact of [shipping.py](../../../examples/embedded/shipping.py) with the given one. To export the Python artifact on its own, run
+The default workers are `python` and `java`. If one of the two is `python`, the check first compares the artifact of [shipping](../../../examples/workflows/shipping/app.py) with the given one. To export the Python artifact on its own, run
 
 ```sh
-uv run --locked mz-workflows-sdk build examples.embedded.shipping --out <artifact-path>
+uv run --locked mz-workflows-sdk build examples.workflows.shipping.app --out <artifact-path>
 ```
 
 Both workers connect to a relay in the check. The relay requires equal hellos, sends every reply to the worker that has the assignment, and records who did what. For Python and Java the scenarios are
@@ -79,7 +79,7 @@ Each live scenario checks the outputs, one operation for each order, the boxes c
 
 ## Compare the SDKs
 
-Each SDK exports its own version of an application, and the check requires equal bytes before it connects the workers. The Python versions for `paired` and `live_plans` are in [the embedded examples](../../../examples/embedded/README.md), and the other checks have their own. The Java versions are in [the shipping examples](../../../sdk-java/example/shipping/).
+Each SDK exports its own version of an application, and the check requires equal bytes before it connects the workers. The Python versions for `paired` and `live_plans` are in [the workflow and agent examples](../../../examples/README.md), and the other checks have their own. The Java versions are in [the shipping examples](../../../sdk-java/example/shipping/).
 
 ```sh
 uv run --locked python -m tests.conformance.embedded.paired
@@ -117,7 +117,7 @@ The script packs the TypeScript SDK, installs it in a project outside the reposi
 - exits with status 0 when the server closes with 1000 or 1001. The runtime sends 1001 when it shuts down
 - exits with another status after any other close or a fatal error
 
-`mixed` starts `python -m examples.embedded.shipping_worker`, `sdk-java/ship.sh` or `node sdk-typescript/build/examples/shipping.js`. They take a third argument, `<log-path>`. Their carrier returns `truck-` and the key of the request, and appends the operation ID and a newline to the log for each booking. The address ends in the name of the worker, and the worker has to keep that path. The rest of the contract is the same.
+`mixed` starts `python -m examples.workflows.shipping.worker`, `sdk-java/ship.sh` or `node sdk-typescript/build/examples/shipping.js`. They take a third argument, `<log-path>`. Their carrier returns `truck-` and the key of the request, and appends the operation ID and a newline to the log for each booking. The address ends in the name of the worker, and the worker has to keep that path. The rest of the contract is the same.
 
 A worker has 120 seconds to start, because its first run can compile host code. The recorded exchange, a changed output and the exit after a shutdown have 30 seconds each. The check kills the process group of the worker and drops the database when it passes, fails or is interrupted.
 

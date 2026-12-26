@@ -1,7 +1,7 @@
 """Add up the legs of a trip in a loop, and book it as a saga.
 
-mz-workflows-sdk build examples.embedded.trips:app --out trips.pb
-mz-workflows-sdk serve examples.embedded.trips:app
+mz-workflows-sdk build examples.workflows.trips.app --out trips.pb
+mz-workflows-sdk serve examples.workflows.trips.app
 """
 
 from pydantic import BaseModel
