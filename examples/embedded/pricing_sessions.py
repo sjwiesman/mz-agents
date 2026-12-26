@@ -1,10 +1,10 @@
-"""Serve the application of traces.py on several connections from one event loop, for bench.py.
+"""Serve the pricing application on several connections from one event loop.
 
-    uv run --locked python -m tests.conformance.embedded.sessions <artifact-path> <websocket-address> <sessions>
+    uv run --locked python -m examples.embedded.pricing_sessions <artifact-path> <websocket-address> <sessions>
 
-Each session is a task with its own socket and native session. The path of a connection is the number of
-its session. A session connects again after close code 1012, so the peer can cancel a job and replay it.
-It ends when the peer closes normally. Any other error ends the process.
+Each session is a task with its own socket and native session. The number of the session is added to the
+address as a path. A session connects again after close code 1012, so the peer can cancel a job and replay
+it. It ends when the peer closes normally. Any other error ends the process.
 """
 
 import asyncio
@@ -14,8 +14,8 @@ from pathlib import Path
 from websockets.exceptions import ConnectionClosedError
 from websockets.frames import CloseCode
 
+from examples.embedded.pricing import app
 from mz_workflows.sdk.worker import serve
-from tests.conformance.embedded.traces import app
 
 
 async def session(url: str) -> None:
@@ -35,6 +35,8 @@ async def run(url: str, sessions: int) -> None:
 
 
 def main() -> None:
+    if len(sys.argv) != 4:
+        sys.exit("usage: pricing_sessions <artifact-path> <websocket-address> <sessions>")
     path, url, sessions = sys.argv[1:]
     if app.build_artifact() != Path(path).read_bytes():
         sys.exit("the artifact is not the one that this application builds")

@@ -6,13 +6,10 @@ assignment, and a second run starts with the other language. It needs the setup 
 chooses the second SDK as in `paired`.
 
     uv run --locked python -m tests.conformance.embedded.agent_workflow
-
-With a path it writes the artifact. With an address as well it serves the application.
 """
 
 import asyncio
 import json
-import sys
 
 from pydantic import BaseModel
 
@@ -20,7 +17,6 @@ from mz_workflows import App, Ctx, Measured
 from mz_workflows.agents import Reply, Request, Turn
 from mz_workflows.agents.testing import Scripted, answer, call
 from tests.conformance.embedded.check import scratch
-from tests.conformance.embedded.examples import export_or_serve
 from tests.conformance.embedded.live_plans import live
 from tests.conformance.embedded.live_providers import State, reach
 from tests.conformance.embedded.paired import HOSTS
@@ -141,7 +137,4 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:]:
-        export_or_serve(app, sys.argv[1:])
-    else:
-        asyncio.run(main())
+    asyncio.run(main())

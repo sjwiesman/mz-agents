@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
+from examples.embedded.shipping import shipping
 from mz_workflows.sdk.worker import evaluate, inquire, perform
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
-from tests.conformance.embedded.shipping import shipping
 
 ORDER = '{"boxes":3,"id":"A","zone":"West"}'
 ACT = pb.Act(owner="ship:A", action="book", key="A", target=ORDER, operation="op-1")

@@ -1,24 +1,15 @@
-"""The shipping application on the Python SDK, and the Python worker of `mixed`.
+"""Quote an order, then book a truck once. A lookup settles a booking whose outcome is unknown.
 
-It builds the same artifact as the Java and TypeScript examples, so the workers can share jobs. With only
-a path it writes the artifact there and prints its fingerprint. With an address and a log it serves the
-artifact at that path.
-
-    uv run --locked python -m tests.conformance.embedded.shipping <artifact-path>
-    uv run --locked python -m tests.conformance.embedded.shipping <artifact-path> <websocket-address> <log-path>
+`app` books in shipping.log in the working directory. shipping_worker.py serves the same application with a
+log of your choice.
 """
 
-import asyncio
-import os
-import sys
 from datetime import timedelta
 from pathlib import Path
 
 from pydantic import BaseModel
 
 from mz_workflows import ActionCtx, App, Ctx, EffectFailed, EffectUnknown
-from mz_workflows.sdk.worker import serve
-from mz_workflows_contracts import application_id
 
 
 class Order(BaseModel):
@@ -34,7 +25,8 @@ class Rate(BaseModel):
 def shipping(log: Path) -> App:
     """Declare the application. Its carrier is a log with one operation ID for each booking.
 
-    Declaring it does not touch the log. Workers can share one, and a repeated booking is a repeated line.
+    Declaring it does not touch the log, and the artifact does not depend on it. Workers can share one, and a
+    repeated booking is a repeated line.
     """
     app = App("shipping-1")
     orders = app.view("app.orders", "id", Order)
@@ -77,20 +69,4 @@ def shipping(log: Path) -> App:
     return app
 
 
-def main() -> None:
-    match sys.argv[1:]:
-        case [path]:
-            artifact = shipping(Path(os.devnull)).build_artifact()
-            Path(path).write_bytes(artifact)
-            print(application_id(artifact))
-        case [path, address, log]:
-            app = shipping(Path(log))
-            if app.build_artifact() != Path(path).read_bytes():
-                sys.exit("the artifact is not the one that this application builds")
-            asyncio.run(serve(app, address))
-        case _:
-            sys.exit("usage: shipping <artifact-path> [<websocket-address> <log-path>]")
-
-
-if __name__ == "__main__":
-    main()
+app = shipping(Path("shipping.log"))

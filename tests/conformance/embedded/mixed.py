@@ -26,15 +26,15 @@ import psycopg
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import ServerConnection, serve
 
+from examples.embedded.shipping import app
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import VERSION
 from tests.conformance.embedded.check import ROOT, START, STEP, scratch
-from tests.conformance.embedded.shipping import shipping
 from tests.conformance.standalone.check import OUTPUT, POOLS, RUNTIME
 
 # Each takes an artifact, an address and the log of its carrier.
 WORKERS = {
-    "python": (sys.executable, "-m", "tests.conformance.embedded.shipping"),
+    "python": (sys.executable, "-m", "examples.embedded.shipping_worker"),
     "java": ("sdk-java/ship.sh",),
     "wasm": ("node", "sdk-typescript/build/examples/shipping.js"),
 }
@@ -356,8 +356,7 @@ def main() -> None:
     commands = {name: WORKERS[name] for name in opts.workers}
     if len(commands) != 2:
         parser.error("choose two different workers")
-    # Declaring the application does not touch the log.
-    if "python" in commands and shipping(Path(os.devnull)).build_artifact() != artifact.read_bytes():
+    if "python" in commands and app.build_artifact() != artifact.read_bytes():
         parser.error(f"the Python application does not build {opts.artifact}")
     asyncio.run(run(commands, artifact))
 

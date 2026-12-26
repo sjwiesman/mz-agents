@@ -10,18 +10,17 @@ from typing import Any
 
 import pytest
 
+from examples.embedded.shipping import app
 from mz_workflows_contracts import application_id, schema_pb2
 from mz_workflows_contracts.application import decode_application
 from mz_workflows_host import _native, expansion_pb2, host_pb2
-from tests.conformance.embedded.shipping import shipping
 
 TEXT = schema_pb2.Schema(root=schema_pb2.Type(text=schema_pb2.Text()))
 INTEGER = schema_pb2.Schema(root=schema_pb2.Type(integer=schema_pb2.Integer()))
 
 
 def described() -> Any:
-    # Declaring the application does not touch the log of its carrier.
-    application = decode_application(shipping(Path("unused.log")).build_artifact())
+    application = decode_application(app.build_artifact())
     # A saga needs an action that it can reverse, and the example declares no compensation.
     (book,) = application.actions
     book.provider.compensate = True

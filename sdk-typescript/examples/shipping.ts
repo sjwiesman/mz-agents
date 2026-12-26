@@ -1,5 +1,5 @@
 // Prices each order and books a truck for it. Workers in Python and Java can share its jobs, because
-// tests/conformance/embedded/shipping.py and sdk-java/example/shipping build the same artifact.
+// examples/embedded/shipping.py and sdk-java/example/shipping build the same artifact.
 //
 //     node sdk-typescript/build/examples/shipping.js ARTIFACT              write or check the artifact
 //     node sdk-typescript/build/examples/shipping.js ARTIFACT WS_URL LOG   serve it

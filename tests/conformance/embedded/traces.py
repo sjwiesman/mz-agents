@@ -1,7 +1,7 @@
-"""The application of the live check, and the Python worker of `check`.
+"""The Python worker of `check`. It serves the application whose artifact it gets.
 
-The workers in other languages bind the same declarations to callbacks of their own, and take the same two
-arguments. This one also serves the application of the recorded trace, which declares more.
+That is the pricing example in the live check. The recorded trace belongs to a larger application, which also
+declares an action.
 
     uv run --locked python -m tests.conformance.embedded.traces <artifact-path> <websocket-address>
 """
@@ -10,45 +10,17 @@ import asyncio
 import sys
 from pathlib import Path
 
-from pydantic import BaseModel
-
-from mz_workflows import App, Ctx
+from examples.embedded import pricing
 from mz_workflows.sdk.worker import serve
 from tests.protocol import traces
-
-
-class Order(BaseModel):
-    zone: str
-
-
-class Rate(BaseModel):
-    price: int
-
-
-# The declarations of tests/protocol/traces.py for the read and repeat scenarios.
-app = App("traces")
-orders = app.view("app.orders", "id", Order)
-rates = app.view("app.rates", "zone", Rate)
-
-
-@app.compute(uses=[rates])
-async def price(ctx: Ctx, zone: str) -> int:
-    rate = ctx.read(rates, zone)
-    return rate.price if rate else 0
-
-
-@app.workflow(over=orders, uses=[price])
-async def total(ctx: Ctx, order: Order) -> int:
-    first = await ctx.call(price, order.zone)
-    return first + await ctx.call(price, order.zone)
 
 
 def main() -> None:
     path, address = sys.argv[1:]
     artifact = Path(path).read_bytes()
-    for known in (app, traces.app):
-        if known.build_artifact() == artifact:
-            asyncio.run(serve(known, address))
+    for app in (pricing.app, traces.app):
+        if app.build_artifact() == artifact:
+            asyncio.run(serve(app, address))
             return
     sys.exit("unknown artifact")
 

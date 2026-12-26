@@ -95,12 +95,12 @@ An empty import table cannot prove that a code path never tries to use an unavai
 
 ## Compare artifacts between languages
 
-The [Python](../tests/conformance/embedded/shipping.py), [Java](../sdk-java/example/shipping/Shipping.java) and [TypeScript](../sdk-typescript/examples/shipping.ts) shipping examples declare the same views, compute, action, pool and workflow. Each host describes its types, and the core returns the artifact and its fingerprint. Exporting needs no provider. The Java host needs JDK 27, Maven and protoc. Build the TypeScript example [as above](#run-the-typescript-worker) first.
+The [Python](../examples/embedded/shipping.py), [Java](../sdk-java/example/shipping/Shipping.java) and [TypeScript](../sdk-typescript/examples/shipping.ts) shipping examples declare the same views, compute, action, pool and workflow. Each host describes its types, and the core returns the artifact and its fingerprint. Exporting needs no provider. The Java host needs JDK 27, Maven and protoc. Build the TypeScript example [as above](#run-the-typescript-worker) first.
 
 ```sh
 cargo build --manifest-path sdk-core/Cargo.toml --locked --release --workspace
 out=$(mktemp -d)
-uv run --locked python -m tests.conformance.embedded.shipping "$out/python.pb"
+uv run --locked mz-workflows-sdk build examples.embedded.shipping --out "$out/python.pb"
 sdk-java/export.sh "$out/java.pb"
 node sdk-typescript/build/examples/shipping.js "$out/typescript.pb"
 cmp "$out/python.pb" "$out/java.pb"

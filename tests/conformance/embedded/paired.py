@@ -28,18 +28,29 @@ if SECOND_SDK not in ("java", "typescript"):
 HOSTS = ("python", SECOND_SDK)
 
 
-def python_command(example: str) -> tuple[str, ...]:
-    """Release checks use an isolated interpreter with only the installed Python wheels."""
-    modules = {"Providers": "providers", "Dispatch": "agent_workflow"}
-    if example in modules:
-        return (sys.executable, "-m", f"tests.conformance.embedded.{modules[example]}")
+# The applications that a check declares for itself. The others are public examples.
+CHECKS = {
+    "Providers": "tests.conformance.embedded.providers",
+    "Dispatch": "tests.conformance.embedded.agent_workflow",
+}
+
+
+def python_command(command: str, example: str) -> tuple[str, ...]:
+    """The SDK command `build` or `serve` for an example, by the name of its Java class.
+
+    The interpreter is isolated, and the command itself adds the working directory to the import path.
+    PYTHON_CONSUMER names an environment that has only the installed wheels. The checks import the test
+    harness, so their applications always run in this environment.
+    """
     consumer = os.environ.get("PYTHON_CONSUMER")
-    executable = str(Path(consumer) / "bin/python") if consumer else sys.executable
-    return (executable, "-I", str(Path(__file__).with_name("examples.py")), example.lower())
+    installed = consumer and example not in CHECKS
+    executable = str(Path(consumer) / "bin/python") if installed else sys.executable
+    module = CHECKS.get(example, f"examples.embedded.{example.lower()}")
+    return (executable, "-I", "-m", "mz_workflows.sdk.cli", command, module)
 
 
 def second_command(example: str) -> tuple[str, ...]:
-    """The command of an example on the second SDK, by the name of its Java class."""
+    """The command of an example on the second SDK. It takes an artifact to write, or also an address to serve it."""
     if SECOND_SDK == "typescript":
         return ("node", f"sdk-typescript/build/examples/{example.lower()}.js")
     return ("sdk-java/launch.sh", "example.shipping/shipping." + example)
@@ -51,16 +62,15 @@ async def paired(
 ) -> AsyncGenerator[tuple[ServerConnection, ServerConnection]]:
     """Export independently, then serve the same bytes. Connections are returned in the order of HOSTS.
 
-    The example name matches the Java class. Each worker takes an artifact path to write
-    and an optional WebSocket address to serve the same artifact.
+    The example name matches the Java class. The hello of a worker shows which artifact it serves.
     """
-    commands = (python_command(example), second_command(example))
+    second = second_command(example)
     with TemporaryDirectory() as directory:
-        artifacts = [Path(directory) / f"{name}.pb" for name in HOSTS]
-        for command, path in zip(commands, artifacts, strict=True):
-            subprocess.run([*command, path], check=True, timeout=START, cwd=ROOT)
-        artifact = artifacts[0].read_bytes()
-        assert artifact == artifacts[1].read_bytes(), f"{' and '.join(HOSTS)} build different artifacts"
+        exported, other = (Path(directory) / f"{name}.pb" for name in HOSTS)
+        for command in ((*python_command("build", example), "--out", str(exported)), (*second, str(other))):
+            subprocess.run(command, check=True, timeout=START, cwd=ROOT)
+        artifact = exported.read_bytes()
+        assert artifact == other.read_bytes(), f"{' and '.join(HOSTS)} build different artifacts"
         decode_application(artifact)
         if export is not None:
             export.write_bytes(artifact)
@@ -73,9 +83,13 @@ async def paired(
 
         async with serve(accept, "127.0.0.1", 0) as server, AsyncExitStack() as stack, asyncio.timeout(START):
             address = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+            workers = (
+                (*python_command("serve", example), "--connect", address),
+                (*second, str(exported), address),
+            )
             sockets = []
-            for name, command in zip(HOSTS, commands, strict=True):
-                process = await stack.enter_async_context(launched(*command, str(artifacts[0]), address))
+            for name, command in zip(HOSTS, workers, strict=True):
+                process = await stack.enter_async_context(launched(*command))
                 await until(lambda: not connections.empty(), {name: process}, START, "worker connection")
                 socket = await connections.get()
                 actual = pb.Frame.FromString(await socket.recv(decode=False))

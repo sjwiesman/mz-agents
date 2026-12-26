@@ -6,6 +6,8 @@ These examples use real Materialize, a WebSocket worker and synthetic business d
 
 See the [coordination guide](../docs/coordination.md) for the guarantees, installation requirements and failure policies behind each pattern.
 
+For small, standalone worker definitions and cross-language checks, see the [embedded examples](embedded/README.md).
+
 ## Trade in the browser
 
 After [local setup](../README.md#try-it-locally), run `uv run python -m examples.workflows.trading.server` and open [the desk](http://127.0.0.1:8088). You can play both trader and reviewer. The [walkthrough](workflows/trading/README.md) shows how two orders compete while the first awaits approval.

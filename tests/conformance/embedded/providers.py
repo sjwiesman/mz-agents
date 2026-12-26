@@ -5,12 +5,9 @@ their artifacts, starts both workers and plays the runtime for them. It needs no
 chooses the second SDK as in `paired`.
 
     uv run --locked python -m tests.conformance.embedded.providers
-
-With a path it writes the artifact. With an address as well it serves the application.
 """
 
 import asyncio
-import sys
 from collections.abc import Iterator
 from datetime import timedelta
 
@@ -32,7 +29,6 @@ from mz_workflows import (
 from mz_workflows.sdk.policy import Retryable
 from mz_workflows_contracts import rules_pb2 as rules
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
-from tests.conformance.embedded.examples import export_or_serve
 from tests.conformance.embedded.paired import paired
 
 
@@ -301,7 +297,4 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:]:
-        export_or_serve(app, sys.argv[1:])
-    else:
-        asyncio.run(main())
+    asyncio.run(main())
