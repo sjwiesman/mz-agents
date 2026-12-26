@@ -57,7 +57,7 @@ async def main():
         while demo.rows("SELECT n FROM counter_values") != [(2,)]:
             await asyncio.sleep(0.05)
         submit("credits", 1)
-        await line(("credits", "failures/studio", None, None))
+        await line(("credits", "failures/studio", 0, None))
         print("Two crashes pause the farm")
         await running("logo", "intro", "film", "poster", "trailer", "credits")
         finished["credits"].set_result(True)
