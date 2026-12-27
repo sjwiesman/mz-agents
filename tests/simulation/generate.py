@@ -213,6 +213,9 @@ def scenario(seed: int) -> Schedule:
         plan = upgraded(plan, Random(f"upgrade {seed}"), span)
     if seed % 3 == 0:
         plan = scaled(plan, Random(f"scale {seed}"), span)
+    if seed % 3 == 1:
+        # A slow connection, on which both sides have to wait for each other.
+        plan = replace(plan, rate=Random(f"rate {seed}").choice([2, 10, 50]))
     return shared(plan, Random(f"share {seed}")) if seed % 4 >= 2 else plan
 
 

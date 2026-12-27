@@ -9,6 +9,7 @@ always
   in order       the job that has waited longest goes to the process that runs the fewest
   alone          a job that was in two dying processes in a row runs alone, and no other job does
   own fault      a job is given up for three losses that were its own, or for one of a process that it had alone
+  connected      a process that reads keeps its connection, however slow that is
 once the faults stop
   progress       every row reaches an answer, a visible failure or an unknown outcome
   same end       answers equal those of the final rows, whatever happened on the way
@@ -86,6 +87,8 @@ SOMETIMES = frozenset(
         "a job ran alone",
         "a process was kept free for a job that runs alone",
         "a job with company was lost twice",
+        "a process waited to write",
+        "the runtime waited to write",
     }
 )
 
@@ -133,7 +136,7 @@ class World:
         # How many published versions have been checked.
         self.judged = 0
         self.db.watchers += [self.remember, self.check]
-        self.network = Network(schedule, self.jitter, self.reach)
+        self.network = Network(schedule, self.jitter, self.reach, self.result.broke)
         self.provider.crash = self.network.crash
         self.asked: set[str] = set()
         # The failures that a person has seen, and how often this person asked to try a row again.

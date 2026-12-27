@@ -114,6 +114,8 @@ class Schedule:
     batch: int = 128
     # Materialize reports progress at least this often.
     tick: int = 100
+    # How many bytes each direction of a connection carries in a millisecond. Zero means any number.
+    rate: int = 0
     note: str = field(default="", compare=False)
 
     def dump(self) -> str:
@@ -152,7 +154,7 @@ class Schedule:
             faults = tuple(replace(f, worker=f.worker - (f.worker > i)) for f in self.faults if f.worker != i)
             yield replace(self, workers=self.workers[:i] + self.workers[i + 1 :], faults=faults)
         plain = Schedule(())
-        for name in ("jitter", "slots", "batch", "restart", "clerk", "calm", "tick"):
+        for name in ("jitter", "slots", "batch", "restart", "clerk", "calm", "tick", "rate"):
             if getattr(self, name) != getattr(plain, name):
                 yield replace(self, **{name: getattr(plain, name)})
         for name in ("edits", "workers", "switches"):

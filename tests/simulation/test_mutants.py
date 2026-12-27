@@ -3,19 +3,22 @@
 A property that no defect can break proves nothing. Each case names the defect, the schedule and what breaks.
 """
 
+import asyncio
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 
-from mz_workflows_runtime import engine, listener
+from mz_workflows.sdk.process import Process
+from mz_workflows_runtime import connections, engine, listener
 from mz_workflows_runtime.inputs import DONE, NOTHING, OBSERVE, REFUSED, SAMPLE, Greeting, ProviderReply, Slot
 from mz_workflows_runtime.providers import request, silence
 from mz_workflows_runtime.registration import registration
 
-from .generate import PATHS, order, price
+from .generate import PATHS, order, price, stock
 from .run import run
 from .schedule import Edit, Fault, Mood, Schedule, Switch, Worker
 
@@ -69,6 +72,54 @@ async def hurry(self, *cut):
         if worker.leaving and worker.retired and not worker.closed:
             await self.part(worker.peer)
             await self.lose(worker, "it left", engine.SILENT)
+
+
+class Polite:
+    """A socket that reads only while it has nothing to write."""
+
+    def __init__(self, socket):
+        self.socket, self.idle = socket, asyncio.Event()
+        self.idle.set()
+
+    def __getattr__(self, name):
+        return getattr(self.socket, name)
+
+    async def send(self, data):
+        self.idle.clear()
+        try:
+            await self.socket.send(data)
+        finally:
+            self.idle.set()
+
+    async def recv(self):
+        await self.idle.wait()
+        return await self.socket.recv()
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        await self.idle.wait()
+        return await anext(self.socket)
+
+
+@contextmanager
+def politeness():
+    """Both ends of a connection let the other one finish first."""
+    build, sockets = connections.Connection.__init__, {}
+
+    def connection(self, socket: Any, *rest):
+        polite: Any = Polite(socket)
+        build(self, polite, *rest)
+
+    def polite(method):
+        return lambda self, socket: method(self, sockets.setdefault(self, Polite(socket)))
+
+    with (
+        patch.object(connections.Connection, "__init__", connection),
+        patch.multiple(Process, _read=polite(Process._read), _write=polite(Process._write)),
+    ):
+        yield
 
 
 def anew(deployed, id, command):
@@ -193,6 +244,15 @@ SILENT = replace(
 
 # The worker of the last build is just about to finish.
 LATE = upgrade("claim", 40)
+
+# Eight workers behind one slow connection, and more work than it can carry at once.
+NARROW = Schedule(
+    (price(3), *(order(f"o{i}", "hold", at=300) for i in range(12)), stock(12)),
+    workers=tuple(Worker(process=1) for _ in range(8)),
+    slots=8,
+    rate=2,
+    tick=20,
+)
 
 MUTANTS = {
     "send a lost action again": Mutant(silent(NOTHING), once("ship", ACTED), "one effect"),
@@ -360,6 +420,7 @@ MUTANTS = {
     "close on a leaving worker before its job ends": Mutant(
         patch.object(engine.Engine, "close", hurry), SWAP, "clean leave"
     ),
+    "read only while there is nothing to write": Mutant(politeness(), NARROW, "connected"),
     "keep the slot of a leaving worker": Mutant(
         queued(lambda event: not (isinstance(event, Slot) and not event.open)), SWAP, "clean leave", 3_000
     ),

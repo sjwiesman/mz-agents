@@ -42,6 +42,10 @@ LIFE: ContextVar["Life"] = ContextVar("life")
 REFUSED = (host.Over.CAUSE_REFUSED, host.Over.CAUSE_FULL)
 
 
+# With a rate, whoever writes waits while the other side has not read this much.
+BUFFER = 256
+
+
 def closed() -> ConnectionClosedError:
     return ConnectionClosedError(None, None)
 
@@ -49,17 +53,26 @@ def closed() -> ConnectionClosedError:
 class Lane:
     """One direction of a connection. Frames keep their order and take time."""
 
-    def __init__(self, jitter: Jitter, label: str):
-        self.jitter, self.label = jitter, label
+    def __init__(self, jitter: Jitter, label: str, rate: int):
+        self.jitter, self.label, self.rate = jitter, label, rate
         self.queue: asyncio.Queue[bytes | None] = asyncio.Queue()
         self.flying: deque[bytes | None] = deque()
         self.due = 0.0
+        # The bytes that nobody has read, and whether there is room for more.
+        self.size = 0
+        self.room = asyncio.Event()
+        self.room.set()
         self.lost = False
         self.ended = False
 
     def put(self, data: bytes | None):
         loop = asyncio.get_running_loop()
         self.due = max(self.due, loop.time() + self.jitter.ms(self.label, 1, 15) / 1000)
+        if self.rate and data:
+            self.due += len(data) / self.rate / 1000
+            self.size += len(data)
+            if self.size > BUFFER:
+                self.room.clear()
         # Timers of the same time fire in any order, so a timer does not carry its frame.
         self.flying.append(data)
         loop.call_at(self.due, self._deliver)
@@ -80,6 +93,10 @@ class Lane:
         if data is None:
             self.ended = True
             raise closed()
+        if self.rate:
+            self.size -= len(data)
+            if self.size <= BUFFER:
+                self.room.set()
         return data
 
 
@@ -94,17 +111,34 @@ class End:
 
     @property
     def transport(self):
-        return SimpleNamespace(abort=self.wire.drop)
+        return SimpleNamespace(abort=self._abort)
+
+    def _abort(self):
+        self.wire.aborted = self.wire.open
+        self.wire.drop()
 
     async def recv(self) -> bytes:
-        return await self.inward.get()
+        try:
+            return await self.inward.get()
+        except ConnectionClosedError:
+            self.outward.room.set()
+            raise
 
     async def send(self, data: bytes):
         if self.wire.open and not self.inward.ended:
             self.outward.put(data)
+            await self._room()
         elif self is not self.wire.server or not self.wire.dropped or self.inward.ended:
             raise closed()
         # Otherwise the runtime has not heard yet, and sends into the void.
+
+    async def _room(self):
+        """Wait like a socket whose buffer is full, until this side hears that the connection is over."""
+        if not self.outward.room.is_set():
+            self.wire.reached(f"{'the runtime' if self is self.wire.server else 'a process'} waited to write")
+            await self.outward.room.wait()
+            if self.inward.ended or not self.wire.open:
+                raise closed()
 
     async def close(self, code: int = 1000, reason: str = ""):
         if self.wire.open:
@@ -112,6 +146,7 @@ class End:
             self.wire.reason = reason
             # What was sent before the close still arrives.
             self.outward.put(None)
+            self.outward.room.set()
             self.inward.end()
 
     def __aiter__(self):
@@ -125,11 +160,14 @@ class End:
 
 
 class Wire:
-    def __init__(self, jitter: Jitter, name: str):
+    def __init__(self, jitter: Jitter, name: str, rate: int, reached: Callable[[str], None]):
+        self.reached = reached
         self.open = True
         self.dropped = False
+        # Whether the runtime has given up on the process.
+        self.aborted = False
         self.reason = ""
-        up, down = Lane(jitter, f"{name} up"), Lane(jitter, f"{name} down")
+        up, down = Lane(jitter, f"{name} up", rate), Lane(jitter, f"{name} down", rate)
         self.server, self.client = End(self, up, down), End(self, down, up)
 
     def drop(self, hear: int = 0):
@@ -137,6 +175,7 @@ class Wire:
         if self.open:
             self.open, self.dropped = False, True
             self.client.inward.end()
+            self.client.outward.room.set()
             self.server.inward.lost = True
             asyncio.get_running_loop().call_later(hear / 1000, self.server.inward.queue.put_nowait, None)
 
@@ -144,8 +183,14 @@ class Wire:
 class Network:
     """Every worker of a run, and the address at which the runtime listens."""
 
-    def __init__(self, schedule: Schedule, jitter: Jitter, reached: Callable[[str], None]):
-        self.schedule, self.jitter, self.reached = schedule, jitter, reached
+    def __init__(
+        self,
+        schedule: Schedule,
+        jitter: Jitter,
+        reached: Callable[[str], None],
+        broke: Callable[[str, str], None],
+    ):
+        self.schedule, self.jitter, self.reached, self.broke = schedule, jitter, reached, broke
         self.handler: Callable[[Any], Any] | None = None
         self.peers: list[Peer] = []
         self.houses: dict[int, House] = {}
@@ -170,8 +215,8 @@ class Network:
         life = LIFE.get()
         if self.handler is None:
             raise closed()
-        wire = life.wire = Wire(self.jitter, f"process {life.house.number}")
-        self.tasks.append(asyncio.create_task(self._accept(self.handler, wire)))
+        wire = life.wire = Wire(self.jitter, f"process {life.house.number}", self.schedule.rate, self.reached)
+        self.tasks.append(asyncio.create_task(self._accept(self.handler, life, wire)))
         try:
             yield wire.client
         finally:
@@ -181,8 +226,10 @@ class Network:
         self.homes[worker] = LIFE.get().number
         return Connected(worker, process)
 
-    async def _accept(self, handler, wire: Wire):
+    async def _accept(self, handler, life: "Life", wire: Wire):
         await handler(wire.server)
+        if wire.aborted and not life.hurt:
+            self.broke("connected", f"process {life.house.number} read everything in time and was cut off")
         await wire.server.close()
 
     def crash(self, number: int):
