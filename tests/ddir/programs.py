@@ -65,12 +65,19 @@ INPUTS = (
 )
 
 
-def program(workers: int):
-    core = (
-        f"program/{name}" for name in PARTS if name not in ("builds", "intake", "failures", "validation", "dispatch")
+PROGRAM = "\n".join(
+    (
+        source(
+            *DEFINITIONS,
+            *(
+                f"program/{name}"
+                for name in PARTS
+                if name not in ("builds", "intake", "failures", "validation", "dispatch")
+            ),
+        ),
+        (ROOT / "direct.ddp").read_text(),
     )
-    adapter = (ROOT / "direct.ddp").read_text()
-    return (source(*DEFINITIONS, *core) + "\n" + adapter).replace("limit WORKERS,", f"limit {workers},")
+)
 
 
 def serving(*functions: str) -> list[Change]:

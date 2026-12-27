@@ -7,7 +7,7 @@ started and connects again. The runtime sees the same closed connection in both 
 import asyncio
 from collections import deque
 from collections.abc import Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import replace
 from types import SimpleNamespace
@@ -17,13 +17,16 @@ from websockets.exceptions import ConnectionClosedError
 
 from mz_workflows import App
 from mz_workflows.sdk.worker import serve
+from mz_workflows_contracts.protocol import runtime_pb2 as pb
 
 from .clock import Jitter, now, sleep
 from .corrupt import corrupt
-from .schedule import Fault, Schedule
+from .schedule import Fault, Schedule, Worker
 
 # The process in which the current code runs.
 PROCESS: ContextVar["Process"] = ContextVar("process")
+# How the runtime sends a worker away that never got a slot.
+REFUSED = ("no slot is free", "build ", "another worker runs other code")
 
 
 def closed() -> ConnectionClosedError:
@@ -129,6 +132,8 @@ class Network:
         self.processes: list[Process] = []
         self.tasks: list[asyncio.Task] = []
         self.refusals: list[str] = []
+        # The workers that were asked to leave, had no fault of their own and still lost something.
+        self.rude: list[str] = []
         self.calm = False
 
     @asynccontextmanager
@@ -157,11 +162,13 @@ class Network:
         """What a segmentation fault or an endless allocation in user code does. No frame leaves after it."""
         self.processes[number].act(Fault(number, "code", 0, "kill"))
 
-    def start(self, number: int, app: App, code: int, faults: tuple[Fault, ...]):
-        process = Process(self, number, app, code, faults)
+    def start(self, number: int, app: App, peer: Worker, faults: tuple[Fault, ...]):
+        process = Process(self, number, app, peer, faults)
         self.processes.append(process)
         process.task = asyncio.create_task(process.run())
         self.tasks.append(asyncio.create_task(process.watch()))
+        if peer.until:
+            self.tasks.append(asyncio.create_task(process.leave()))
 
 
 class Socket:
@@ -177,6 +184,8 @@ class Socket:
 
     async def recv(self) -> bytes:
         data = await self.end.recv()
+        if self.process.stop.is_set() and pb.Frame.FromString(data).WhichOneof("message") in ("invoke", "act"):
+            self.process.network.reached("a job reached a worker that was leaving")
         await self.process.strike("recv")
         return data
 
@@ -191,10 +200,14 @@ class Socket:
 
 
 class Process:
-    """One worker that a supervisor starts again whenever it ends."""
+    """One worker that a supervisor starts again whenever it ends, until somebody removes it."""
 
-    def __init__(self, network: Network, number: int, app: App, code: int, faults: tuple[Fault, ...]):
-        self.network, self.number, self.app, self.code, self.faults = network, number, app, code, faults
+    def __init__(self, network: Network, number: int, app: App, peer: Worker, faults: tuple[Fault, ...]):
+        self.network, self.number, self.app, self.peer, self.faults = network, number, app, peer, faults
+        # Set once the worker shall go for good.
+        self.stop = asyncio.Event()
+        # Whether a fault hit the current life.
+        self.hurt = False
         self.counts: dict[str, int] = {}
         self.wire: Wire | None = None
         self.sent: list[bytes] = []
@@ -203,18 +216,29 @@ class Process:
 
     async def run(self):
         PROCESS.set(self)
-        while True:
-            self.killed = False
-            life = asyncio.create_task(
-                serve(self.app, "sim", batch_size=self.network.schedule.batch, code=str(self.code))
-            )
+        while not self.stop.is_set():
+            self.killed = self.hurt = False
+            batch, code = self.network.schedule.batch, str(self.peer.code)
+            life = asyncio.create_task(serve(self.app, "sim", batch_size=batch, code=code, stop=self.stop))
             self.life = life
             await asyncio.wait([life])
             if not life.cancelled() and (error := life.exception()):
                 self.network.reached(f"worker ended by {type(error).__name__}")
-            if self.wire and self.wire.reason:
-                self.network.refusals.append(self.wire.reason)
-            await sleep(self.network.schedule.restart)
+            reason = self.wire.reason if self.wire else ""
+            if reason and reason != "goodbye":
+                self.network.refusals.append(reason)
+            failed = life.cancelled() or life.exception() is not None or reason != "goodbye"
+            if self.stop.is_set() and not self.hurt and not reason.startswith(REFUSED) and failed:
+                self.network.rude.append(f"worker {self.number} ended with {life!r} and {reason!r}")
+            with suppress(TimeoutError):
+                await asyncio.wait_for(self.stop.wait(), self.network.schedule.restart / 1000)
+
+    async def leave(self):
+        """Go for good at the time of the schedule. Nobody starts the process again."""
+        await sleep(max(self.peer.until - now(), 0))
+        if self.peer.killed:
+            self.act(Fault(self.number, "until", 0, "kill"))
+        self.stop.set()
 
     async def watch(self):
         """Carry out the faults that have a time instead of an event."""
@@ -225,6 +249,7 @@ class Process:
 
     def act(self, fault: Fault):
         self.network.reached(f"{fault.action} at {fault.event}")
+        self.hurt = True
         if fault.action == "kill":
             self.killed = True
             if self.wire:

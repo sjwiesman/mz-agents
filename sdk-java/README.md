@@ -232,7 +232,7 @@ public static void main(String[] args) throws Exception {
 | `build --out app.pb` | Writes the artifact and prints its fingerprint. It binds no code, so it needs no credentials |
 | `serve --connect ws://127.0.0.1:8888/connect --call-budget 128 --code 9c2e` | Binds the code and runs one worker. `--code` replaces the hash of the handler classes with [an ID of your own](../README.md#deploy-new-code) |
 
-A [Worker](api/com/materialize/workflows/Worker.java) has one connection and handles one job at a time. Start several to overlap work. `run` returns when the runtime closes the connection normally, and throws if the connection is lost. It does not reconnect.
+A [Worker](api/com/materialize/workflows/Worker.java) has one connection and handles one job at a time. Start several to overlap work. `run` returns when the runtime closes the connection normally, and throws if the connection is lost. It does not reconnect. `stop` lets the current job finish and then ends `run`, while `close` ends it at once. `runUntilStopped` calls `stop` on SIGTERM or Ctrl+C, as the command does.
 
 From this checkout, [run.sh](run.sh) connects the [price and total functions](worker/traces/Traces.java) to a runtime. [ship.sh](ship.sh) does the same for the [shipping example](example/shipping/ShippingWorker.java). Its scripted carrier accepts every order and appends the operation ID of each booking to a log. Both need the release build of `sdk-core`.
 

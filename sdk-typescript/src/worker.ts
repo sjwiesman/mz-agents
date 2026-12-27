@@ -31,6 +31,7 @@ export { type Connection, ConnectionClosed } from "./internal/transport.js";
 const MAX_DELAY_MS = 2 ** 31 - 1;
 
 const MAX_CALL_BUDGET = 1024;
+const STOP_SIGNALS = ["SIGTERM", "SIGINT"] as const;
 
 export interface WorkerOptions {
   /**
@@ -45,6 +46,12 @@ export interface WorkerOptions {
    * call. An empty string skips the check.
    */
   readonly code?: string;
+  /**
+   * Abort this to remove the worker without losing work. It finishes the job that it has and gets no other
+   * one, and `serve` resolves. If the process ends in the middle of a job instead, the runtime runs the job
+   * again on another worker, and nobody knows whether an action has happened.
+   */
+  readonly stop?: AbortSignal;
   /** Whether `runWorker` runs the `start` handlers, which is the default. `serve` always runs them. */
   readonly startProviders?: boolean;
   /**
@@ -90,6 +97,33 @@ export async function serve(
 }
 
 /**
+ * Serve an application as the whole work of this process. The first SIGTERM or Ctrl+C lets the current job
+ * finish. The next one ends the process as usual.
+ */
+export async function serveUntilStopped(
+  app: Bindings,
+  artifact: Uint8Array,
+  address: string | URL,
+  options: Omit<WorkerOptions, "stop"> = {},
+): Promise<void> {
+  const stop = new AbortController();
+  const release = (): void => {
+    for (const signal of STOP_SIGNALS) process.off(signal, ask);
+  };
+  const ask = (): void => {
+    release();
+    console.error("Stopping after the current job. Repeat to stop at once.");
+    stop.abort();
+  };
+  for (const signal of STOP_SIGNALS) process.on(signal, ask);
+  try {
+    await serve(app, artifact, address, { ...options, stop: stop.signal });
+  } finally {
+    release();
+  }
+}
+
+/**
  * Serve an application over a connection that the caller owns. For tests.
  *
  * It never resolves. It rejects with `connection.closed.reason`, or with the first error that ended the
@@ -119,9 +153,14 @@ interface Opened {
   readonly session: Session;
   readonly callBudget: number | undefined;
   readonly rethrow: boolean;
+  readonly stop: AbortSignal | undefined;
 }
 
-function open(bindings: Bindings, artifact: Uint8Array, { callBudget, code, rethrow = false }: WorkerOptions): Opened {
+function open(
+  bindings: Bindings,
+  artifact: Uint8Array,
+  { callBudget, code, rethrow = false, stop }: WorkerOptions,
+): Opened {
   // The messages of the core would truncate a budget that does not fit.
   if (callBudget !== undefined && whole("callBudget", callBudget, 0) > MAX_CALL_BUDGET) {
     throw new RangeError(`callBudget is at most ${MAX_CALL_BUDGET}`);
@@ -136,7 +175,7 @@ function open(bindings: Bindings, artifact: Uint8Array, { callBudget, code, reth
     }
     session.introduce(code ?? app.digest);
     const reader = new ArtifactReader(artifact);
-    return { app, advanced: app.advanced(reader), artifact: reader, core, session, callBudget, rethrow };
+    return { app, advanced: app.advanced(reader), artifact: reader, core, session, callBudget, rethrow, stop };
   } catch (error) {
     session.close();
     throw error;
@@ -260,10 +299,11 @@ class Worker implements Driver {
   /** The fields that go with the frame of an assignment. */
   readonly #assignment: object;
   readonly #rethrow: boolean;
+  readonly #stop: AbortSignal | undefined;
   // The core gets no input after this is set, and every later request gets its error.
   #stopped: { readonly error: unknown } | undefined;
 
-  constructor({ app, advanced, artifact, core, session, callBudget, rethrow }: Opened, connection: Connection) {
+  constructor({ app, advanced, artifact, core, session, callBudget, rethrow, stop }: Opened, connection: Connection) {
     this.core = core;
     this.#app = app;
     this.#advanced = advanced;
@@ -271,6 +311,7 @@ class Worker implements Driver {
     this.#session = session;
     this.#connection = connection;
     this.#rethrow = rethrow;
+    this.#stop = stop;
     this.#assignment = callBudget === undefined ? {} : { callBudget };
   }
 
@@ -280,8 +321,14 @@ class Worker implements Driver {
 
   /** Take jobs until something fails, which includes a normal close of the connection. */
   async run(): Promise<never> {
+    let leave = (): void => {};
     try {
+      const farewell = this.#session.farewell();
       this.#send(this.#session.first);
+      // It can go out in the middle of a job. The runtime closes the connection once the job is done.
+      leave = () => this.#connection.send(farewell);
+      if (this.#stop?.aborted) leave();
+      else this.#stop?.addEventListener("abort", leave, { once: true });
       for (;;) {
         const frame = await this.#receive();
         const output = await this.advance({ frame, ...this.#assignment });
@@ -289,6 +336,8 @@ class Worker implements Driver {
       }
     } catch (error) {
       throw this.fail(error);
+    } finally {
+      this.#stop?.removeEventListener("abort", leave);
     }
   }
 

@@ -246,11 +246,9 @@ def test_receipt_visibility():
 
     # Inject independent records and readers at the two sides of the
     # visibility join so a worker never has to race a real provider.
-    program = (
-        direct.program(1)
-        .replace(
-            "let settled = external + local_records;",
-            """
+    program = direct.PROGRAM.replace(
+        "let settled = external + local_records;",
+        """
 struct WireRecord = {
     owner: Owner, request: WireRequest, operation: Text,
     answer: Text, success: int, since: Millis, expires: Millis
@@ -262,17 +260,15 @@ let settled = external + local_records + (probes
         (r, Record { owner, request = (((), kind) branch Operation, name, key, target, update, delay),
             operation = op, outcome = (ok, answer inject Success, answer inject Refusal) select, since, expires })));
 """,
-        )
-        .replace(
-            "let awaited = by_resource |",
-            """
+    ).replace(
+        "let awaited = by_resource |",
+        """
 let readers = input "probe_readers" : (Text, (Owner, int, int, Text, Text, int));
 let awaited = by_resource + (readers | map((r, (o, pos, kind, target, v, tag)) ->
     let answer = ((tag, 1) eq, v inject Success, v inject Refusal) select in
     let evidence = (tag, answer inject Observed, v inject Applied) select in
     (r, ((o, ("fn", "")), pos, (((), kind) branch Operation, "fn", "", target, 0, 0),
          evidence inject Consumed)))) |""",
-        )
     )
     program += (
         '\noutput "valid" = available | filter((_, (e, a)) -> (e, a inject Consumed) eq) | map(((_, p), _) -> (p, ()));'
@@ -343,8 +339,7 @@ def test_count_overlapping_purchase():
     from mz_workflows_runtime.server import pulse, server
 
     program = (
-        direct.program(1)
-        .replace(
+        direct.PROGRAM.replace(
             "let awaiting = unsettled + newly_due;",
             'let due = input "due" : (Partition, (int,int,Text,Text,int)); let awaiting = unsettled + newly_due + due;',
         )

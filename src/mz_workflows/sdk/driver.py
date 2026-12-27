@@ -82,6 +82,8 @@ class Driver:
         if code:
             who = pb.Introduce(language="python", code=code)
             self.hello = list(self.step(pb.Input(introduce=who))[0])
+        # Sent when the worker is about to stop. It can go out in the middle of a job, when the core is busy.
+        [self.leave] = self.step(pb.Input(leave=pb.Leave()))[0]
 
     def step(self, operation: pb.Input) -> Step:
         """Give the core one input, and return its frames and transfer. It raises unless the core goes on."""

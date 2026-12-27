@@ -64,10 +64,19 @@ class Mood:
 
 @dataclass(frozen=True)
 class Worker:
+    """A process that starts at one time and can go for good at another, as when somebody scales up and down."""
+
     at: int = 0
     # The version of the code that really runs, and the build that it claims to be.
     code: int = 1
     build: int = 1
+    # Zero means that it stays. Otherwise it is asked to leave at this time, or killed.
+    until: int = 0
+    killed: bool = False
+
+    def stays(self, workers: "tuple[Worker, ...]") -> bool:
+        """Whether an equal worker is there at the end."""
+        return any((w.code, w.build, w.until) == (self.code, self.build, 0) for w in workers)
 
 
 @dataclass(frozen=True)
@@ -113,9 +122,15 @@ class Schedule:
         return cls(**raw | {name: tuple(kind(**item) for item in raw.get(name, ())) for name, kind in kinds.items()})
 
     def served(self) -> bool:
-        """Whether a worker runs the build that is active at the end. Without one, its work rightly waits forever."""
+        """Whether a worker runs the build that is active at the end. Without one, its work rightly waits forever.
+
+        The first worker of a build decides which code is right. If the only one with that code left, the runtime
+        would rightly refuse the others.
+        """
         last = max(self.switches, key=lambda switch: (switch.at, switch.build), default=None)
-        return any(worker.build == (last.build if last else 1) for worker in self.workers)
+        return any(worker.build == (last.build if last else 1) for worker in self.workers) and all(
+            worker.stays(self.workers) for worker in self.workers
+        )
 
     def smaller(self):
         """Every schedule with one thing less, except those that only wait for a worker."""

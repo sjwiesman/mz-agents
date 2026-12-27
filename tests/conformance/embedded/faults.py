@@ -1,14 +1,16 @@
-"""Kill and freeze real worker processes at chosen moments, and check that nothing is lost or done twice.
+"""Kill, freeze and stop real worker processes at chosen moments, and check that nothing is lost or done twice.
 
 The simulator strikes at any moment, but its workers live in one process and speak through a fake network. Here
 the signals, the sockets, Materialize and the worker are real. A relay between them reads each frame, so it can
 strike right before or after the one that matters. Every order meets its own fault:
 
-    A  killed while it runs the workflow
+    A  killed while it runs the workflow. The next worker is told to stop when the call to the carrier arrives
     B  killed when the call to the carrier arrives, before it reaches the carrier
     C  killed when the carrier has acted and the runtime does not know
     D  frozen while it runs the workflow, and resumed at the end
     E  frozen when the carrier has acted, and resumed at the end
+
+The worker that is told to stop makes that call, reports the receipt and ends with status 0.
 
 All workers share the log of the carrier, like processes that call one service. No order may appear there twice.
 A lookup finds what C and E booked. Nobody can tell whether B was booked, so it has to stay unknown until a
@@ -39,11 +41,11 @@ from tests.conformance.embedded.mixed import MAX_FRAME, WORKERS, launched, until
 from tests.conformance.standalone.check import FAILURES, OUTPUT, POOLS, RUNTIME
 
 FAULTS = {
-    "A": ("run", signal.SIGKILL),
-    "B": ("call", signal.SIGKILL),
-    "C": ("acted", signal.SIGKILL),
-    "D": ("run", signal.SIGSTOP),
-    "E": ("acted", signal.SIGSTOP),
+    "A": (("run", signal.SIGKILL), ("call", signal.SIGTERM)),
+    "B": (("call", signal.SIGKILL),),
+    "C": (("acted", signal.SIGKILL),),
+    "D": (("run", signal.SIGSTOP),),
+    "E": (("acted", signal.SIGSTOP),),
 }
 # Workers that are up at the same time. A frozen one keeps its slot until its lease ends, so there are more slots.
 CREW, SLOTS = 2, 5
@@ -56,26 +58,29 @@ HAND = '"by hand"'
 
 
 class Relay:
-    """Passes the frames between each worker and the runtime, and strikes once for each order."""
+    """Passes the frames between each worker and the runtime, and strikes at the moments of each order."""
 
     def __init__(self, runtime: str):
         self.runtime = runtime
-        self.pending = dict(FAULTS)
+        self.pending = {order: list(strikes) for order, strikes in FAULTS.items()}
         self.processes: dict[str, asyncio.subprocess.Process] = {}
         self.frozen: list[asyncio.subprocess.Process] = []
+        self.stopped: list[asyncio.subprocess.Process] = []
         # What the runtime sent on each connection.
         self.received: list[list[bytes]] = []
         self.resumed = asyncio.Event()
 
     def strikes(self, name: str, moment: str, owner: str) -> bool:
-        order = owner.removeprefix("ship:")
-        if self.pending.get(order, ("",))[0] != moment:
+        strikes = self.pending.get(owner.removeprefix("ship:"))
+        if not strikes or strikes[0][0] != moment:
             return False
-        _, fault = self.pending.pop(order)
+        _, fault = strikes.pop(0)
         process = self.processes[name]
         os.killpg(process.pid, fault)
         if fault == signal.SIGSTOP:
             self.frozen.append(process)
+        if fault == signal.SIGTERM:
+            self.stopped.append(process)
         return True
 
     async def accept(self, worker: ServerConnection) -> None:
@@ -135,7 +140,7 @@ async def crew(relay: Relay, language: str, artifact: Path, address: str, log: P
     """Keep workers up as a supervisor does, with a new process for each one that is dead or frozen."""
 
     async def station(number: int, stack: AsyncExitStack) -> None:
-        for attempt in range(len(FAULTS) + 1):
+        for attempt in range(sum(map(len, FAULTS.values())) + 1):
             name = f"{number}-{attempt}"
             command = (*WORKERS[language], str(artifact), f"{address}/{name}", str(log))
             process = await stack.enter_async_context(launched(*command))
@@ -189,7 +194,9 @@ async def check(language: str, artifact: Path) -> None:
                     outputs = [(order, f"truck-{order}/4") for order in FAULTS if order != "B"]
                     alive = {"runtime": runtime}
                     await until(lambda: db.execute(OUTPUT).fetchall() == outputs, alive, PATIENCE, f"{outputs}")
-                    assert not relay.pending, f"no strike for {relay.pending}"
+                    assert not any(relay.pending.values()), f"no strike for {relay.pending}"
+                    async with asyncio.timeout(STEP):
+                        assert [await process.wait() for process in relay.stopped] == [0]
                     [(operation, owner)] = db.execute(UNKNOWN).fetchall()
                     assert owner == "ship:B" and operation not in log.read_text()
                     db.execute("INSERT INTO mw.settlements (operation, receipt) VALUES (%s, %s)", (operation, HAND))

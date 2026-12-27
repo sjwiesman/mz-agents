@@ -7,7 +7,8 @@ import java.io.IOException;
  * own. Implement this to supply another connection, such as a script in a test.
  *
  * <p>Each message is one frame of the wire protocol. The worker passes it on without a change. One thread
- * sends and receives, and {@link Worker#close} interrupts it.
+ * sends and receives, and {@link Worker#close} interrupts it. {@link Worker#stop} sends one message from the
+ * thread that calls it, never at the same time as another message.
  */
 public interface Connection extends AutoCloseable {
     /**

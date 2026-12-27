@@ -7,6 +7,8 @@ WebSocket without reading them. It keeps only the values supplied for the curren
 
 import asyncio
 import logging
+import signal
+import sys
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextlib import suppress
 from copy import copy
@@ -670,11 +672,23 @@ def _units(units: Any) -> int:
         return -1
 
 
-async def serve(app: App, url: str, *, batch_size: int = 128, code: str | None = None) -> None:
+async def _leave(stop: asyncio.Event, socket: Transport, frame: bytes) -> None:
+    await stop.wait()
+    with suppress(ConnectionClosed, OSError):
+        await socket.send(frame)
+
+
+async def serve(
+    app: App, url: str, *, batch_size: int = 128, code: str | None = None, stop: asyncio.Event | None = None
+) -> None:
     """Run the jobs of a runtime until the connection ends.
 
     code identifies what this worker runs, such as a commit. The runtime refuses a worker that has the build of
     another one and other code. By default it is a hash of the files that define the handlers.
+
+    Set stop to leave without losing work. The worker finishes the job that it has, gets no other one, and
+    returns. A cancellation ends it at once. The runtime then runs the job again on another worker, and an action
+    that was under way has an unknown outcome.
     """
     if not 0 <= batch_size <= 1024:
         raise ValueError("batch_size must be between 0 and 1024")
@@ -687,6 +701,7 @@ async def serve(app: App, url: str, *, batch_size: int = 128, code: str | None =
         async with connect(url, max_size=8 << 20) as socket:
             for frame in driver.hello:
                 await socket.send(frame)
+            leaving = asyncio.create_task(_leave(stop, socket, driver.leave)) if stop else None
             try:
                 async for raw in socket:
                     await _job(driver, raw, socket, batch_size)
@@ -696,8 +711,46 @@ async def serve(app: App, url: str, *, batch_size: int = 128, code: str | None =
                     for frame in driver.last:
                         await socket.send(frame)
                 raise
+            finally:
+                if leaving:
+                    leaving.cancel()
     finally:
         driver.close()
+
+
+def serve_until_stopped(app: App, url: str, *, batch_size: int = 128, code: str | None = None) -> None:
+    """Run a worker as the whole work of this process.
+
+    The first SIGTERM or Ctrl+C lets the current job finish. The second one stops at once, and the process
+    exits with the status of that signal.
+    """
+
+    async def run() -> None:
+        stop, loop = asyncio.Event(), asyncio.get_running_loop()
+        work = asyncio.create_task(serve(app, url, batch_size=batch_size, code=code, stop=stop))
+        interrupted = 0
+
+        def ask(number: int) -> None:
+            nonlocal interrupted
+            if stop.is_set():
+                interrupted = number
+                work.cancel()
+                return
+            stop.set()
+            print("Stopping after the current job. Repeat to stop at once.", file=sys.stderr, flush=True)
+
+        for number in (signal.SIGTERM, signal.SIGINT):
+            # Windows has no such handlers, so there the first signal stops at once.
+            with suppress(NotImplementedError):
+                loop.add_signal_handler(number, ask, number)
+        try:
+            await work
+        except asyncio.CancelledError:
+            if not interrupted:
+                raise
+            sys.exit(128 + interrupted)
+
+    asyncio.run(run())
 
 
 class _Simulated:

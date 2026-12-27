@@ -6,12 +6,17 @@ import static com.materialize.workflows.Tests.fails;
 import com.materialize.workflows.internal.NativeCore;
 import com.materialize.workflows.internal.host.Closed;
 import com.materialize.workflows.internal.host.Input;
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.net.URI;
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 import mz_workflows_contracts.ApplicationOuterClass;
+import mz_workflows_contracts.protocol.Runtime.Frame;
 import shipping.Shipping;
 import traces.Traces;
 
@@ -26,9 +31,11 @@ final class WorkerTest {
         tests.test("a worker takes numbers, decimals and timestamps", WorkerTest::scalars);
         tests.test("a worker needs an application and an endpoint", WorkerTest::incomplete);
         tests.test("a closed worker does not connect", WorkerTest::closed);
+        tests.test("a worker that was stopped before it ran does not connect", WorkerTest::stopped);
         if (System.getProperty(NativeCore.LIBRARY) == null) {
             System.out.println("skip  the native core, because sdk-core has no release build");
         } else {
+            tests.test("a worker that stops says so once, after its hello", WorkerTest::leaving);
             tests.test("the native core refuses an invalid artifact", WorkerTest::refused);
             tests.test("the native core builds an artifact from declarations alone", WorkerTest::built);
             tests.test("the native core says why it refuses declarations", WorkerTest::unbuildable);
@@ -55,6 +62,39 @@ final class WorkerTest {
         worker.close();
         worker.close();
         worker.run();
+    }
+
+    private static void stopped() throws Exception {
+        var worker = Worker.create(Traces.application(), INVALID, NOWHERE);
+        worker.stop();
+        worker.run();
+    }
+
+    private static void leaving() throws Exception {
+        var sent = new ArrayList<Frame.MessageCase>();
+        var running = new AtomicReference<Worker>();
+        var connection = new Connection() {
+            @Override
+            public void send(byte[] message) throws IOException {
+                sent.add(Frame.parseFrom(message).getMessageCase());
+            }
+
+            @Override
+            public byte[] receive() {
+                // The worker waits for a job. The runtime closes the connection once it has read the message.
+                running.get().stop();
+                running.get().stop();
+                return null;
+            }
+
+            @Override
+            public void close() {}
+        };
+        try (var worker = Worker.over(Traces.application(), Traces.DEFINITION.buildArtifact(), connection)) {
+            running.set(worker);
+            worker.run();
+        }
+        equal(List.of(Frame.MessageCase.HELLO, Frame.MessageCase.LEAVE), sent);
     }
 
     private static void refused() {

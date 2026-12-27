@@ -19,7 +19,7 @@ from mz_workflows_runtime.inputs import (
 )
 from mz_workflows_runtime.rules import fact
 from mz_workflows_runtime.server import pulse, server
-from tests.ddir.programs import INPUTS, program
+from tests.ddir.programs import INPUTS, PROGRAM
 from tests.rules import allocation_policy, call_policy, decision_policy
 
 ROOT = Question("claim", "")
@@ -253,7 +253,7 @@ class Desk:
 
 def drive(scenario, workers: int = 4):
     async def run():
-        async with server(program(workers) + PROBES, INPUTS) as db:
+        async with server(PROGRAM + PROBES, INPUTS) as db:
             await scenario(Desk(db, workers))
 
     asyncio.run(run())

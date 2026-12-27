@@ -78,14 +78,14 @@ A separate lookup check shares a carrier log between the workers. Each asks abou
 
 Each live scenario checks the outputs, one operation for each order, the boxes charged to the pool, and that the carrier of the assigned worker logged each operation ID exactly once.
 
-## Kill and freeze workers
+## Kill, freeze and stop workers
 
 ```sh
 uv run --locked python -m tests.conformance.embedded.faults sdk-java/build/tests/shipping.pb
 uv run --locked python -m tests.conformance.embedded.faults sdk-java/build/tests/shipping.pb --workers python
 ```
 
-Five orders meet one `SIGKILL` or `SIGSTOP` each, while other workers of the same language go on. A relay reads the frames, so each signal arrives at a known moment. The frozen workers continue at the end and send what they had to say. Then every order has one output, the carrier has seen no order twice, the pool is charged once for each, and `mw.failures` is empty. One call cannot be decided by a lookup. It has to stay unknown until the check settles it by hand. At last the journal is replayed, and has to give every frame that the workers got.
+Five orders meet one `SIGKILL` or `SIGSTOP` each, while other workers of the same language go on. A relay reads the frames, so each signal arrives at a known moment. One worker also gets a SIGTERM just as its call to the carrier arrives. It has to make the call, report the receipt and end with status 0. The frozen workers continue at the end and send what they had to say. Then every order has one output, the carrier has seen no order twice, the pool is charged once for each, and `mw.failures` is empty. One call cannot be decided by a lookup. It has to stay unknown until the check settles it by hand. At last the journal is replayed, and has to give every frame that the workers got.
 
 It takes a minute or two for each language, because the runtime waits 30 seconds for a silent worker. The [simulator](../../../docs/simulation.md) tries many more moments, but only with Python workers in its own process.
 

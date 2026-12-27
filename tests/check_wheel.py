@@ -80,7 +80,7 @@ def check_runtime():
     expected = {*programs.DEFINITIONS, *(f"program/{part}" for part in programs.PARTS), "waits"}
     ddp = programs.DDP_ROOT
     assert {path.relative_to(ddp).with_suffix("").as_posix() for path in ddp.rglob("*.ddp")} == expected
-    assert engine.program(1) and waits.QUERY
+    assert engine.PROGRAM and waits.QUERY
     for script in ("bridge.sql", "inputs.sql"):
         conn = Mock()
         deployment._script(conn, script)

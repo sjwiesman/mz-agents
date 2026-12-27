@@ -78,38 +78,106 @@ let dispatch_time = changes_at + connections + reply_time | distinct;
 let entering = arrivals | map((job, _) -> ((), job)) | join(dispatch_time, (_, (job, e)) -> (job, e));
 let line = still_waiting + entering;
 
--- 3. Rank both sides from zero.
+-- 3. Give every waiting job a spot in line.
 --
---   rank    jobs by (arrival, Job)     workers by slot
---     0             A17                       2
---     1             B9                        .
+--   spots   spot -> Job       oldest first
 --
--- The reduce receives ordered (value, weight) pairs. zip gives each value
--- its rank. The engine never has more than WORKERS slots open at once.
--- Even with every slot free, no job past that prefix can match. Taking the
--- same bound on both sides therefore preserves every possible pair.
-let jobs = line | map((job, age) -> ((), (age, job)))
-    | reduce(limit WORKERS, (_, xs) -> ((0, xs len) range, xs) zip
-        map ((rank, ((_, job), _)) -> ((rank, job), 1)))
-    | map((_, pair) -> pair);
+-- A spot is one number. Its high part is the arrival time, so a smaller spot
+-- has waited longer. Then comes one bit for the kind of job, because a
+-- service goes before an evaluation of the same time. A hash of the job fills
+-- the last 15 bits and spreads out the jobs that arrive together, such as the
+-- rows of one large insert.
+--
+--   | arrival time in ms | kind | hash |
+--
+-- Each job works out its own spot, so there is no counter to share or to
+-- keep. The spot stays the same for as long as the job waits. Two jobs can
+-- share a spot. Section 5 tells them apart.
+let spots = line | map((job, age) ->
+    let kind = job match (Service (_ -> 0), Evaluate (_ -> 1)) in
+    let turn = ((age, 2) mul, kind) add in
+    (((turn, 32768) mul, (job hash, 32767) and) add, job));
 
--- The two lists need not have the same length. Number each against its
--- own length and join the ranks. A direct zip of unequal lists would pad
--- the shorter list with zero, which could invent a slot.
-let workers = free | map((slot, _) -> ((), slot))
-    | reduce(limit WORKERS, (_, xs) -> ((0, xs len) range, xs) zip
+-- 4. Count the jobs in each range of spots.
+--
+-- Reading the whole line to find its oldest job would cost more the longer
+-- the line gets. The index is a tree instead. Its leaves are spots. Each
+-- block covers 256 blocks of the level below and knows how many jobs wait in
+-- every one of them. Say that a block covers 10, and that the spots are 103,
+-- 107, 112 and 128.
+--
+--   index   (level, block) -> [(block below, jobs in it)]
+--
+--     (2, 1)    [(10, 2), (11, 1), (12, 1)]
+--     (1, 10)   [(103, 1), (107, 1)]
+--     (1, 11)   [(112, 1)]
+--     (1, 12)   [(128, 1)]
+--
+-- A job that comes or goes changes one list on each level. A list has only
+-- the blocks that hold a job, and at most 256 of them. The top is the
+-- exception. Its blocks span five hours each, so it gains one for every five
+-- hours between the oldest job and the newest.
+--
+-- The sum of the copies in a block is its count, and reduce delivers that
+-- sum with each value. The pairs below are a level and the spots that one of
+-- its blocks covers. The top level has a single block 0.
+let index = spots
+    | flatmap((spot, _) ->
+        (spot, [(0, 1), (1, 256), (2, 65536), (3, 16777216), (4, 4294967296), (5, 1099511627776)]) cap_list
+        map ((spot, (level, width)) ->
+            let block = (spot, width) div in
+            (((level, 1) add, ((level, 5) lt, (block, 256) div, 0) select), block)))
+    | reduce((_, blocks) -> (blocks, 1) enlist);
+
+-- 5. Walk each free worker down to its job.
+--
+--   ranks   rank -> slot        0 -> 2 when only slot 2 is free
+--   at      (level, block) -> (jobs to skip, slot)
+--
+-- The worker with rank 0 takes the oldest job, rank 1 the next. So a rank is
+-- the number of jobs to skip. The worker with rank 2 starts at the top. Block
+-- 10 has two jobs, so it skips both and goes to block 11 with nothing left to
+-- skip. There it finds spot 112.
+--
+--   (2, 1)     skip 2
+--   (1, 11)    skip 0
+--   (0, 112)   skip 0
+--
+-- A rank past the end of the line finds no block and its worker stays idle.
+-- Different ranks reach different jobs because every count is exact. A job
+-- that is withdrawn has left the counts by now, so nobody lands on it.
+--
+-- Only the free workers are ranked. There are many of them only if the line
+-- is short, since otherwise they would have work.
+let ranks = free | map((slot, _) -> ((), slot))
+    | reduce((_, slots) -> ((0, slots len) range, slots) zip
         map ((rank, (slot, _)) -> ((rank, slot), 1)))
     | map((_, pair) -> pair);
+let descent = loop {
+    var below : ((int, int), (int, int));
+    let at = (ranks | map((rank, slot) -> ((6, 0), (rank, slot)))) + below;
+    set below = at | join(index, ((level, _), ((skip, slot), blocks)) ->
+        let ends = blocks map ((_, jobs) -> jobs) scan_add in
+        let i = (skip, ends) cap_list map ((skip, end) -> (end, skip) le) fold_add in
+        let (block, jobs) = (i, blocks) get in
+        let before = ((i, ends) get, jobs) sub in
+        ((i, blocks len) lt, (((level, 1) sub, block), ((skip, before) sub, slot))))
+        | filter((found, _) -> found) | map((_, next) -> next);
+};
 
+-- Level 0 is a spot. If jobs share one, what is left to skip picks among them.
+--
+--   sharing   spot -> (0, first job), (1, second job)
 --   matched   Job -> slot
 --
--- Only equal ranks meet. Remove A17 from the line and carry B9 with age 7.
--- When A17 needs work again at 12 it enters behind B9 with age 12. Slot 2
--- therefore takes B9, even though A17 sorts first among equal arrivals.
-let matched = jobs(i, job) * workers(i, slot) |- (job, slot);
+-- When A17 needs work again at 12 it gets a new spot behind B9. Slot 2
+-- therefore takes B9.
+let sharing = spots | reduce((_, jobs) -> ((0, jobs len) range, jobs) zip
+        map ((n, (job, _)) -> ((n, job), 1)));
+let matched = descent::at((0, spot), (n, slot)) * sharing(spot, (n, job)) |- (job, slot);
 set queued = line - (line(job, age) * matched(job, _) |- (job, age));
 
--- 4. What exactly will the worker run?
+-- 6. What exactly will the worker run?
 --
 -- A question pairs the function with its current arguments. Read both
 -- when the job gets a slot. A provider job is called a service. It acts

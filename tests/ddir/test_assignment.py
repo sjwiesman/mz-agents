@@ -33,13 +33,13 @@ from mz_workflows_runtime.inputs import (
 from mz_workflows_runtime.providers import History
 from mz_workflows_runtime.registry import load
 from mz_workflows_runtime.server import pulse, server
-from tests.ddir.programs import INPUTS, program
+from tests.ddir.programs import INPUTS, PROGRAM
 from tests.rules import call_policy
 
 
 def test_parallel_assignment():
     async def check():
-        async with server(program(4), INPUTS) as db:
+        async with server(PROGRAM, INPUTS) as db:
             assignments = await db.tail("assigned")
             rng = Random(2)
             slots = set(range(4))
@@ -68,16 +68,18 @@ def test_parallel_assignment():
                 for owner in owners:
                     if not any(o == owner for _, o in held.values()):
                         queue.setdefault(owner, epoch)
-                ready = sorted(queue, key=lambda o: (queue[o], o))
-                expected = set()
-                for slot, o in zip(sorted(slots - held.keys()), ready, strict=False):
-                    del queue[o]
-                    held[slot] = (epoch, o)
-                    expected.add(Update((slot, epoch), (o, ("quote", values[o])), 1, epoch))
-                    seen.add(o)
                 await db.advance(changes)
                 changes = []
-                assert {u for u in assignments.drain(epoch) if u.diff > 0} == expected
+                started: list[Any] = sorted((u.key, u.value) for u in assignments.drain(epoch) if u.diff > 0)
+                # The lowest free slot takes the oldest job. Jobs of one age can go in any order.
+                free = sorted(slots - held.keys())[: len(queue)]
+                assert [id for id, _ in started] == [(slot, epoch) for slot in free]
+                assert [queue[o] for _, (o, _) in started] == sorted(queue.values())[: len(free)]
+                for (slot, _), (o, question) in started:
+                    assert question == ("quote", values[o])
+                    del queue[o]
+                    held[slot] = (epoch, o)
+                    seen.add(o)
             assert seen == set(owners)
 
     asyncio.run(check())
@@ -164,18 +166,20 @@ def test_workers_that_come_and_go_in_one_cut():
         cases = [
             # Slot 1 leaves while a job arrives, and slot 2 is free.
             ([start, slot(1), slot(2)], [slot(1, -1), job("a")], {(2, 5): "a"}),
-            # Slot 1 leaves with its job. Another job was waiting for the worker that joins now.
-            ([start, slot(1), job("a"), job("b")], [slot(1, -1), slot(2)], {(1, 1): "a", (2, 5): "b"}),
+            # Slot 1 leaves with one of the jobs. The other was waiting for the worker that joins now.
+            ([start, slot(1), job("a"), job("b")], [slot(1, -1), slot(2)], {(1, 1): "ab", (2, 5): "ab"}),
             # Everybody leaves and one joins.
             ([start, slot(1), slot(2)], [slot(1, -1), slot(2, -1), slot(3), job("a")], {(3, 5): "a"}),
         ]
         for before, after, expected in cases:
-            async with server(program(2), INPUTS) as db:
+            async with server(PROGRAM, INPUTS) as db:
                 assignments = await db.tail("assigned")
                 await db.advance(before, 1)
                 await db.advance(after, 5)
                 started: list[Any] = [(u.key, u.value) for u in assignments.drain(5) if u.diff > 0]
-                assert {slot: owner[1] for slot, (owner, *_) in started} == expected
+                assert dict(started).keys() == expected.keys()
+                assert all(owner[1] in expected[id] for id, (owner, *_) in started)
+                assert len({owner for _, (owner, *_) in started}) == len(expected)
 
     asyncio.run(run())
 
@@ -184,20 +188,83 @@ def test_late_connections():
     async def run():
         # One worker stays busy while the rest of the pool connects.
         # Every free slot must get work in the very next cut.
-        async with server(program(40), INPUTS) as db:
+        async with server(PROGRAM, INPUTS) as db:
             assignments = await db.tail("assigned")
             rows = [("bindings", Update("orders", ("quote", "@quote"))), ("slots", Update(40))]
             rows.extend(("rows", Update(("orders", f"{i:02}"), str(i))) for i in range(41))
             await db.advance(rows)
-            assert assignments.drain(1) == [Update((40, 1), (("quote", "00"), ("quote", "0")), 1, 1)]
+            [first] = assignments.drain(1)
+            assert first.key == (40, 1)
             await db.advance([("slots", Update(i)) for i in range(1, 40)])
-            assert {r for r in assignments.drain(2) if r.diff > 0} == {
-                Update((i, 2), (("quote", f"{i:02}"), ("quote", str(i))), 1, 2) for i in range(1, 40)
-            }
+            rest = [r for r in assignments.drain(2) if r.diff > 0]
+            assert {r.key for r in rest} == {(i, 2) for i in range(1, 40)}
             await db.advance(pulse("done", (40, 1), (), 3))
-            assert [r for r in assignments.drain(3) if r.diff > 0] == [
-                Update((40, 3), (("quote", "40"), ("quote", "40")), 1, 3)
-            ]
+            [last] = [r for r in assignments.drain(3) if r.diff > 0]
+            assert last.key == (40, 3)
+            # Everybody got another job.
+            questions: list[Any] = [r.value for r in (first, *rest, last)]
+            assert sorted(int(args) for _, (_, args) in questions) == list(range(41))
+
+    asyncio.run(run())
+
+
+# With two bits of hash the jobs of one cut have to share four spots.
+@pytest.mark.parametrize("crowded", [False, True])
+def test_oldest_first(crowded):
+    """Compare the index with a plain list while jobs come, go and change, over any stretch of time."""
+
+    async def check(rng: Random, threads: int):
+        text = PROGRAM
+        if crowded:
+            assert text.count("(job hash, 32767) and") == 1
+            text = text.replace("(job hash, 32767) and", "(job hash, 3) and")
+        slots: set[int] = set()
+        held: dict[int, tuple[int, str]] = {}
+        waiting: dict[str, int] = {}
+        present: set[str] = set()
+        connected, epoch, log = 0, 1, []
+        async with server(text, INPUTS, threads) as db:
+            assignments = await db.tail("assigned")
+            changes = [("bindings", Update("orders", ("quote", "@quote")))]
+            for step in range(60):
+                for slot, (start, _) in list(held.items()):
+                    if rng.random() < 0.4:
+                        del held[slot]
+                        changes.extend(pulse("done", (slot, start), (), epoch))
+                for slot in sorted(slots - held.keys()):
+                    if rng.random() < 0.1:
+                        slots.remove(slot)
+                        changes.append(("slots", Update(slot, (), -1)))
+                for _ in range(rng.choice([0, 0, 0, 1, 6])):
+                    connected += 1
+                    slots.add(connected)
+                    changes.append(("slots", Update(connected)))
+                # Now and then most rows arrive at once, or leave at once.
+                arrive, leave = {5: (0.9, 0), 6: (0, 0.7)}.get(step % 20, (0.02, 0.02))
+                for key in map(str, range(80)):
+                    if rng.random() < (leave if key in present else arrive):
+                        changes.append(("rows", Update(("orders", key), "1", -1 if key in present else 1)))
+                        present ^= {key}
+                ready = present - {key for _, key in held.values()}
+                waiting = {key: waiting.get(key, epoch) for key in ready}
+                await db.advance(changes, epoch)
+                started: list[Any] = sorted((u.key, u.value) for u in assignments.drain(epoch) if u.diff > 0)
+                log.append(started)
+                free = sorted(slots - held.keys())[: len(waiting)]
+                assert [id for id, _ in started] == [(slot, epoch) for slot in free]
+                assert [waiting[owner[1]] for _, (owner, _) in started] == sorted(waiting.values())[: len(free)]
+                for (slot, _), ((_, key), _) in started:
+                    del waiting[key]
+                    held[slot] = (epoch, key)
+                # Every level of the index has to tell some of the arrivals apart.
+                epoch += rng.choice([1, 1, 2, 300, 70_000, 20_000_000, 5_000_000_000])
+                changes = []
+        assert connected > 20 and sum(map(len, log)) > 100
+        return log
+
+    async def run():
+        assert await check(Random(1), 1) == await check(Random(1), 3)
+        await check(Random(2), 1)
 
     asyncio.run(run())
 
@@ -206,7 +273,7 @@ def test_service_wins_age_tie():
     """A service precedes an equally old evaluation, even for a later owner."""
 
     async def check():
-        async with server(program(1), INPUTS) as db:
+        async with server(PROGRAM, INPUTS) as db:
             owner = ("quote", "Z")
             root = Question("quote", "")
             intent = Intent(0, "stock", DeclarationInput(MAINTAIN, "hold", "Z", "42", -1), 1, "")
@@ -239,7 +306,7 @@ def test_transfer_after_replacement():
     """A replacement retains the hold clock. A transfer retains the replacement ID."""
 
     async def run():
-        async with server(program(1), INPUTS) as db:
+        async with server(PROGRAM, INPUTS) as db:
             owner = ("quote", "Z")
             root = Question("quote", "")
 
@@ -306,7 +373,7 @@ def test_reserved_usage(usage, charged):
             '\noutput "spent" = (opening | filter(((_, side), _) -> (side, 0) eq) | map(((a, _), n) -> (a, n)))'
             "\n    + (call_holds | map((_, v) -> v)) | sum;"
         )
-        async with server(program(1) + spent, INPUTS) as db:
+        async with server(PROGRAM + spent, INPUTS) as db:
             q = Question("quote", "")
             request = DeclarationInput(MAINTAIN, "hold", "Z", "42", -1)
             rows = [
@@ -340,7 +407,7 @@ def test_exact_saga_acquisition():
     """An inverse must match the command that earned this particular receipt."""
 
     async def run():
-        async with server(program(1), INPUTS) as db:
+        async with server(PROGRAM, INPUTS) as db:
             owner = ("trip", "A")
             root = Question("trip", "")
             forward = DeclarationInput(COMMIT, "book", "seat", "42", -1)

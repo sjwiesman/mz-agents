@@ -202,7 +202,42 @@ def scenario(seed: int) -> Schedule:
         clerk=rng.choice([100, 100, 1000, 3000]),
         note=f"seed {seed}",
     )
-    return upgraded(plan, Random(f"upgrade {seed}"), span) if seed % 2 else plan
+    if seed % 5 == 1:
+        plan = crowded(plan, Random(f"crowd {seed}"), span, skus)
+    if seed % 2:
+        plan = upgraded(plan, Random(f"upgrade {seed}"), span)
+    return scaled(plan, Random(f"scale {seed}"), span) if seed % 3 == 0 else plan
+
+
+def scaled(plan: Schedule, rng: Random, span: int) -> Schedule:
+    """Add workers for a while and remove others. An equal one always stays, so that the work can end."""
+    workers = list(plan.workers)
+    for _ in range(rng.randint(1, 5)):
+        at = rng.randrange(span)
+        like = rng.choice(plan.workers)
+        workers.append(replace(like, at=at, until=at + rng.randint(1, span), killed=rng.random() < 0.3))
+    if rng.random() < 0.5:
+        # An early worker goes, and a late one takes its place.
+        i = rng.randrange(len(plan.workers))
+        at = rng.randrange(1, span)
+        workers.append(replace(workers[i], at=max(at + rng.randint(-50, 50), 0)))
+        workers[i] = replace(workers[i], until=workers[i].at + at, killed=rng.random() < 0.3)
+    calm = max(plan.calm, *(worker.until + 500 for worker in workers))
+    return replace(plan, workers=tuple(workers), slots=rng.randint(plan.slots, len(workers)), calm=calm)
+
+
+def crowded(plan: Schedule, rng: Random, span: int, skus: list[str]) -> Schedule:
+    """Add bursts of simple orders, so that a line forms. Some leave it before a worker takes them."""
+    edits = list(plan.edits)
+    for burst in range(rng.randint(1, 3)):
+        at = rng.randrange(1, span)
+        for i in range(rng.randint(4, 12)):
+            key, sku = f"c{burst}-{i}", rng.choice(skus)
+            edits.append(order(key, "price", 1, sku, at := at + rng.choice([0, 0, 0, 1, 15])))
+            if rng.random() < 0.2:
+                edits.append(Edit(at + rng.randint(1, 40), "app.orders", key))
+    edits.sort(key=lambda edit: edit.at)
+    return replace(plan, edits=tuple(edits), calm=max(plan.calm, edits[-1].at + 1000))
 
 
 def upgraded(plan: Schedule, rng: Random, span: int) -> Schedule:

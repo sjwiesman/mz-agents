@@ -33,9 +33,7 @@ from mz_workflows_runtime.inputs import (
 from mz_workflows_runtime.providers import Answer, History
 from mz_workflows_runtime.rules import Compiled, Term
 from mz_workflows_runtime.server import binary, point, pulse, server
-from tests.ddir.programs import GENERAL, GUARDS, INPUTS, program
-
-PROGRAM = program(1)
+from tests.ddir.programs import GENERAL, GUARDS, INPUTS, PROGRAM
 
 
 def test_operation_tags():
@@ -44,7 +42,7 @@ def test_operation_tags():
 
 
 def test_inputs():
-    assert sorted(re.findall(r'\binput "(\w+)"', engine.program(1))) == list(engine.INPUTS)
+    assert sorted(re.findall(r'\binput "(\w+)"', engine.PROGRAM)) == list(engine.INPUTS)
     # Every input must be sealed, including inputs with no rows this epoch.
     assert sorted(re.findall(r'\binput "(\w+)"', PROGRAM)) == list(INPUTS)
 
@@ -76,13 +74,13 @@ def test_inputs():
 )
 def test_field_order(record):
     name = {Intent: "WireIntent", Term: "Rule", Compiled: "Policy"}.get(record, record.__name__)
-    fields = engine.program(1).split(f"struct {name} = {{", 1)[1].split("}", 1)[0]
+    fields = engine.PROGRAM.split(f"struct {name} = {{", 1)[1].split("}", 1)[0]
     assert tuple(re.findall(r"(\w+)\s*:", fields)) == tuple(record.__annotations__)
 
 
 @pytest.mark.parametrize(
     "program",
-    [GUARDS, engine.program(1), GENERAL, waits.QUERY, PROGRAM],
+    [GUARDS, engine.PROGRAM, GENERAL, waits.QUERY, PROGRAM],
     ids=["resolver", "workflow", "general", "waits", "direct"],
 )
 def test_round_trip(program, tmp_path):

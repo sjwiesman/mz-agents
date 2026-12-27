@@ -6,18 +6,20 @@ always
   stable         a decision never changes
   in stock       the balance never exceeds the most there ever was
   right then     an answer is right for the rows and the build at the moment that it is from
+  in order       a free worker takes the job that has waited longest
 once the faults stop
   progress       every row reaches an answer, a visible failure or an unknown outcome
   same end       answers equal those of the final rows, whatever happened on the way
   no silent call every effect is in the history, or an unknown outcome says that it may exist
   balanced       the balance equals what the provider holds
   no leaks       no job is open, and every healthy worker has a slot
+  clean leave    a worker that is asked to leave ends its job first and then goes
 """
 
 import asyncio
 import json
 from collections import Counter, defaultdict
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -34,6 +36,7 @@ from mz_workflows_runtime.registry import load
 from mz_workflows_runtime.replay import Fingerprint
 
 from .clock import START, Jitter, direct, execute, now, sleep
+from .line import PROBES, Line
 from .materialize import Materialize
 from .network import Network
 from .schedule import Schedule
@@ -68,6 +71,12 @@ SOMETIMES = frozenset(
         "another build took over during a call",
         "an earlier build came back during a job",
         "a build undid the hold of another",
+        "a worker left during a job",
+        "a worker left without a job",
+        "a job reached a worker that was leaving",
+        "a job left the line before a worker took it",
+        "several jobs started at once",
+        "a job started while younger ones waited",
     }
 )
 
@@ -127,6 +136,7 @@ class World:
         self.most: dict[str, int] = defaultdict(int)
         self.engine: Engine
         self.fingerprint = Fingerprint()
+        self.line = Line(self.result.broke, self.reach)
 
     def reach(self, what: str):
         self.result.reached[what] += 1
@@ -134,8 +144,10 @@ class World:
     def watch(self, event: object):
         """Note the situations in SOMETIMES that the dataflow is told about."""
         match event:
-            case Slot(open=False):
+            case Slot(number, open=False):
                 self.left = True
+                if (slot := self.engine.slots[number]).leaving:
+                    self.reach("a worker left " + ("without a job" if slot.epoch is None else "during a job"))
             case Lost(started=True):
                 self.reach("a worker was lost during a run")
             case Lost(started=False):
@@ -263,7 +275,7 @@ class World:
         for number, peer in sorted(enumerate(self.schedule.workers), key=lambda item: item[1].at):
             await sleep(max(peer.at - now(), 0))
             faults = tuple(fault for fault in self.schedule.faults if fault.worker == number)
-            self.network.start(number, shop(self.provider, peer.code, number, peer.build), peer.code, faults)
+            self.network.start(number, shop(self.provider, peer.code, number, peer.build), peer, faults)
 
     async def deploy(self):
         """Somebody deploys and activates builds, whether or not they have workers."""
@@ -319,6 +331,20 @@ class World:
             self.engine = engine
             start(engine, *args, seen)
 
+        @asynccontextmanager
+        async def followed(program: str, *args):
+            async with direct(program + PROBES, *args) as db:
+                await self.line.follow(db)
+                advance = db.advance
+
+                async def advanced(*args) -> int:
+                    epoch = await advance(*args)
+                    self.line.check(epoch)
+                    return epoch
+
+                with patch.object(db, "advance", advanced):
+                    yield db
+
         step, queue = Engine.step, Engine.queue
 
         async def stepped(engine: Engine, entry: Any):
@@ -336,7 +362,7 @@ class World:
                 connect=self.db.connect,
                 insert=self.db.insert,
                 serve=self.network.serve,
-                server=direct,
+                server=followed,
                 uuid4=lambda: name,
             ),
             patch.object(worker, "connect", self.network.connect),
@@ -349,7 +375,8 @@ class World:
                 running = [asyncio.create_task(part) for part in (self.play(), self.join(), self.deploy())]
                 self.tasks += running
                 await asyncio.gather(*running)
-                await sleep(max(self.schedule.calm - now(), 0))
+                gone = max(worker.until for worker in self.schedule.workers)
+                await sleep(max(max(self.schedule.calm, gone) - now(), 0))
                 self.network.calm = True
                 # Long pauses follow, and a cut every few milliseconds would only slow the run down.
                 self.db.tick = max(self.schedule.tick, 1000)
@@ -436,12 +463,19 @@ class World:
                 ):
                     broke("progress", f"{key} failed for good and its code works")
         self.holds(blocked)
+        for what in self.network.rude:
+            broke("clean leave", what)
+        for process in self.network.processes:
+            if process.stop.is_set() and not process.task.done():
+                broke("clean leave", f"worker {process.number} was asked to leave and still runs")
         jobs = [n for n, w in self.engine.slots.items() if w.epoch is not None and not w.closed]
         if jobs:
             broke("no leaks", f"slots {jobs} have a job")
         for fingerprint, build in self.numbers.items():
             slots = [w for w in self.engine.slots.values() if w.deployed.fingerprint == fingerprint and not w.closed]
-            able = [w for w in self.schedule.workers if (w.build, w.code) == (build, self.code(fingerprint))]
+            able = [
+                w for w in self.schedule.workers if (w.build, w.code, w.until) == (build, self.code(fingerprint), 0)
+            ]
             if len(slots) < (wanted := min(self.schedule.slots, len(able))):
                 broke("no leaks", f"{len(slots)} of {wanted} workers of build {build} have a slot. {self.open()}")
 

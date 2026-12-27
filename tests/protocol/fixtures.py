@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
-from mz_workflows_contracts.protocol.session import VERSION, reply
+from mz_workflows_contracts.protocol.session import LEAVE, VERSION, reply
 from mz_workflows_contracts.rules_pb2 import Add, Amount, Balance, Check, Rule, Rules, Take, Term
 
 OUT = Path(__file__).with_name("frames.txt")
@@ -34,6 +34,7 @@ def frames() -> str:
 
     cases = {
         "hello": pb.Frame(hello=pb.Hello(manifest="app", version=VERSION)).SerializeToString(),
+        "leave": LEAVE,
         "invoke": pin.SerializeToString(),
         "read": batch(pb.Fact(fetch=pb.Fetch(fn="review", source="orders", key="i"))),
         "missing": reply(pin, values=pb.Values(read_id=1)),

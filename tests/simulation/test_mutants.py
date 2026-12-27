@@ -17,20 +17,17 @@ from mz_workflows_runtime.registration import registration
 
 from .generate import PATHS, order, price
 from .run import run
-from .schedule import Fault, Mood, Schedule, Switch, Worker
+from .schedule import Edit, Fault, Mood, Schedule, Switch, Worker
 
 
 def program(*changes: tuple[str, str]):
     """Change the dataflow. Each piece of text must occur exactly once."""
 
-    def broken(workers: int) -> str:
-        text = engine.program(workers)
-        for old, new in changes:
-            assert text.count(old) == 1, old
-            text = text.replace(old, new)
-        return text
-
-    return patch.object(listener, "program", broken)
+    text = engine.PROGRAM
+    for old, new in changes:
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    return patch.object(listener, "PROGRAM", text)
 
 
 def silent(success: int):
@@ -60,6 +57,18 @@ ADMIT = engine.Engine.admit
 
 async def stop(self, worker, reason):
     raise RuntimeError(reason)
+
+
+CLOSE = engine.Engine.close
+
+
+async def hurry(self, *cut):
+    """End the connection of a leaving worker without waiting for its job."""
+    await CLOSE(self, *cut)
+    for worker in self.slots.values():
+        if worker.leaving and worker.retired and not worker.closed:
+            await self.part(worker.socket)
+            await self.lose(worker, "it left")
 
 
 def anew(deployed, id, command):
@@ -115,6 +124,24 @@ NEXT = (Worker(), Worker(code=2, build=2))
 def upgrade(path: str, at: int, **changes) -> Schedule:
     return Schedule(PATHS[path], workers=NEXT, switches=(Switch(at, 2, 1000),), jitter=1, tick=20, **changes)
 
+
+# More orders than workers. The first two arrive alone and the rest in two bursts. Three of them leave the line.
+CROWD = Schedule(
+    (
+        price(3),
+        order("a", "price"),
+        order("b", "price"),
+        *(order(f"c{i}", "price", at=100) for i in range(6)),
+        *(order(f"d{i}", "price", at=130) for i in range(6)),
+        *(Edit(135, "app.orders", f"d{i}") for i in range(3)),
+    ),
+    workers=(Worker(), Worker()),
+    slots=2,
+    tick=20,
+)
+
+# The first worker is asked to leave during its job, and the second one stays.
+SWAP = replace(CROWD, workers=(Worker(until=25), Worker()))
 
 # The worker of the last build is just about to finish.
 LATE = upgrade("claim", 40)
@@ -189,6 +216,40 @@ MUTANTS = {
         program(("let activation = activated + (", "let activation = activated | filter((_, _) -> (0, 1) eq) + (")),
         upgrade("price", 15_000, moods=(Mood("fulfil", "x", "crash", code=1),), clerk=0, calm=16_000),
         "progress",
+    ),
+    "serve the newest job first": Mutant(
+        program(
+            ("let turn = ((age, 2) mul, kind) add in", "let turn = (((1099511627776, age) sub, 2) mul, kind) add in")
+        ),
+        CROWD,
+        "in order",
+    ),
+    "keep skipping jobs that were passed": Mutant(
+        program(("((skip, before) sub, slot)", "(skip, slot)")), CROWD, "in order"
+    ),
+    "send two workers to one job": Mutant(
+        program(("map((rank, slot) -> ((6, 0), (rank, slot)))", "map((rank, slot) -> ((6, 0), (0, slot)))")),
+        CROWD,
+        "in order",
+    ),
+    "keep a job in line that nobody needs": Mutant(
+        program(("queued | join(ready_jobs, (job, (age, _)) -> (job, age))", "queued")),
+        CROWD,
+        "in order",
+    ),
+    "lose the second job of a spot": Mutant(
+        program(
+            ("(job hash, 32767) and", "(job hash, 0) and"),
+            ("((n, job), 1)));\nlet matched", "((0, job), 1)));\nlet matched"),
+        ),
+        CROWD,
+        "in order",
+    ),
+    "close on a leaving worker before its job ends": Mutant(
+        patch.object(engine.Engine, "close", hurry), SWAP, "clean leave"
+    ),
+    "keep the slot of a leaving worker": Mutant(
+        queued(lambda event: not (isinstance(event, Slot) and not event.open)), SWAP, "clean leave", 3_000
     ),
 }
 

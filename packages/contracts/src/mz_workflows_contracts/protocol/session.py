@@ -6,9 +6,11 @@ from google.protobuf.message import DecodeError
 
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 
-VERSION = 6
+VERSION = 7
 MAX_BATCH = 64
 MAX_FACTS = 1 << 18
+# A worker that wants no more jobs sends these bytes. The message is empty, so every encoder writes the same.
+LEAVE = pb.Frame(leave=pb.Leave()).SerializeToString()
 
 
 class ProtocolError(ValueError):

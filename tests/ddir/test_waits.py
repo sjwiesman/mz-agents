@@ -6,14 +6,14 @@ import pytest
 
 from mz_workflows_runtime import waits
 from mz_workflows_runtime.codec import Update
-from mz_workflows_runtime.engine import INPUTS, program
+from mz_workflows_runtime.engine import INPUTS, PROGRAM
 from mz_workflows_runtime.inputs import COMMIT, MAINTAIN, OBSERVE, AssignmentId
 from mz_workflows_runtime.providers import Answer
 from mz_workflows_runtime.server import ServerError, server
 
 # Inject index entries directly, avoiding unrelated workflow and settlement state.
 PRODUCER = (
-    program(1).replace('output "receipts" =', "let actual_receipts =")
+    PROGRAM.replace('output "receipts" =', "let actual_receipts =")
     + """
 let fixtures = input "fixtures" : ((Text, Text, int, Owner), Answer);
 output "receipts" = actual_receipts + fixtures;

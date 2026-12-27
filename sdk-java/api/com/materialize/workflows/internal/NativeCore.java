@@ -5,11 +5,13 @@ import static java.lang.foreign.ValueLayout.JAVA_BYTE;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
+import com.google.protobuf.ByteString;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.Parser;
 import com.materialize.workflows.internal.host.BuildResult;
 import com.materialize.workflows.internal.host.Input;
 import com.materialize.workflows.internal.host.Introduce;
+import com.materialize.workflows.internal.host.Leave;
 import com.materialize.workflows.internal.host.Output;
 import java.io.IOException;
 import java.io.InputStream;
@@ -217,6 +219,11 @@ public final class NativeCore implements Core {
         opened = step(Input.newBuilder()
                 .setIntroduce(Introduce.newBuilder().setLanguage("java").setCode(code))
                 .build());
+    }
+
+    /** The message that asks the runtime for no more jobs. Take it before the first job, and send it at any time. */
+    public ByteString farewell() {
+        return step(Input.newBuilder().setLeave(Leave.getDefaultInstance()).build()).getFrames(0);
     }
 
     @Override

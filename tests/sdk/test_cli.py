@@ -16,7 +16,7 @@ def served(monkeypatch):
     """Runs the command with these options and gives the arguments of each worker."""
     calls = []
 
-    async def serve(*args, **options):
+    def serve(*args, **options):
         calls.append((args, options))
 
     def run(*options: str):
@@ -26,7 +26,7 @@ def served(monkeypatch):
 
     # The command puts the working directory on the import path, which must not outlive the test.
     monkeypatch.setattr(sys, "path", list(sys.path))
-    monkeypatch.setattr(cli, "serve", serve)
+    monkeypatch.setattr(cli, "serve_until_stopped", serve)
     return run
 
 

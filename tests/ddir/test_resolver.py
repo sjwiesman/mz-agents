@@ -156,11 +156,11 @@ output "versions" = latest | map((g, e) ->
 
 def test_signed_source_revisions():
     """A pure deletion advances a guard, including the last readiness retraction."""
-    from mz_workflows_runtime.engine import INPUTS, program
+    from mz_workflows_runtime.engine import INPUTS, PROGRAM
 
     async def check():
         probe = (
-            program(1)
+            PROGRAM
             + """
 output "row_versions" = latest(RowRevision(k), t) |- (k, t);
 output "source_versions" = latest(Readiness(s), t) |- (s, t);

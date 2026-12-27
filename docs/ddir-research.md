@@ -1,6 +1,6 @@
 # What can a workflow remember?
 
-**Research on the DDIR branch, December 2026.** The [installed engine](../packages/runtime/src/mz_workflows_runtime/engine.py) uses ranked matching and guarded publication. The [source-time experiments](https://github.com/sjwiesman/mz-agents/tree/c6908f9dd287ba48b75d83e41379b90a432c9355/research/ddir) are standalone. The SDK has no capture API.
+**Research on the DDIR branch, December 2026.** The [installed engine](../packages/runtime/src/mz_workflows_runtime/engine.py) finds the next job in an index and guards what it publishes. The [source-time experiments](https://github.com/sjwiesman/mz-agents/tree/c6908f9dd287ba48b75d83e41379b90a432c9355/research/ddir) are standalone. The SDK has no capture API.
 
 Imagine a freight desk willing to pay up to $5 per pallet. Every worker is busy. The price goes from $9 to $4 and back to $9.
 
@@ -93,11 +93,24 @@ Do not expose a free-standing balance mutator yet. To integrate, give standing r
 
 ## A smaller runtime
 
-### Match workers by rank
+### Find the oldest job in an index
 
-The [recursive reference](https://github.com/sjwiesman/mz-agents/blob/c6908f9dd287ba48b75d83e41379b90a432c9355/research/ddir/recursive.ddp) picks the oldest waiting owner and the lowest free slot, removes both and repeats. Neither choice changes the order of the rest. [Assignment](../packages/runtime/src/mz_workflows_runtime/ddp/program/assignment.ddp) computes two sorted prefixes and joins them by position. If two slots are free, only the first two owners can match. Every selected job keeps the same snapshot, fairness and reservation rules.
+The [recursive reference](https://github.com/sjwiesman/mz-agents/blob/c6908f9dd287ba48b75d83e41379b90a432c9355/research/ddir/recursive.ddp) picks the oldest waiting owner and the lowest free slot, removes both and repeats. Neither choice changes the order of the rest. [Assignment](../packages/runtime/src/mz_workflows_runtime/ddp/program/assignment.ddp) gets the same pairs from an index. If two slots are free, only the first two owners can match. Every selected job keeps the same snapshot, fairness and reservation rules.
 
-`reduce(limit K, ...)` bounds the prefix passed to the ranking code. The backing arrangement still stores the queue. One group orders all owners, so this is still a global decision. K is the configured listener limit, supplied as a literal at program load. A [late connection test](../tests/ddir/test_assignment.py) keeps one slot busy while the other 39 join and checks all free slots get work on that cut.
+Ranking the line with `reduce(limit K, ...)` is shorter, but the limit applies only to what the function sees. DDIR still reads and sorts the whole group for every assignment. So the index counts the jobs in ranges of arrival times, and each free worker walks down six levels to its job. The work per assignment follows from the lists on that path, at most 256 entries on every level but the top, and not from the length of the line.
+
+The table shows the time for each assignment with the matching rules alone, for one job that leaves the line and one that arrives. The jobs either arrived together or 7 ms apart.
+
+| Jobs in line | Ranked, together | Ranked, apart | Index, together | Index, apart |
+| ---: | ---: | ---: | ---: | ---: |
+| 100 | 0.7 ms | 0.7 ms | 1.3 ms | 1.3 ms |
+| 10,000 | 1.8 ms | 1.3 ms | 1.3 ms | 1.6 ms |
+| 100,000 | 13.2 ms | 7.6 ms | 1.3 ms | 1.7 ms |
+| 1,000,000 | 194 ms | 172 ms | 1.7 ms | 1.9 ms |
+
+The index has a price when many jobs arrive at once, because each of them changes six counts. A million jobs enter the ranked line in 15 to 16 seconds and the indexed one in 25 to 33. In the whole engine a run with a short line costs about 20 ms of CPU in DDIR either way, so the difference in the first row does not show.
+
+A job derives its place from its arrival time and a hash, so no counter has to number the jobs in one place. The free workers are still ranked in one group, as this is a global decision. A [late connection test](../tests/ddir/test_assignment.py) keeps one slot busy while the other 39 join and checks that all free slots get work on that cut. A random test beside it compares the pairs with a plain list.
 
 ### Keep OCC only where there is a race
 

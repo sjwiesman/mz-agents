@@ -36,17 +36,20 @@ A search prints which interesting things it reached, such as a worker that died 
 | `garbage`, `empty`, `truncate`, `repeat`, `previous` | One frame is wrong, or one too many | A bad frame |
 | `corrupt` | One field of a frame is wrong | A lie. The answers can then be wrong, and the runtime must still survive |
 | A mood | User code raises, refuses, hangs, cannot tell, returns a wrong value, answers late or kills its process. Or the provider acts after everybody has stopped waiting (`stray`) | Whatever the SDK makes of it |
+| `until` | Somebody removes a worker for good. It leaves as it does after SIGTERM, or it is killed | `Leave`, or a closed connection |
 | A switch | Somebody deploys and activates another build, or goes back to an earlier one. It can have no workers yet, or other code than its first worker | An edit |
 
 A fault strikes at the nth frame sent or received, some time after a frame is out, just before or after a provider call takes effect, or at a time. Several faults can strike in one run.
 
 ## Properties
 
-The [application](../tests/simulation/shop.py) has a path for each kind of request. Its provider writes down what really happened. The [properties](../tests/simulation/run.py) use that record, the rows and the public views. They never ask the engine what it thinks should be true. They hold at every commit, or once the faults have stopped and the work is done. Each version of the code has other prices, so an answer tells which build it is from. The docstring of `run.py` lists them.
+The [application](../tests/simulation/shop.py) has a path for each kind of request. Its provider writes down what really happened. The [properties](../tests/simulation/run.py) use that record, the rows and the public views. They never ask the engine what it thinks should be true, with one exception. To judge the [order of the jobs](../tests/simulation/line.py), the simulator reads from the dataflow which jobs are ready and which workers are free. It then keeps the line itself, as a plain dict, and compares every assignment with it. They hold at every commit, or once the faults have stopped and the work is done. Each version of the code has other prices, so an answer tells which build it is from. The docstring of `run.py` lists them.
 
 [Mutants](../tests/simulation/test_mutants.py) show that the properties can fail. Each one breaks the runtime in one way, such as sending a lost action again, and names the property that has to notice. Add one with every new rule for failures.
 
 `SOMETIMES` in `run.py` lists what a search has to come across, such as a call that takes effect after the runtime has given up on it. `random --sometimes` fails if one of them never came up, because then the search proves little.
+
+**Workers come and go.** In every third random schedule up to six more workers join at some time, and some of the workers leave. An equal one always stays, because otherwise the rest of the work would rightly wait forever. A worker that is asked to leave and has no fault of its own must end with a normal close, whether it had a job, had none, or got one that had crossed its message.
 
 A person takes part as well. They settle unknown outcomes from what the provider wrote down, and retry a row twice for each cause: the kind of the failure, the function and the build.
 
@@ -60,7 +63,7 @@ If you find a bug in another way, such as by reading the dataflow, first change 
 
 ## Limits
 
-The simulator trusts its [model of Materialize](../tests/simulation/materialize.py). It has no real sockets, no process death and no Java or TypeScript workers. A [check with real processes](../tests/conformance/embedded/README.md#kill-and-freeze-workers) covers those with a few chosen faults, and the engine tests cover the real database.
+The simulator trusts its [model of Materialize](../tests/simulation/materialize.py). It has no real sockets, no process death and no Java or TypeScript workers. A [check with real processes](../tests/conformance/embedded/README.md#kill-freeze-and-stop-workers) covers those with a few chosen faults and one graceful stop, and the engine tests cover the real database.
 
 ## Where it runs
 

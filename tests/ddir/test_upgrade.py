@@ -164,6 +164,49 @@ def test_who_may_serve():
     asyncio.run(run())
 
 
+def test_a_worker_that_leaves_ends_its_action_and_makes_room():
+    async def run():
+        acting, answer, sent = asyncio.Event(), asyncio.Event(), []
+        app = App("shop")
+        source = app.view("app.orders", "id", Order)
+
+        @app.action(key="order")
+        async def ship(parcel: Parcel) -> str:
+            sent.append(parcel.order)
+            acting.set()
+            await answer.wait()
+            return "sent"
+
+        @app.workflow(over=source, commit=[ship])
+        async def fulfil(ctx: Ctx, order: Order) -> str:
+            return await ctx.commit(ship, Parcel(order=order.id))
+
+        # There is room for one worker.
+        async with sandbox(app, setup) as demo, asyncio.timeout(60):
+            await acting.wait()
+            await demo.stop()
+            await until(demo, "SELECT owner FROM unknown_outcomes", [("fulfil:A",)])
+            acting.clear()
+            demo.db.execute("INSERT INTO app.orders (id, zone) VALUES ('B', 'North')")
+            stop = asyncio.Event()
+            old = asyncio.create_task(serve(app, demo.address, stop=stop))
+            await acting.wait()
+            stop.set()
+            await ready(demo, app.fingerprint, 0)
+            async with serving(app, demo.address):
+                await ready(demo, app.fingerprint)
+                assert not old.done()
+                answer.set()
+                # It returns, because the runtime closed the connection normally.
+                await old
+                await until(demo, "SELECT owner, value FROM workflow_outputs", [("fulfil:B", "sent")])
+                # Only the worker that was cancelled left a doubt.
+                assert demo.rows("SELECT owner FROM unknown_outcomes") == [("fulfil:A",)]
+                assert sent == ["A", "B"]
+
+    asyncio.run(run())
+
+
 def test_a_build_that_cannot_take_over_is_refused():
     def renamed(target: type, shelf: bool = True) -> App:
         app = App("other")

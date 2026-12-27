@@ -21,7 +21,7 @@ from websockets.exceptions import ConnectionClosed
 
 from .bridge import cuts, insert
 from .deployment import installed
-from .engine import INPUTS, Claim, Close, Effect, Engine, Fence, Publish, Send, Settled, program
+from .engine import INPUTS, PROGRAM, Claim, Close, Effect, Engine, Fence, Publish, Send, Settled
 from .journal import Boot, Connected, Disconnected, Entry, Fenced, Idle, Received, writer
 from .prefix import connect
 from .registry import Deployed, load
@@ -191,9 +191,13 @@ async def speak(socket: ServerConnection, frames: asyncio.Queue[Send | Close]):
         while isinstance(effect := await frames.get(), Send):
             await socket.send(effect.data)
         # The protocol has room for 123 bytes.
-        await socket.close(1008, effect.reason.encode()[:123].decode(errors="ignore"))
+        await socket.close(effect.code, effect.reason.encode()[:123].decode(errors="ignore"))
     except ConnectionClosed:
         pass  # The reader reports it.
+
+
+# The most workers of one build that can be connected at once, unless somebody chooses another number.
+WORKERS = 256
 
 
 @asynccontextmanager
@@ -203,7 +207,7 @@ async def listen(
     port: int = 0,
     *,
     timeout: float = 30,
-    workers: int = 1,
+    workers: int = WORKERS,
     dataflow_workers: int = 1,
     drain: Drain | None = None,
     allow_repeats: bool = False,
@@ -274,7 +278,7 @@ async def listen(
 
     async with (
         await connect(db_url) as mirror,
-        server(program(workers), INPUTS, dataflow_workers) as db,
+        server(PROGRAM, INPUTS, dataflow_workers) as db,
         asyncio.TaskGroup() as tasks,
     ):
         if drain is not None:

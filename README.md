@@ -18,7 +18,7 @@ Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-a
 | --- | --- | --- |
 | Who chooses work | A subscription hints at a job. Python opens a new transaction and reads the work again. | [Assignment](packages/runtime/src/mz_workflows_runtime/ddp/program/assignment.ddp) pairs a free slot with a current driver. Its output time is the snapshot pin. Queued demand has no pin yet. |
 | What `read_at` means | A Materialize read timestamp pins the worker's transaction. | The Materialize timestamp of the assignment is both `ctx.read_at` and the DDIR `as-of` pin. |
-| Who goes first | Dispatch follows the subscription queue. | DDIR pairs the oldest waiting owners with free slots by rank. The listener’s worker limit bounds both sorted lists. An immediate retry goes to the back. Tickets within a reply batch follow arrival order. |
+| Who goes first | Dispatch follows the subscription queue. | DDIR finds the oldest waiting owners in an index of counts, without reading the rest of the line. An immediate retry goes to the back. Tickets within a reply batch follow arrival order. |
 | How results commit | A relay writes timestamps back to tables. SQL resolves the surviving prefix and maintenance copies checkpoints. | Only one assignment can write an owner. DDIR joins each finish to its original assignment and checks the [ordered facts](packages/runtime/src/mz_workflows_runtime/ddp/program/validation.ddp). [Source guards](packages/runtime/src/mz_workflows_runtime/ddp/program/resolver.ddp) reject permanent proposals that read an input changed after assignment, including in the closing cut. [Admission](packages/runtime/src/mz_workflows_runtime/ddp/program/admission.ddp) settles competing business keys and claims. |
 | How a caller follows a repair | A repair writes new parent proofs with new child IDs. | An edge holds the scoped question and the exact answer consumed. When a child returns the same answer, DDIR revalidates the edge directly. |
 | How state expires | Maintenance deletes obsolete engine records in Materialize. | [Proofs and witnesses](packages/runtime/src/mz_workflows_runtime/ddp/program/nodes.ddp) are replaced in the dataflow. The runtime trims lookup history through the oldest outstanding pin. |
@@ -35,7 +35,7 @@ Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-a
 | How workers disconnect | A slot can be reused after a disconnect. | A slot lasts for one connection. Workers can come and go, and [a lost job runs again](#when-code-or-a-worker-fails). Run one uninterrupted runtime. |
 | What SQL readers see | Input and output views share one Materialize timeline. | A [bridge](packages/runtime/src/mz_workflows_runtime/bridge.py) publishes each epoch's changed answers atomically. A SQL query can see newer inputs alongside older workflow answers. |
 
-**Installing the typed runtime.** Upgrade workers and the listener together for [protocol v6](docs/protocol.md). `mz-workflows-sdk build` turns an app into an artifact, a file with every declaration and no code. The engine in `mz_workflows_runtime` works from that artifact and never imports the SDK or your modules. From Python, call `install(db, app.build_artifact())` from `mz_workflows_runtime.deployment`. Use a fresh scratch database for the [typed projections and mirror](docs/plans/2026-12-17-ddir-runtime-boundary.md#implementation-boundary). Earlier schemas have different columns. Application values stay JSON. The same DDP program handles every deployment.
+**Installing the typed runtime.** Upgrade workers and the listener together for [protocol v7](docs/protocol.md). `mz-workflows-sdk build` turns an app into an artifact, a file with every declaration and no code. The engine in `mz_workflows_runtime` works from that artifact and never imports the SDK or your modules. From Python, call `install(db, app.build_artifact())` from `mz_workflows_runtime.deployment`. Use a fresh scratch database for the [typed projections and mirror](docs/plans/2026-12-17-ddir-runtime-boundary.md#implementation-boundary). Earlier schemas have different columns. Application values stay JSON. The same DDP program handles every deployment.
 
 **How time advances.** The [bridge](packages/runtime/src/mz_workflows_runtime/bridge.py) sends application changes at their Materialize timestamps. `SUBSCRIBE WITH (PROGRESS)` advances the DDIR frontier even on idle inputs. A single advance can close many milliseconds. For example, when progress jumps from 1000 to 2001, a [timer](packages/runtime/src/mz_workflows_runtime/ddp/program/graph.ddp) due at 1500 can assign an available worker at 1500. The worker keeps that pin even if its first fetch arrives after 2000. A reply must wait for a fresh closed cut. This can add latency when subscription progress is infrequent. See [the timing rules](formal/MODEL.md#native-source-time).
 
@@ -684,6 +684,7 @@ A person can still settle it. A `refusal` that you write while the engine is sen
 One bad row does not stop the others.
 
 - **An error in workflow code** ends that call. The same rows would raise it again, so the engine waits until one of them changes.
+- **A worker that you stop** [finishes its job first](#stop-a-worker), so nothing runs twice and no outcome is unknown.
 - **A lost worker** costs nothing but time. Its row runs again on another worker after a second. A row that has lost three workers in a row is left alone until its input changes.
 - **An observable that raises, times out or returns a wrong value** is asked three times in about eleven seconds. Raise `Retryable` in an action for the same treatment, but only if nothing has happened yet.
 - **An undo that is refused** leaves the hold where it is. The row can still finish and have a valid answer.
@@ -851,7 +852,7 @@ uv run mz-workflows run
 uv run mz-workflows-sdk serve my_app:app
 ```
 
-Use `mz-workflows run --workers 4` and start four `serve` processes to overlap work for different owners. The default limit is one, and it counts for each build. A worker that ends can be replaced at any time. One database serves [one session](docs/protocol.md#sessions). A second `run` refuses to start, because it would repeat completed actions. With `--journal FILE` the runtime records its input, and `mz-workflows replay FILE` [repeats the session](docs/protocol.md#one-ordered-input) without a database. All workers share [one ordering stream and one dispatch stream](docs/protocol.md#worker-concurrency). Application input views may already contain rows.
+Start more `serve` processes to overlap work for different owners. Workers can come and go at any time, and a new one gets the oldest waiting job. Up to 256 workers of each build can be connected at once. `mz-workflows run --workers N` changes that limit. [Stop a worker](#stop-a-worker) with SIGTERM or Ctrl+C. One database serves [one session](docs/protocol.md#sessions). A second `run` refuses to start, because it would repeat completed actions. With `--journal FILE` the runtime records its input, and `mz-workflows replay FILE` [repeats the session](docs/protocol.md#one-ordered-input) without a database. All workers share [one ordering stream and one dispatch stream](docs/protocol.md#worker-concurrency). Application input views may already contain rows.
 
 Workers never connect to Materialize. The installer, runtime and any trusted application writer need database access. The worker dials `ws://127.0.0.1:8888/connect` and must have the fingerprint of an installed or deployed artifact, which `build` prints. Doc comments are not part of the artifact, except the text an agent's model reads: tool docstrings and the output schema. Use a trusted local worker. The protocol verifies references to supplied values. It cannot prove arbitrary Python is deterministic. Row fetches resume the current stack. New snapshots can run a function again. Keep workflow bodies and computes free of I/O, ambient state and side effects. Only action and observation handlers contact providers. Bind all compute inputs explicitly.
 
@@ -865,6 +866,14 @@ Duplicate keys block the affected key. A null key blocks the projection. Supply 
 
 To reclaim superseded output mirror rows, run `uv run mz-workflows maintain --limit 128`. Run **one maintainer per installation**. It retires up to that many rows in each batch until none are left. With `enable_repeat_row` enabled, the command writes exact negative copies of the retired rows. Otherwise it deletes them by key and epoch. Only the local setup script changes this system flag. Keep the database for the lifetime of its commitments and seals.
 
+### Stop a worker
+
+Send SIGTERM to a `serve` process, or press Ctrl+C. The worker tells the runtime that it wants no more jobs. It finishes the one it has, and that counts as always. Then the runtime closes the connection and the process exits with status 0. A second signal stops it at once, like a crash.
+
+You can remove workers at any time this way, for example to scale down or to replace a container. Give the process longer to stop than its longest job. An action has 5 seconds more than its declared timeout, and an evaluation has the `--timeout` of the runtime. If the process is killed first, the row runs again, and an action that was under way can have an unknown outcome.
+
+In your own entry file call `serve_until_stopped(app, url)` from `mz_workflows.sdk.worker` in Python, `worker.runUntilStopped()` in Java or `serveUntilStopped(app, artifact, address)` in TypeScript. If your program handles signals itself, set the event `stop` of `serve`, call `worker.stop()` or abort the signal `stop` in the options of `serve`.
+
 ### Deploy new code
 
 Leave the runtime running. It keeps receipts and holds in memory, and new code takes over in place.
@@ -876,7 +885,7 @@ uv run mz-workflows-sdk serve my_app:app     # a worker with the new code, besid
 uv run mz-workflows activate <fingerprint>   # waits for that worker, then switches
 ```
 
-Then stop the old workers. To go back, activate the old fingerprint while one of its workers runs. `SELECT * FROM mw.builds` lists every build, whether it is active and how many workers it has.
+Then [stop the old workers](#stop-a-worker). To go back, activate the old fingerprint while one of its workers runs. `SELECT * FROM mw.builds` lists every build, whether it is active and how many workers it has.
 
 The switch happens for all rows at one moment. From then on only workers of the active build get jobs.
 

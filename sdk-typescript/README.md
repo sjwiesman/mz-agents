@@ -64,7 +64,7 @@ A handle belongs to the invocation that declared it. Its `outcome()` reports wha
 
 ## Run or test a worker
 
-For a command-line entry point, call `await runCommandLine(definition, () => worker)`. The `build --out app.pb` command writes the artifact and prints its fingerprint. The `serve --connect ws://127.0.0.1:8888/connect --call-budget 16` command binds handlers and starts the worker. Add `--code` to replace the hash of the handlers with [an ID of your own](../README.md#deploy-new-code), such as a commit. `serve` runs provider startup hooks before connecting. Use `runWorker` for a custom connection.
+For a command-line entry point, call `await runCommandLine(definition, () => worker)`. The `build --out app.pb` command writes the artifact and prints its fingerprint. The `serve --connect ws://127.0.0.1:8888/connect --call-budget 16` command binds handlers and starts the worker. Add `--code` to replace the hash of the handlers with [an ID of your own](../README.md#deploy-new-code), such as a commit. `serve` runs provider startup hooks before connecting. The first SIGTERM or Ctrl+C lets the current job finish. In your own entry file `serveUntilStopped` does the same. Use `runWorker` for a custom connection.
 
 For local tests import the separate testing entry point. It runs the worker and Wasm session with scripted answers, skips provider startup and requires no database. To exercise a provider itself, use the kit’s `apply`, `update`, `undo`, `lookup`, `compensate` or `observe` method.
 

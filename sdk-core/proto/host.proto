@@ -93,6 +93,7 @@ message Input {
     LeaveTool leave_tool = 19;
     Fail fail = 21;
     Introduce introduce = 22;
+    Leave leave = 23;
   }
 }
 
@@ -105,6 +106,12 @@ message Introduce {
   // Equal for equal code, and so for every worker of one deployment. Empty if the host cannot tell.
   string code = 2;
 }
+
+// Ask for the frame that tells the runtime to give this worker no more jobs. Only valid after Idle, and it
+// changes nothing. The host asks for it before the first job and keeps it. It can then send the frame at any
+// time after the hello, once, even while a callback has control. It goes on as before until the runtime
+// closes the connection.
+message Leave {}
 
 // Read a row at the timestamp of the assignment.
 message Read {

@@ -10,7 +10,7 @@ from mz_workflows import App, Ctx, EffectFailed
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_runtime.codec import Update
-from mz_workflows_runtime.engine import INPUTS, LOOKUPS, program
+from mz_workflows_runtime.engine import INPUTS, LOOKUPS, PROGRAM
 from mz_workflows_runtime.evidence import Policy
 from mz_workflows_runtime.inputs import COMMIT, OBSERVE, WaitGroup
 from mz_workflows_runtime.registration import registration
@@ -23,7 +23,7 @@ from tests.rules import request
 # Success and refusal records enter through the same visibility rules as
 # provider replies. Their times can advance independently of the worker.
 PROBE = (
-    program(1).replace(
+    PROGRAM.replace(
         "let settled = external + local_records;",
         """
 let injected = input "inject_record" : (Text, (Owner, int, Text, Text, int, Text, int));
@@ -54,7 +54,7 @@ def test_single_program_interleaved_reads():
         return rate.price
 
     async def run():
-        async with server(program(2), INPUTS) as db:
+        async with server(PROGRAM, INPUTS) as db:
             key = ("app.rates", "west")
             await db.advance(
                 [*registration(load(app.build_artifact()), "test", 30), ("rows", Update(key, '{"price":4}'))], 10
@@ -225,7 +225,7 @@ def test_invalid_group_never_publishes(damage):
 
     async def run():
         job = pb.Invoke(fn="work", owner="work:1", args='{"boxes":1,"zone":"west"}')
-        async with server(program(1), INPUTS) as db:
+        async with server(PROGRAM, INPUTS) as db:
             await db.advance()
             relay = Relay(app, job, db=db)
             await relay.run()
@@ -339,7 +339,7 @@ def test_step_and_reactive_call_at_stalled_pin(warm):
     job = pb.Invoke(fn="work", owner="work:1", args='{"boxes":1,"zone":"west"}')
 
     async def run():
-        async with server(program(1), INPUTS) as db:
+        async with server(PROGRAM, INPUTS) as db:
             rate_row = ("rows", Update(("app.rates", "west"), '{"price":4}'))
             deployed = load(app.build_artifact())
             worker = ("workers", Update(1, deployed.fingerprint))

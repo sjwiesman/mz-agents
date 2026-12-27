@@ -66,7 +66,8 @@ A first binding can open an artifact that another SDK built, and add declaration
 2. After each output, send all `frames` in order. Then do what `transfer` says. The [table of transfers](../sdk-core/proto/README.md#drive-a-session) has the next input for each.
 3. Pass each binary message to the core whole, as `Input.frame`. Accept messages up to 8 MiB.
 4. Return from the native call before you run a callback or wait for anything. The core never calls the host.
-5. Close the session once, on every path.
+5. Take the frame of `leave` before the first job. When the user stops the worker, send it once between two other messages and go on. The runtime closes the connection normally when the last job is done.
+6. Close the session once, on every path.
 
 A session runs one job at a time. For parallel work open more connections, each with a session of its own. A slot lasts for one connection, and there is no reconnection.
 

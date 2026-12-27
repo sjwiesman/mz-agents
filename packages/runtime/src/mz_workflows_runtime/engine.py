@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 
 from mz_workflows_contracts import ContractError
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
-from mz_workflows_contracts.protocol.session import VERSION, ProtocolError, decode, reply
+from mz_workflows_contracts.protocol.session import LEAVE, VERSION, ProtocolError, decode, reply
 from mz_workflows_contracts.values import digest
 
 from .bridge import Cut, mirror_rows, storable
@@ -111,7 +111,7 @@ INPUTS = (
     "use",
     "workers",
 )
-_TEMPLATE = source(*DEFINITIONS, *(f"program/{part}" for part in PARTS))
+PROGRAM = source(*DEFINITIONS, *(f"program/{part}" for part in PARTS))
 
 # The engine follows changes to the tails. Workers ask point questions against the lookups,
 # sometimes long after the engine has moved on. That difference determines how much history each
@@ -141,13 +141,6 @@ ASSIGNMENT = (int, int)
 EVALUATION = ((str, str), (str, str))
 
 
-def program(workers: int) -> str:
-    """Bound both sorted prefixes by the number of workers that can be connected at once."""
-    if workers < 1:
-        raise ValueError("workers must be positive")
-    return _TEMPLATE.replace("limit WORKERS,", f"limit {workers},")
-
-
 @dataclass(frozen=True)
 class Claim:
     """Record in the database that this session has a worker. Nothing else happens before that is done."""
@@ -163,8 +156,11 @@ class Send:
 
 @dataclass(frozen=True)
 class Close:
+    """Close a connection. The code is that of a WebSocket, where 1000 is a normal end and 1008 a refusal."""
+
     socket: int
     reason: str
+    code: int = 1008
 
 
 @dataclass(frozen=True)
@@ -206,6 +202,9 @@ class Worker:
 
     epoch stays set from the assignment until the cut that accepts the reply. exchange ends earlier, with the
     last frame. A closed worker keeps its slot here until its job is settled. The number never comes back.
+
+    A leaving worker gets no new job, and everything it still says counts. Its connection stays open until the
+    dataflow has given up the slot and no job is left.
     """
 
     number: int
@@ -214,6 +213,7 @@ class Worker:
     epoch: int | None = None
     exchange: Stream | Call | None = None
     closed: bool = False
+    leaving: bool = False
     # The dataflow has given up the slot.
     retired: bool = False
 
@@ -373,8 +373,14 @@ class Engine:
         match self.sockets[socket]:
             case None:
                 await self.hello(socket, data)
+            case Greeting() if data == LEAVE:
+                await self.part(socket)
             case Greeting():
                 await self.reject(socket, "a worker spoke out of turn")
+            case Worker() as worker if data == LEAVE:
+                if not worker.leaving:
+                    worker.leaving = True
+                    await self.queue(Slot(worker.number, worker.deployed.fingerprint, open=False))
             case Worker() as worker:
                 try:
                     await self.hear(worker, data)
@@ -435,7 +441,12 @@ class Engine:
         elif greeting.code and self.sources.setdefault(source, greeting.code) != greeting.code:
             await self.reject(socket, f"another worker runs other code as build {build[:12]}, so change the build")
         elif (
-            sum(isinstance(w, Worker) and w.deployed.fingerprint == build for w in self.sockets.values()) >= self.limit
+            # A worker that leaves makes room for the one that replaces it.
+            sum(
+                isinstance(w, Worker) and w.deployed.fingerprint == build and not w.leaving
+                for w in self.sockets.values()
+            )
+            >= self.limit
         ):
             await self.reject(socket, "no slot is free")
         else:
@@ -451,6 +462,11 @@ class Engine:
         del self.sockets[socket]
         await self.emit(Close(socket, reason))
 
+    async def part(self, socket: int):
+        """Close the connection of a worker that wanted to leave and has nothing left to do."""
+        del self.sockets[socket]
+        await self.emit(Close(socket, "goodbye", 1000))
+
     async def expel(self, worker: Worker, reason: str):
         log.warning("Worker %s loses its connection: %s", worker.number, reason)
         await self.reject(worker.socket, reason)
@@ -459,7 +475,8 @@ class Engine:
     async def lose(self, worker: Worker, reason: str):
         """The session is over. Nothing that its worker still says or does counts."""
         worker.closed = True
-        await self.queue(Slot(worker.number, worker.deployed.fingerprint, open=False))
+        if not worker.leaving:
+            await self.queue(Slot(worker.number, worker.deployed.fingerprint, open=False))
         match worker.exchange:
             case Stream() as stream:
                 # The rows that it has read are evidence of what went wrong.
@@ -530,6 +547,11 @@ class Engine:
             if history or rows:
                 self.published += 1
                 await self.emit(Publish(stamp, rows, history))
+        for worker in self.slots.values():
+            # A job can still have reached the worker in the cut before the one that retired its slot.
+            if worker.leaving and worker.retired and worker.epoch is None and not worker.closed:
+                worker.closed = True
+                await self.part(worker.socket)
         self.slots = {n: w for n, w in self.slots.items() if not w.retired or w.epoch is not None}
         pins = [worker.epoch for worker in self.slots.values() if worker.epoch is not None]
         if not news and not pins and self.slots:

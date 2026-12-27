@@ -988,6 +988,30 @@ async function closingServer(t: TestContext, code: number): Promise<{ address: s
   return state;
 }
 
+test("a worker that stops finishes its job and the one on its way", async () => {
+  const stop = new AbortController();
+  const peer = new Peer(invoke("ship"), invoke("ship"));
+  const app = shippingWith({
+    ship: async () => {
+      // Only the first abort says goodbye.
+      stop.abort();
+      return "stays";
+    },
+  });
+  await runToClose(shipping, app, peer, { stop: stop.signal });
+  const messages = peer.sent.map((frame) => frame.message);
+  assert.deepEqual(messages, ["hello", "leave", "batch", "finish", "batch", "finish"]);
+});
+
+test("a worker that is stopped before it connects says so after its hello", async () => {
+  const peer = new Peer();
+  await runToClose(shipping, shippingWith(), peer, { stop: AbortSignal.abort() });
+  assert.deepEqual(
+    peer.sent.map((frame) => frame.message),
+    ["hello", "leave"],
+  );
+});
+
 test("serve resolves after a normal close and rejects after any other", async (t) => {
   const { artifact } = shipping.build();
   for (const code of [1000, 1001]) {

@@ -42,6 +42,8 @@ Send all `frames` in order, then act on `transfer`.
 
 `introduce` is valid before the first `frame`. Its output has a `Hello` with the language and a digest of the code of this worker. Send it instead of the one from `open`. Give equal code an equal digest in every process, and leave it empty if you cannot tell.
 
+`leave` is valid after `Idle` and changes nothing. Its output has the frame that asks the runtime for no more jobs. Take it before the first job and keep it. To stop the worker, send it once, at any time after the hello and also during a job. Go on as before until the runtime closes the connection normally.
+
 `abort` is valid in every state before `Closed`. A step after `Closed` returns the same `Closed` without frames.
 
 In this trace `support` asks `quote` the same question twice.
