@@ -100,6 +100,15 @@ def test_a_failing_row_keeps_what_it_held(then):
     assert kept == ({"x": 2} if then == "fails" else {})
 
 
+def test_a_refused_undo_leaves_the_answer_alone():
+    """The order now asks for a price and gets it. The shelf that it had stays, and somebody has to look at it."""
+    edits = (price(3), stock(3), order("x", "hold", 2), order("x", "price", at=400))
+    result, seen = failures(Schedule(edits, moods=(Mood("undo reserve", "x", "refuse"),)))
+    assert not result.broken
+    assert {kind for _, kind, _ in seen} == {"refused"}
+    assert result.answers[("fulfil", "x")] == "3"
+
+
 @pytest.mark.parametrize("kind,answer", [("ship", "van for x"), ("mail", "letter for x")])
 def test_a_request_can_land_after_everybody_gave_up(kind, answer):
     """The handler times out and the outcome is unknown. Then the van goes out after all, and only once."""

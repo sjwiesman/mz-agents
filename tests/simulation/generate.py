@@ -139,6 +139,9 @@ def scenario(seed: int) -> Schedule:
         at, sku = rng.randrange(1, span), rng.choice(skus)
         path, key = rng.choice(keys)
         change = rng.choice(["price", "price", "bug", "poison", "stock", "delete", "kind"])
+        if change in ("delete", "kind"):
+            # A withdrawal says more once the order has done something.
+            at += next((edit.at for edit in edits if edit.key == key), 0)
         match change:
             case "price":
                 edits.append(price(rng.randint(1, 5), sku, at))
@@ -152,8 +155,10 @@ def scenario(seed: int) -> Schedule:
                 edits.append(Edit(at, "app.orders", key))
                 gone.add(key)
             case "kind" if path not in ("trip", "claim"):
-                edits.append(order(key, rng.choice(["price", "fee", "hold"]), 1, sku, at))
-                gone.add(key)
+                kind = rng.choice(["price", "fee", "hold"])
+                edits.append(order(key, kind, 1, sku, at))
+                if kind != "hold":
+                    gone.add(key)
     workers = rng.randint(1, 3)
     faults: list[Fault] = []
     actions = rng.sample(["kill", "cut", "stall", *FRAME], rng.randint(0, 3))
@@ -176,9 +181,11 @@ def scenario(seed: int) -> Schedule:
     moods: list[Mood] = []
     for path, key in keys:
         # Only an order that no longer needs its hold can show what a failing undo does.
-        undo = path == "hold" and key in gone and rng.random() < 0.3
+        undo = path == "hold" and key in gone and rng.random() < 0.6
         if undo or (rng.random() < 0.15 and path in SITES):
-            site, how = rng.choice([s for s in SITES[path] if s[0] == "undo reserve"] if undo else SITES[path])
+            site, how = rng.choice(SITES[path])
+            if undo:
+                site, how = rng.choice([("undo reserve", "refuse"), *(s for s in SITES["hold"] if "undo" in s[0])])
             moods.append(Mood(site, rng.choice(skus) if site == "fee" else key, how, rng.choice([1, 1, 2, 0])))
     plan = Schedule(
         tuple(sorted(edits, key=lambda edit: edit.at)),

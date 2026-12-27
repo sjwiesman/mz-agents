@@ -395,7 +395,8 @@ class World:
         unknown = self.db.unknown()
         blocked = {row["owner"] for row in unknown.values()}
         answers = self.db.outputs()
-        failed = {tuple(failure["owner"]) for failure in self.db.failures()}
+        # A refused undo is about a hold that nobody wants any more. The row has its answer all the same.
+        failed = {tuple(failure["owner"]) for failure in self.db.failures() if failure["kind"] != "refused"}
         for key, right in expected(tables, self.schedule.moods, code, self.provider.told).items():
             if f"fulfil:{key}" in blocked:
                 continue

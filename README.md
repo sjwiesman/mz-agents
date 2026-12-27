@@ -686,7 +686,7 @@ One bad row does not stop the others.
 - **An error in workflow code** ends that call. The same rows would raise it again, so the engine waits until one of them changes.
 - **A lost worker** costs nothing but time. Its row runs again on another worker after a second. A row that has lost three workers in a row is left alone until its input changes.
 - **An observable that raises, times out or returns a wrong value** is asked three times in about eleven seconds. Raise `Retryable` in an action for the same treatment, but only if nothing has happened yet.
-- **An undo that is refused** leaves the hold where it is.
+- **An undo that is refused** leaves the hold where it is. The row can still finish and have a valid answer.
 - **Holds stay while a row fails**, even if the row has changed and no longer needs them. Only a run that finishes says what to keep. Delete the row to release them at once.
 
 ```sql
