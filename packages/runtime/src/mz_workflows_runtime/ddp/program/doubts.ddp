@@ -56,10 +56,15 @@ let new_doubts = unclear_orders | map((id, v) -> ((), (id, v)))
 -- So a no counts at the time it is written, and only if no repeat is under way
 -- then. Otherwise the doubt stays open, and the person has to look again. A yes
 -- cannot become wrong, because a repeat of what exists changes nothing.
+--
+-- A person can also take a no back. That row has a count of -1 in its last cut.
+-- distinct would keep it as if it had just been written, so the reduce looks at
+-- the sign.
 let by_hand = input "by_hand" : (Text, (int, Text));
 let by_hand_at = by_hand | lift;
 let by_hand_new = by_hand_at - (by_hand_at | delay((_, (_, (t))) -> ((t, 1) add)))
-    | distinct | map((op, (v, (t))) -> (op, (v, t)));
+    | reduce((_, rows) -> rows map ((row, n) -> ((n, 0) gt, (row, 1))) filter)
+    | map((op, (v, (t))) -> (op, (v, t)));
 let repeatable = doubts | map((_, d : Doubt) -> (d.offer.request.name, d.operation))
     | join(resends, (_, (op, _)) -> (op, ()));
 let under_way = authorized

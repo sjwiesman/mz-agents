@@ -46,6 +46,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
@@ -73,6 +74,10 @@ final class Session {
     private static final System.Logger LOG = System.getLogger(Session.class.getName());
     private static final String LIBRARY = Session.class.getPackageName() + ".";
 
+    /** Virtual threads share a few cores, so a handler that computes would hold up those of other workers. */
+    private static final ThreadFactory HANDLERS =
+            Thread.ofPlatform().daemon().name("mz-workflows-handler").factory();
+
     /** On the thread of an action handler, the thread of its session. That one waits for the handler. */
     static final ThreadLocal<Thread> SERVED = new ThreadLocal<>();
 
@@ -98,6 +103,9 @@ final class Session {
 
     /** Has one thread for each run of an action handler. */
     private ExecutorService handlers;
+
+    /** Whether there is a job. */
+    private boolean working;
 
     /** No step follows once this is set. */
     private boolean over;
@@ -159,7 +167,7 @@ final class Session {
      */
     void run() throws IOException {
         owner = Thread.currentThread();
-        try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
+        try (var threads = Executors.newThreadPerTaskExecutor(HANDLERS)) {
             handlers = threads;
             Output output = deliver(core.opened());
             while (true) {
@@ -169,6 +177,8 @@ final class Session {
                         if (frame == null) {
                             throw end(Abort.Reason.REASON_CANCELLED, null);
                         }
+                        working = true;
+                        transport.working(true);
                         yield step(callBudget == null
                                 ? frame(frame)
                                 : frame(frame).toBuilder().setCallBudget(callBudget).build());
@@ -597,6 +607,12 @@ final class Session {
         if (output.hasClosed()) {
             over = true;
             failure = closed(output.getClosed());
+        }
+        if (working && output.hasIdle()) {
+            // The peer can close the connection as soon as it has the last frame. Whoever hears of the end only
+            // after that would take the job for an interrupted one.
+            working = false;
+            transport.working(false);
         }
         try {
             for (ByteString frame : output.getFramesList()) {

@@ -29,9 +29,9 @@ final class WorkerTest {
 
     static void register(Tests tests) {
         tests.test("a worker takes numbers, decimals and timestamps", WorkerTest::scalars);
-        tests.test("a worker needs an application and an endpoint", WorkerTest::incomplete);
-        tests.test("a closed worker does not connect", WorkerTest::closed);
-        tests.test("a worker that was stopped before it ran does not connect", WorkerTest::stopped);
+        tests.test("a process needs an application, an endpoint and workers", WorkerTest::incomplete);
+        tests.test("a closed process does not connect", WorkerTest::closed);
+        tests.test("a process that was stopped before it ran does not connect", WorkerTest::stopped);
         if (System.getProperty(NativeCore.LIBRARY) == null) {
             System.out.println("skip  the native core, because sdk-core has no release build");
         } else {
@@ -48,26 +48,32 @@ final class WorkerTest {
         var app = Application.builder(ApplicationDefinition.of("b", price));
         app.bind(price).handle((_, _) -> BigDecimal.ONE);
         app.bind(weigh).apply((_, _) -> 1.5);
-        Worker.create(app.build(), INVALID, NOWHERE).close();
+        WorkerProcess.create(app.build(), INVALID, NOWHERE).close();
     }
 
     private static void incomplete() {
         var type = NullPointerException.class;
-        fails(type, "app", () -> Worker.create(null, INVALID, NOWHERE));
-        fails(type, "endpoint", () -> Worker.create(Traces.application(), INVALID, null));
+        fails(type, "app", () -> WorkerProcess.create(null, INVALID, NOWHERE));
+        fails(type, "endpoint", () -> WorkerProcess.create(Traces.application(), INVALID, null));
+        for (int invalid : new int[] {0, 1025}) {
+            fails(
+                    IllegalArgumentException.class,
+                    "from 1 to 1024",
+                    () -> WorkerProcess.create(Traces.application(), INVALID, NOWHERE, invalid));
+        }
     }
 
     private static void closed() throws Exception {
-        var worker = Worker.create(Traces.application(), INVALID, NOWHERE);
-        worker.close();
-        worker.close();
-        worker.run();
+        var process = WorkerProcess.create(Traces.application(), INVALID, NOWHERE);
+        process.close();
+        process.close();
+        process.run();
     }
 
     private static void stopped() throws Exception {
-        var worker = Worker.create(Traces.application(), INVALID, NOWHERE);
-        worker.stop();
-        worker.run();
+        var process = WorkerProcess.create(Traces.application(), INVALID, NOWHERE);
+        process.stop();
+        process.run();
     }
 
     private static void leaving() throws Exception {
@@ -102,9 +108,9 @@ final class WorkerTest {
             equal(Closed.Code.CODE_INVALID_ARTIFACT, core.opened().getClosed().getCode());
             fails(IllegalStateException.class, "status 1", () -> core.step(Input.getDefaultInstance()));
         }
-        var worker = Worker.create(Traces.application(), INVALID, NOWHERE);
-        fails(IllegalStateException.class, "CODE_INVALID_ARTIFACT", worker::run);
-        fails(IllegalStateException.class, "runs once", worker::run);
+        var process = WorkerProcess.create(Traces.application(), INVALID, NOWHERE);
+        fails(IllegalStateException.class, "CODE_INVALID_ARTIFACT", process::run);
+        fails(IllegalStateException.class, "runs once", process::run);
     }
 
     private static void built() throws Exception {

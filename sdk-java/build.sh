@@ -31,7 +31,7 @@ once() {
     if [[ -d "$out" ]]; then rm -rf "$part"; else mv "$part" "$out"; fi
 }
 
-fetch() { mvn -q -B dependency:copy-dependencies -DincludeScope=runtime -DoutputDirectory="$PWD/$1"; }
+fetch() { mvn -q -B org.apache.maven.plugins:maven-dependency-plugin:3.7.0:copy-dependencies -DincludeScope=runtime -DoutputDirectory="$PWD/$1"; }
 
 compile() {
     local out="$1"

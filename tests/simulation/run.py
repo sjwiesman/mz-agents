@@ -6,7 +6,10 @@ always
   stable         a decision never changes
   in stock       the balance never exceeds the most there ever was
   right then     an answer is right for the rows and the build at the moment that it is from
-  in order       a free worker takes the job that has waited longest
+  in order       the job that has waited longest goes to the process that runs the fewest
+  alone          a job that was in two dying processes in a row runs alone, and no other job does
+  own fault      a job is given up for three losses that were its own, or for one of a process that it had alone
+  connected      a process that reads keeps its connection, however slow that is
 once the faults stop
   progress       every row reaches an answer, a visible failure or an unknown outcome
   same end       answers equal those of the final rows, whatever happened on the way
@@ -27,11 +30,11 @@ from typing import Any
 from unittest.mock import patch
 from uuid import UUID
 
-from mz_workflows.sdk import worker
-from mz_workflows_runtime import listener
+from mz_workflows.sdk import process
+from mz_workflows_runtime import connections, listener
 from mz_workflows_runtime.bridge import Cut
 from mz_workflows_runtime.engine import Engine
-from mz_workflows_runtime.inputs import Lost, Slot
+from mz_workflows_runtime.inputs import ANSWERED, Completion, Greeting, Lost, Settlement, Slot
 from mz_workflows_runtime.registry import load
 from mz_workflows_runtime.replay import Fingerprint
 
@@ -62,11 +65,13 @@ SOMETIMES = frozenset(
         "a call took effect after the runtime had given up on it",
         "an idempotent action went out again",
         "a person settled a call",
+        "a person took an answer back",
         "a person retried a failure",
         "a failure was raised",
         "a failure was lost",
         "a failure was unanswered",
         "a failure was refused",
+        "a failure was stuck",
         "another build took over during a job",
         "another build took over during a call",
         "an earlier build came back during a job",
@@ -77,6 +82,14 @@ SOMETIMES = frozenset(
         "a job left the line before a worker took it",
         "several jobs started at once",
         "a job started while younger ones waited",
+        "a job went past a busier process",
+        "a process died with several workers",
+        "a job ran alone",
+        "a process was kept free for a job that runs alone",
+        "a job with company was lost twice",
+        "a process waited to write",
+        "the runtime waited to write",
+        "a person settled an undo",
     }
 )
 
@@ -124,7 +137,7 @@ class World:
         # How many published versions have been checked.
         self.judged = 0
         self.db.watchers += [self.remember, self.check]
-        self.network = Network(schedule, self.jitter, self.reach)
+        self.network = Network(schedule, self.jitter, self.reach, self.result.broke)
         self.provider.crash = self.network.crash
         self.asked: set[str] = set()
         # The failures that a person has seen, and how often this person asked to try a row again.
@@ -144,14 +157,19 @@ class World:
     def watch(self, event: object):
         """Note the situations in SOMETIMES that the dataflow is told about."""
         match event:
+            case Lost(id, fate) | Settlement(id, _, fate):
+                self.line.ended(id, fate)
+            case Completion(id):
+                self.line.ended(id, ANSWERED)
+        match event:
             case Slot(number, open=False):
                 self.left = True
                 if (slot := self.engine.slots[number]).leaving:
                     self.reach("a worker left " + ("without a job" if slot.epoch is None else "during a job"))
-            case Lost(started=True):
-                self.reach("a worker was lost during a run")
-            case Lost(started=False):
+            case Lost(fate=None):
                 self.reach("a run was assigned to a worker that had left")
+            case Lost():
+                self.reach("a worker was lost during a run")
             case Cut(rows=rows):
                 if self.left and any(channel == "rows" for channel, _ in rows):
                     self.reach("a worker left in the cut of a change")
@@ -189,8 +207,16 @@ class World:
 
     def remember(self):
         now = deepcopy(self.db.tables), self.db.active
+        if self.past:
+            self.line.deleted |= self.rows(self.past[-1][1]) - self.rows(now[0])
         if not self.past or self.past[-1][1:] != now:
             self.past.append((self.db.oracle, *now))
+
+    @staticmethod
+    def rows(tables: dict[str, dict[str, Any]]) -> set[tuple[str, str]]:
+        """The job that every row stands for."""
+        names = {"fulfil": "app.orders", "travel": "app.trips", "claim": "app.requests"}
+        return {(workflow, key) for workflow, table in names.items() for key in tables.get(table, ())}
 
     def judge(self):
         """Compare each new answer with the rows and the build at its epoch."""
@@ -243,18 +269,28 @@ class World:
             await sleep(self.schedule.clerk)
             while self.provider.flying(operation):
                 await sleep(50)
-            if (row := self.db.unknown().get(operation)) is None:
+            if operation not in self.db.unknown():
                 return
+            if self.provider.happened(operation) and (operation, None, NEVER) in self.db.settlements:
+                # The answer did not count, because a repeat was out. That one has arrived since.
+                self.reach("a person took an answer back")
+                self.db.withdraw(operation)
+                await sleep(50)
+                if operation not in self.db.unknown():
+                    return
             self.reach("a person settled a call")
-            self.answer(operation, row)
+            self.answer(operation)
 
-    def answer(self, operation: str, row: dict[str, Any]):
+    def answer(self, operation: str):
         if not self.provider.happened(operation):
             self.db.settle(operation, refusal=NEVER)
-        elif row["target"] is None:
+            return
+        [call] = [call for call in self.provider.calls if call.operation == operation][:1]
+        if call.verb == "undo":
+            # The refund of a saga names what it takes back in its target, and has no receipt either.
+            self.reach("a person settled an undo")
             self.db.settle(operation, receipt="null")
         else:
-            [call] = [call for call in self.provider.calls if call.operation == operation][:1]
             self.db.settle(operation, receipt=f'"{THINGS[call.action]} for {call.key.split("/")[-1]}"')
 
     async def retry(self, workflow: str, key: str):
@@ -311,7 +347,7 @@ class World:
         self.result.answers = {**self.db.outputs(), **self.db.outputs("bindings")}
         self.effects()
         self.review()
-        self.result.events = [process.counts for process in self.network.processes]
+        self.result.events = [peer.counts for peer in self.network.peers]
         self.result.fingerprint = str(self.fingerprint)
         for task in self.tasks + self.network.tasks:
             task.cancel()
@@ -339,13 +375,13 @@ class World:
 
                 async def advanced(*args) -> int:
                     epoch = await advance(*args)
-                    self.line.check(epoch)
+                    self.line.check(epoch, self.rows(self.db.tables))
                     return epoch
 
                 with patch.object(db, "advance", advanced):
                     yield db
 
-        step, queue = Engine.step, Engine.queue
+        step, queue, admit = Engine.step, Engine.queue, Engine.admit
 
         async def stepped(engine: Engine, entry: Any):
             self.watch(entry)
@@ -354,6 +390,11 @@ class World:
         async def queued(engine: Engine, event: Any):
             self.watch(event)
             await queue(engine, event)
+
+        async def admitted(engine: Engine, greeting: Greeting):
+            if slot := await admit(engine, greeting):
+                self.line.homes[slot.number] = self.network.homes[greeting.peer]
+            return slot
 
         name = UUID(int=self.schedule.jitter)
         with (
@@ -365,9 +406,16 @@ class World:
                 server=followed,
                 uuid4=lambda: name,
             ),
-            patch.object(worker, "connect", self.network.connect),
+            patch.object(connections, "Connected", self.network.connected),
+            patch.multiple(
+                process,
+                connect=self.network.connect,
+                # The supervisor of a process and the process itself wait equally long.
+                PAUSE=self.schedule.restart / 1000,
+                FULL=self.schedule.restart / 1000,
+            ),
             patch.object(Engine, "__init__", watched),
-            patch.multiple(Engine, step=stepped, queue=queued),
+            patch.multiple(Engine, step=stepped, queue=queued, admit=admitted),
         ):
             async with listener.listen(
                 "sim", workers=self.schedule.slots, timeout=LEASE / 1000, drain=drain, journal=self.journal
@@ -387,24 +435,30 @@ class World:
 
         Pauses after failures take seconds in which nothing happens, so an early look can be too early.
         """
-        begun, before, last = now(), self.result.broken, None
+        begun = now()
+        wrong: list[tuple[str, str]] = []
         try:
             async with asyncio.timeout(PATIENCE / 1000):
                 while True:
-                    self.result.broken = before.copy()
-                    self.result.broke("progress", f"work is left after {now() - begun} ms: {self.open()}")
                     # A drain on an engine without a worker would wait for one.
                     await drain.wait()
-                    self.result.broken = before.copy()
-                    self.end()
-                    if self.result.broken == before and not self.soon():
+                    wrong = self.look()
+                    if not wrong and not self.soon():
                         return
-                    last = self.result.broken
                     await sleep(500)
         except TimeoutError:
             # The runtime was idle and wrong. That says more than that it is busy at this moment.
-            if last and last != before:
-                self.result.broken = last
+            for name, detail in wrong or [("progress", f"work is left after {now() - begun} ms: {self.open()}")]:
+                self.result.broke(name, detail)
+
+    def look(self) -> list[tuple[str, str]]:
+        """What is wrong at this moment. It counts only if it stays, unlike what broke at a commit."""
+        kept, self.result.broken = self.result.broken, []
+        try:
+            self.end()
+            return self.result.broken
+        finally:
+            self.result.broken = kept
 
     def soon(self) -> bool:
         """Whether an unknown outcome will still be settled, by a person or by sending the letter again."""
@@ -440,6 +494,9 @@ class World:
             elif any(row["subkey"] == key and row["refusal"] == NEVER for row in self.db.log):
                 # The same for one that the provider would never have taken.
                 right = right | {"refused"}
+            if action in ("ship", "mail") and self.other(action, key, tables["app.orders"][key]):
+                # Nothing takes back what is done, and no other request fits. Somebody has to see that.
+                right = {None}
             if None in right:
                 self.reach("a row without an answer")
             if actual not in right:
@@ -465,9 +522,9 @@ class World:
         self.holds(blocked)
         for what in self.network.rude:
             broke("clean leave", what)
-        for process in self.network.processes:
-            if process.stop.is_set() and not process.task.done():
-                broke("clean leave", f"worker {process.number} was asked to leave and still runs")
+        for peer in self.network.peers:
+            if peer.stop.is_set() and peer.chair:
+                broke("clean leave", f"worker {peer.number} was asked to leave and still runs")
         jobs = [n for n, w in self.engine.slots.items() if w.epoch is not None and not w.closed]
         if jobs:
             broke("no leaks", f"slots {jobs} have a job")
@@ -478,6 +535,13 @@ class World:
             ]
             if len(slots) < (wanted := min(self.schedule.slots, len(able))):
                 broke("no leaks", f"{len(slots)} of {wanted} workers of build {build} have a slot. {self.open()}")
+
+    def other(self, action: str, key: str, order: dict[str, Any]) -> bool:
+        """Whether this was done or refused for good for an earlier version of the order."""
+        ends = [row for row in self.db.log if (row["action"], row["subkey"]) == (action, key)]
+        if not ends or ends[-1]["status"] == "unknown":
+            return False
+        return json.loads(ends[-1]["target"]) != {"order": key, "sku": order["sku"], "units": order["units"]}
 
     def holds(self, blocked: set[str]):
         """The balance and the answers agree with what the provider keeps."""

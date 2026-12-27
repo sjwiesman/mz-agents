@@ -30,7 +30,7 @@ async def rejected(relay):
         await db.advance(
             [
                 *registration(relay.deployed, "test", 30),
-                ("workers", Update(1, relay.deployed.fingerprint)),
+                ("workers", Update(1, (relay.deployed.fingerprint, 1))),
                 ("rows", Update((driver.name, job.owner[1]), job.args)),
             ]
         )
@@ -303,7 +303,7 @@ def test_a_pause_needs_an_unknown_outcome(outcome):
             await db.advance(
                 [
                     *registration(relay.deployed, "test", 30),
-                    ("workers", Update(1, relay.deployed.fingerprint)),
+                    ("workers", Update(1, (relay.deployed.fingerprint, 1))),
                     ("rows", Update(("app.orders", "a"), '{"qty":1}')),
                 ]
             )
@@ -342,7 +342,7 @@ def test_step_deadline_survives_staging():
             await db.advance(
                 [
                     *registration(relay.deployed, "test", 30),
-                    ("workers", Update(1, relay.deployed.fingerprint)),
+                    ("workers", Update(1, (relay.deployed.fingerprint, 1))),
                     ("rows", Update(("app.orders", "a"), job.args)),
                 ]
             )

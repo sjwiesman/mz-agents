@@ -71,13 +71,13 @@ final class ServingTest {
         var app = Traces.application();
         var endpoint = URI.create("ws://127.0.0.1:1/connect");
         for (int valid : new int[] {0, 1024}) {
-            Worker.create(app, INVALID, endpoint, valid).close();
+            WorkerProcess.create(app, INVALID, endpoint, 1, valid).close();
         }
         for (int invalid : new int[] {-1, 1025}) {
             fails(
                     IllegalArgumentException.class,
                     "from 0 to 1024",
-                    () -> Worker.create(app, INVALID, endpoint, invalid));
+                    () -> WorkerProcess.create(app, INVALID, endpoint, 1, invalid));
         }
     }
 
@@ -306,6 +306,8 @@ final class ServingTest {
         mistake("starts with ws://", "serve", "--connect", "not an address");
         mistake("from 0 to 1024", "serve", "--call-budget", "1025");
         mistake("from 0 to 1024", "serve", "--call-budget", "many");
+        mistake("from 1 to 1024", "serve", "--workers", "0");
+        mistake("from 1 to 1024", "serve", "--workers", "many");
     }
 
     private static void mistake(String message, String... args) {
@@ -336,7 +338,7 @@ final class ServingTest {
     }
 
     private static void serve() {
-        String[] args = {"serve", "--connect", "ws://127.0.0.1:1/connect", "--call-budget", "0"};
+        String[] args = {"serve", "--connect", "ws://127.0.0.1:1/connect", "--workers", "2", "--call-budget", "0"};
         fails(
                 IOException.class,
                 "the connection failed",

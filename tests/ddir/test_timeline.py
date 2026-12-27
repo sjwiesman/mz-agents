@@ -25,7 +25,7 @@ class Item(BaseModel):
 def test_reply_fences():
     """A reply counts in the first cut that covers its fence, in the order of arrival."""
     replies = Replies()
-    slot, first, second, third = Slot(1, "v1"), Idle(1), Idle(2), Idle(3)
+    slot, first, second, third = Slot(1, "v1", 1), Idle(1), Idle(2), Idle(3)
     changed = Cut(105, [("rows", Update(("price", "West"), "5"))])
     assert replies.add(slot) is None
     replies.cut(Cut(100, []))
@@ -98,7 +98,7 @@ def test_deadlines_inside_a_frontier_jump():
             assignments = await db.tail("assigned")
             start = 1_800_000_000_000
             changes = [("bindings", Update("orders", ("quote", "@quote")))]
-            changes.extend(("slots", Update(i)) for i in range(3))
+            changes.extend(("slots", Update(i, i)) for i in range(3))
             changes.extend(("rows", Update(("orders", k), k)) for k in "abc")
             await db.advance(changes, start)
             jobs = assignments.drain(start)

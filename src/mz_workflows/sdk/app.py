@@ -716,7 +716,7 @@ class App:
         timeout: timedelta = DEFAULT_TIMEOUT,
         rules: Callable[..., Iterable[Rule]] | None = None,
         place: Place | None = None,
-        start: Callable[[], None] | None = None,
+        start: Callable[[], object] | None = None,
     ) -> Observe:
         """Register a call to a service that only reads. Use app.action for anything that writes.
 

@@ -45,7 +45,7 @@ def open_ctypes(library: str, artifact: bytes) -> Step:
     lib.mz_open.argtypes = [data, size, ctypes.POINTER(ctypes.c_void_p), out]
     lib.mz_step.argtypes = [ctypes.c_void_p, data, size, out]
     lib.mz_free.argtypes, lib.mz_free.restype = [out], None
-    assert lib.mz_abi_version() == 1
+    assert lib.mz_abi_version() == 2
 
     def take(status: int, buffer: MzBuffer) -> bytes:
         assert status == 0, f"the native core failed with status {status}"

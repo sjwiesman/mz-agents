@@ -30,8 +30,8 @@ A search prints which interesting things it reached, such as a worker that died 
 
 | Fault | What it does | What the runtime sees |
 | --- | --- | --- |
-| `kill` | The process ends and never continues | A closed connection, at once or later |
-| `cut` | The connection ends. The process goes on, cancels its call and connects again | The same |
+| `kill` | The process ends with all of its workers and never continues | A closed connection, at once or later |
+| `cut` | The connection ends. The process lets its jobs end, although nobody hears of it, and connects again | The same |
 | `stall` | The process stops for a while with its connection open | Silence |
 | `garbage`, `empty`, `truncate`, `repeat`, `previous` | One frame is wrong, or one too many | A bad frame |
 | `corrupt` | One field of a frame is wrong | A lie. The answers can then be wrong, and the runtime must still survive |
@@ -43,7 +43,7 @@ A fault strikes at the nth frame sent or received, some time after a frame is ou
 
 ## Properties
 
-The [application](../tests/simulation/shop.py) has a path for each kind of request. Its provider writes down what really happened. The [properties](../tests/simulation/run.py) use that record, the rows and the public views. They never ask the engine what it thinks should be true, with one exception. To judge the [order of the jobs](../tests/simulation/line.py), the simulator reads from the dataflow which jobs are ready and which workers are free. It then keeps the line itself, as a plain dict, and compares every assignment with it. They hold at every commit, or once the faults have stopped and the work is done. Each version of the code has other prices, so an answer tells which build it is from. The docstring of `run.py` lists them.
+The [application](../tests/simulation/shop.py) has a path for each kind of request. Its provider writes down what really happened. The [properties](../tests/simulation/run.py) use that record, the rows and the public views. They never ask the engine what it thinks should be true, with one exception. To judge the [order of the jobs](../tests/simulation/line.py), the simulator reads from the dataflow which jobs are ready and which workers are free. It then keeps the line itself, as a plain dict, and compares every assignment with it. It also keeps a ledger of how each job ended and who ran beside it. The ledger says who has to run alone, and whether a job that was given up had only itself to blame. The properties hold at every commit, or once the faults have stopped and the work is done. Each version of the code has other prices, so an answer tells which build it is from. The docstring of `run.py` lists them.
 
 [Mutants](../tests/simulation/test_mutants.py) show that the properties can fail. Each one breaks the runtime in one way, such as sending a lost action again, and names the property that has to notice. Add one with every new rule for failures.
 
@@ -51,9 +51,15 @@ The [application](../tests/simulation/shop.py) has a path for each kind of reque
 
 **Workers come and go.** In every third random schedule up to six more workers join at some time, and some of the workers leave. An equal one always stays, because otherwise the rest of the work would rightly wait forever. A worker that is asked to leave and has no fault of its own must end with a normal close, whether it had a job, had none, or got one that had crossed its message.
 
-A person takes part as well. They settle unknown outcomes from what the provider wrote down, and retry a row twice for each cause: the kind of the failure, the function and the build.
+**Workers share processes.** In half of the random schedules each worker gets up to three others in its process. When one of them kills the process, all of them are lost at the same moment. In some of these schedules the code for one or two orders crashes two or three times, or always, while other orders arrive.
+
+**Connections are slow.** Every process has one connection for all of its workers. In every third random schedule it carries only a few bytes in a millisecond and has room for 256. Whoever writes then waits until the other side has read, as at a real socket. Two sides that wait for each other would lose the connection, and the property `connected` notices that. The frames here are short, so [test_packets.py](../tests/runtime/test_packets.py) covers long ones and [test_connections.py](../tests/runtime/test_connections.py) covers real sockets.
+
+A person takes part as well. They settle unknown outcomes from what the provider wrote down, take back an answer that turned out wrong, and retry a row twice for each cause: the kind of the failure, the function and the build.
 
 ## When a search finds something
+
+A search shrinks what it found for five minutes. `shrink FILE` makes a schedule smaller that is still long.
 
 1. Read the shrunk schedule. `replay FILE --journal LOG` records the session, and `mz-workflows replay LOG` prints every frame and row.
 2. Decide which side is wrong. A property or the stand-in for Materialize can have a bug too. `random --healthy` checks those.
@@ -67,7 +73,7 @@ The simulator trusts its [model of Materialize](../tests/simulation/materialize.
 
 ## Where it runs
 
-- **Every push.** The saved schedules, the short ones around each fault, the mutants and ten minutes of random search. The check with real processes runs in all three languages.
+- **Every push to a pull request**, unless a newer one cancels it, and every push to `main`, `ddir-runtime` or `sdk`. The saved schedules, the short ones around each fault, the mutants and ten minutes of random search. The check with real processes runs in all three languages.
 - **Every night.** [nightly.yml](../.github/workflows/nightly.yml) strikes at every event, switches builds throughout every path, and searches at random for 90 minutes on each of three machines. GitHub starts it only if the file is also on the default branch.
 - **Before a new DDIR server.** Set `MZ_WORKFLOWS_DDIR_SERVER` to the new binary and run the same commands.
 

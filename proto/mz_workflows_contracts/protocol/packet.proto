@@ -1,0 +1,38 @@
+syntax = "proto3";
+package mz_workflows_contracts.protocol;
+
+// One message of the WebSocket between a worker process and the runtime. The workers of a process share it, and
+// each packet belongs to one of them. runtime.proto describes the frames that the packets carry.
+//
+// The process numbers its workers from 1 without gaps, so a number below the newest one is open or over.
+message Packet {
+  uint32 worker = 1;
+  oneof kind {
+    // A new worker, with the frame of its hello. Only a process sends it.
+    bytes open = 2;
+    Data data = 3;
+    // The runtime has consumed frames of this worker that cost this much. Only the runtime sends it.
+    uint32 credit = 4;
+    Ended end = 5;
+  }
+}
+// A piece of a frame. more says whether another one follows, and then this one has 64 KiB. Otherwise it can be
+// smaller. A frame has at most 8 MiB.
+message Data { bytes piece = 1; bool more = 2; }
+// Nothing follows for this worker. The process says it after the last frame of the worker. The runtime says it
+// once for each worker, and then the worker is over.
+message Ended { Cause cause = 1; string reason = 2; }
+enum Cause {
+  // The process has ended this worker itself.
+  CAUSE_UNSPECIFIED = 0;
+  // The worker wanted to leave and has nothing left to do.
+  CAUSE_LEFT = 1;
+  // The runtime does not take workers with this build or code.
+  CAUSE_REFUSED = 2;
+  // The build has as many workers as it may have.
+  CAUSE_FULL = 3;
+  // The worker broke the protocol.
+  CAUSE_FAILED = 4;
+  // The job took too long.
+  CAUSE_EXPIRED = 5;
+}

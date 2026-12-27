@@ -13,12 +13,15 @@ from typing import Any
 
 import pytest
 from pydantic import BaseModel
-from websockets.asyncio.server import ServerConnection, serve
+from websockets.asyncio.server import ServerConnection
 from websockets.exceptions import ConnectionClosed, ConnectionClosedError
 
 from mz_workflows import App, Ctx
 from mz_workflows.sdk import worker
+from mz_workflows.sdk.process import Process, Seat
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from mz_workflows_contracts.protocol.packet_pb2 import Cause
+from tests.wire import serve
 
 
 class Order(BaseModel):
@@ -236,3 +239,32 @@ def test_the_first_signal_waits_for_the_runtime_and_the_second_does_not(patient)
             return await process.wait()
 
     assert asyncio.run(run()) == (0 if patient else 128 + signal.SIGTERM)
+
+
+def test_a_process_can_stop_while_a_replacement_fails_to_start():
+    stop = asyncio.Event()
+    starts = 0
+
+    async def work(seat: Seat) -> None:
+        nonlocal starts
+        starts += 1
+        if starts == 1:
+            await seat.open(b"hello", b"goodbye")
+            await seat.recv()
+        stop.set()
+        # The process now waits for this worker to leave, and it never gets to say hello.
+        await asyncio.sleep(0.05)
+        raise RuntimeError("no credentials")
+
+    async def peer(socket: Any) -> None:
+        assert await socket.recv() == b"hello"
+        await socket.end(Cause.CAUSE_FAILED, "for a test")
+        await socket.wait_closed()
+
+    async def run() -> None:
+        async with asyncio.timeout(10), serve(peer, "127.0.0.1", 0) as server:
+            address = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/connect"
+            await Process(address, work, stop=stop).run()
+
+    asyncio.run(run())
+    assert starts == 2

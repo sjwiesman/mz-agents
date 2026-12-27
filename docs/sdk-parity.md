@@ -110,7 +110,7 @@ The live and scripted applications use only some of these types. [StructuralTest
 
 All three SDKs build an artifact without connecting, print its fingerprint and serve it from code or a command line. [ServingTest](../sdk-java/test/com/materialize/workflows/ServingTest.java) covers the Java commands and [test_export](../tests/sdk/test_export.py) covers the Python build command. Equal declarations give equal bytes, which `providers`, `paired`, `agent_workflow` and `mixed` check for their applications.
 
-All three commands accept `serve --call-budget` and `serve --code`. The first SIGTERM or Ctrl+C lets the current job finish, which `faults` checks with real processes in every language. Each worker can run a startup hook for an observable. Handlers can report that an attempt definitely did nothing with `Retryable` in Python or TypeScript, or `RetryableException` in Java. An indeterminate result needs an unknown outcome instead.
+All three commands accept `serve --call-budget`, `serve --code` and `serve --workers N`, which runs several workers in one process over one connection. The first SIGTERM or Ctrl+C lets the current job finish, which `faults` checks with real processes in every language. Each worker can run a startup hook for an observable. Handlers can report that an attempt definitely did nothing with `Retryable` in Python or TypeScript, or `RetryableException` in Java. An indeterminate result needs an unknown outcome instead.
 
 ### Testing without a server
 
@@ -128,7 +128,7 @@ The TypeScript [test kit](../sdk-typescript/src/testing.ts) exports `WorkerTestK
 - **Model metadata.** [`@SchemaJson`](../sdk-java/api/com/materialize/workflows/SchemaJson.java) supplies additional schema keywords. Validate custom restrictions in the record constructor. The SDK enforces portable types independently of what the model sees.
 - **Token bounds.** The default uses the same Rust planner. A custom adapter can implement `bound` in either language. See [TokenBoundTest](../sdk-java/test/com/materialize/workflows/TokenBoundTest.java).
 - **Declarations and code.** Python registers a function with a decorator. Java declares an immutable constant and binds code to it in an `Application`, which reports all missing code at once.
-- **Waiting.** Python functions are async. Java functions block a virtual thread.
+- **Waiting.** Python functions are async. Java functions block the thread of their worker.
 - **Observables.** Python uses `ctx.call` for computes and observables. In Java `ctx.call` returns the answer of a compute, and `ctx.observe` returns an effect to await.
 - **Failures.** Java uses checked exceptions and can also return an `Outcome` from `effect.outcome()`. Python catches exceptions.
 - **Agent runs.** Java returns `AgentRun.Answered` or `AgentRun.Stopped` for an exhaustive `switch`, and only an answered run has an output and proposals. Python has one `Run` type. If the run stopped, `stopped` has the reason, `output` raises `AgentStopped` and `proposed` returns an empty list.

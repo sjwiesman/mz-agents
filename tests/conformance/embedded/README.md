@@ -7,6 +7,7 @@ These checks start workers in different languages as separate processes. Some pl
 | [check](check.py) | Any one | For `--stage live` | A read, a nested call and a changed price |
 | [mixed](mixed.py) | Any two | Yes | One shipping application, with lookups across workers |
 | [faults](faults.py) | Any, one at a time | Yes | Workers that are killed or frozen before, during and after a call |
+| [neighbors](neighbors.py) | Eight in Python | No | How much [one bad worker](../../../docs/sdk-measurements.md#one-bad-worker-in-a-process) slows the others in its process. It measures and checks nothing |
 | [paired](paired.py) | Python and Java | No | Timers, decisions, holds, loops, sagas and an agent called from a workflow |
 | [providers](providers.py) | Python and Java | No | Observables, updates, usage, allocations, and rules over live fields |
 | [live_plans](live_plans.py) | Python and Java | Yes | A saga with a loop, and an agent that proposes |

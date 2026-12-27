@@ -33,7 +33,7 @@ Between the steps the host runs a callback that checks its arguments and returns
 
 Every client compares both frames of every job with the expected bytes, which bench.py writes without asking the core. bench.py also requires all clients to exchange the same number of bytes. A mismatch stops the run.
 
-The clients are [replay.rs](../core/examples/replay.rs), [client.py](client.py) and [Replay.java](Replay.java). They call the adapters below the public SDKs. Greenlets, Pydantic, virtual threads and the network are not part of these numbers.
+The clients are [replay.rs](../core/examples/replay.rs), [client.py](client.py) and [Replay.java](Replay.java). They call the adapters below the public SDKs. Greenlets, Pydantic, the threads of the handlers and the network are not part of these numbers.
 
 ## The columns
 

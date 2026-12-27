@@ -98,13 +98,14 @@ def check_native():
 
 async def check_sdk():
     """Run the callbacks of a real application on the installed core, against the runtime's side of a trace."""
-    from websockets.asyncio.server import ServerConnection, serve
+    from websockets.asyncio.server import ServerConnection
 
     # Installed packages come first on the path, so the checkout supplies only the application and its trace.
     sys.path.append(str(ROOT))
     from mz_workflows.sdk import worker
     from mz_workflows_contracts.protocol import runtime_pb2 as pb
     from tests.protocol.traces import app, traces, unnamed
+    from tests.wire import serve
 
     assert "mz_workflows_host._native" in sys.modules, "the SDK does not use the Rust core"
     trace = traces()["nested call and repeat"]

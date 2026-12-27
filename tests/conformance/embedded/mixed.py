@@ -23,8 +23,7 @@ from tempfile import TemporaryDirectory
 from typing import NamedTuple
 
 import psycopg
-from websockets.asyncio.client import connect
-from websockets.asyncio.server import ServerConnection, serve
+from websockets.asyncio.server import ServerConnection
 
 from examples.workflows.shipping.app import app
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
@@ -32,6 +31,7 @@ from mz_workflows_contracts.protocol.session import VERSION
 from tests.conformance.embedded.check import ROOT, START, STEP, scratch
 from tests.conformance.standalone.check import OUTPUT, POOLS, RUNTIME
 from tests.protocol.traces import unnamed
+from tests.wire import connect, serve
 
 # What each worker calls its language. The digests of its code are only comparable within one.
 LANGUAGES = {"python": "python", "java": "java", "wasm": "typescript"}

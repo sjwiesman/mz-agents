@@ -135,4 +135,4 @@ class Observable[**P, R]:
     timeout_ms: int
     rules: RuleSet = NO_RULES
     # A worker calls this before it connects, so a missing credential fails at once.
-    start: Callable[[], None] | None = None
+    start: Callable[[], object] | None = None

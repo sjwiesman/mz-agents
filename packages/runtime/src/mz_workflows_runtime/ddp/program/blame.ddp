@@ -1,0 +1,84 @@
+-- Who brought the whole process down?
+--
+-- A worker process runs several workers. When it dies, all of their jobs are
+-- lost at the same moment, and nobody is left to say which one did it. A row
+-- that makes native code crash looks just like the seven rows that ran beside
+-- it.
+--
+-- Suppose A17 crashes every process that runs it. B9 and C4 are healthy.
+--
+--   time   process   jobs            what happens
+--    100      1      A17, B9, C4     dies. All three run again after a second
+--   1200      2      A17, B9         dies. C4 has answered elsewhere
+--  11300      1      A17             alone, and dies. A17 is to blame
+--  11300      2      B9              alone, and answers
+--
+-- So a job that was in two dying processes makes its next attempt alone. If
+-- the process dies again, it can only be this job, or bad luck that has
+-- nothing to do with its neighbors. failures.ddp counts three such losses and
+-- gives up. A healthy row is never given up because of another one.
+--
+-- An error that the code raises, a timeout and a broken reply have nothing to
+-- do with this. They cost one worker at most, and everybody knows whose job
+-- that was. failures.ddp counts them on their own.
+
+-- 1. Which jobs were lost with their process, and which had an answer?
+--
+--   fates        (slot, start) -> 0, 1 or 2 for a job that a worker had started
+--   lost_there   Job -> ()
+--   survived     Job -> ()
+--
+--   fate   what the runtime saw
+--     0    a reply, also one that reports an error
+--     1    no usable reply from this worker, for example because its time was up
+--     2    the connection of the process closed
+--
+-- The runtime cannot tell a crash from a cable that somebody has pulled. A
+-- reply shows that the process has survived the job. A silent worker shows
+-- nothing about its process, so it changes no count.
+let fates = input "fates" : (AssignmentId, int);
+let lost_there = fates(id, 2) * busy(id, job) |- (job, ());
+let survived = fates(id, 0) * busy(id, job) |- (job, ());
+
+-- 2. How many processes in a row has it cost?
+--
+--   deaths   Job -> how often its process died since the last reply
+--   alone    Job -> () after two of them
+--
+--   time   deaths of A17   deaths of B9   alone
+--    100         1              1          .
+--   1200         2              2          A17, B9
+--  11300         3              .          A17
+--
+-- The count belongs to the job and not to its question. An edit of A17, a
+-- request to try again or a new build lets the row run again, and still
+-- alone. Otherwise a row that somebody edits every second could take its
+-- neighbors along forever, because each edit would be a first attempt.
+--
+-- It also covers calls. An idempotent action whose handler crashes is sent
+-- again and again, see doubts.ddp. From the third time on it is alone.
+--
+--   concerned   Job -> () while somebody needs it or it runs
+--
+-- The count ends with the need for the job. A job that still runs keeps it,
+-- because others may not join a process until the job in it is done.
+var deaths : (Job, int);
+let concerned = (evaluations | map((o, _) -> (o inject Evaluate, ())))
+    + (offers | map((k : Applicant, _) -> (k.resource inject Service, ())))
+    + (candidates_for_service + (open_doubts + new_doubts | map((r, d : Doubt) -> (r, d.offer)))
+        | map((r, _) -> (r inject Service, ())))
+    + running
+    | distinct;
+let one_more = (lost_there(job, _) * deaths(job, n) |- (job, n) | map((job, n) -> (job, (n, 1) add)))
+    + (lost_there(job, _) * !deaths(job, _) |- (job, 1));
+let as_before = deaths(job, n) * !lost_there(job, _) |- (job, n);
+let deaths_now = one_more + as_before | join(concerned, (job, (n, _)) -> (job, n));
+let deaths_kept = deaths_now(job, n) * !survived(job, _) |- (job, n);
+set deaths = deaths_kept;
+let alone = deaths_kept | filter((_, n) -> (n, 2) ge) | map((job, _) -> (job, ()));
+
+-- Place in the program
+--   the pump     says how each job ended
+--   inputs       knows which job that was
+--   assignment   gives a job in alone a process of its own
+--   failures     gives up after the third loss

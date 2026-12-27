@@ -256,3 +256,28 @@ fn stateless_operations_distinguish_bad_pointers_from_bad_input() {
     assert_eq!(status, PANICKED);
     assert!(is_empty(&out));
 }
+
+#[test]
+fn a_link_answers_every_input_and_closes_once() {
+    let mut link = null_mut();
+    unsafe {
+        assert_eq!(mz_link_open(null_mut()), INVALID_ARGUMENT);
+        assert_eq!(mz_link_open(&mut link), OK);
+        assert!(!link.is_null());
+        let mut out = unwritten();
+        assert_eq!(mz_link_step(link, null(), 1, &mut out), INVALID_ARGUMENT);
+        assert!(is_empty(&out));
+        assert_eq!(
+            mz_link_step(null_mut(), null(), 0, &mut out),
+            INVALID_ARGUMENT
+        );
+        // An empty input means nothing. The link is broken and says so from then on.
+        for _ in 0..2 {
+            assert_eq!(mz_link_step(link, null(), 0, &mut out), OK);
+            assert!(!bytes(&out).is_empty());
+            mz_free(&mut out);
+        }
+        mz_link_close(link);
+        mz_link_close(null_mut());
+    }
+}

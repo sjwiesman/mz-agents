@@ -219,11 +219,11 @@ def test_empty_snapshot():
 def test_disconnect_discards_staged_facts(mz):
     """Another worker starts from the beginning, and nothing of the first one shows."""
     import pytest
-    from websockets.asyncio.client import connect
-    from websockets.exceptions import ConnectionClosed
 
     from mz_workflows_contracts.protocol import runtime_pb2 as pb
+    from mz_workflows_contracts.protocol.packet_pb2 import Cause
     from mz_workflows_contracts.protocol.session import MAX_BATCH, VERSION, decode, reply
+    from tests.wire import Over, connect
 
     async def run():
         app = quotes([])
@@ -234,9 +234,9 @@ def test_disconnect_discards_staged_facts(mz):
             async with listen(url) as addr:
                 async with connect(addr) as old:
                     await old.send(pb.Frame(hello=pb.Hello(manifest=app.fingerprint)).SerializeToString())
-                    with pytest.raises(ConnectionClosed) as error:
+                    with pytest.raises(Over) as error:
                         await old.recv()
-                    assert error.value.rcvd and error.value.rcvd.code == 1008
+                    assert error.value.cause == Cause.CAUSE_REFUSED
                 async with connect(addr) as socket:
                     hello = pb.Hello(version=VERSION, manifest=app.fingerprint)
                     await socket.send(pb.Frame(hello=hello).SerializeToString())

@@ -65,7 +65,7 @@ class Desk:
             ("local_names", Update("seat")),
             ("capabilities", Update((0, "hold"), (0, -1))),
             ("capabilities", Update((0, "seat"), (1, -1))),
-            *(("slots", Update(n)) for n in range(1, workers + 1)),
+            *(("slots", Update(n, n)) for n in range(1, workers + 1)),
         ]
 
     def decide(

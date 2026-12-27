@@ -6,7 +6,7 @@ and carries out the effects.
 
     entry                     what the engine does             effects
     Cut(90, build v1)         learns it and makes it active    .
-    Connected(1)              waits for a hello                .
+    Connected(1, 1)           waits for a hello                .
     Received(1, hello of v1)  gives the worker slot 1          Claim
     Cut(100, order A17)       closes 100 and assigns the job   Send(1, invoke at 100)
     Received(1, batch)        reads rows as of 100             Send(1, values)
@@ -34,12 +34,16 @@ from dataclasses import dataclass, field
 
 from mz_workflows_contracts import ContractError
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from mz_workflows_contracts.protocol.packet_pb2 import Cause
 from mz_workflows_contracts.protocol.session import LEAVE, VERSION, ProtocolError, decode, reply
 from mz_workflows_contracts.values import digest
 
 from .bridge import Cut, mirror_rows, storable
 from .codec import Change, Update, checked
 from .inputs import (
+    ANSWERED,
+    DIED,
+    SILENT,
     AssignmentId,
     Authorize,
     Command,
@@ -51,7 +55,7 @@ from .inputs import (
     WorkerEvent,
     changes,
 )
-from .journal import Connected, Disconnected, Entry, Fenced, Idle, Received
+from .journal import Connected, Disconnected, Entry, Fenced, Gone, Idle, Received
 from .programs import DEFINITIONS, PARTS, source
 from .providers import COMMAND, finding, history_row, request, settle, silence, unable
 from .registration import genuine, registration, transition
@@ -75,6 +79,7 @@ INPUTS = (
     "constants",
     "end",
     "facts",
+    "fates",
     "final_names",
     "finish",
     "hidden",
@@ -150,17 +155,17 @@ class Claim:
 
 @dataclass(frozen=True)
 class Send:
-    socket: int
+    peer: int
     data: bytes
 
 
 @dataclass(frozen=True)
 class Close:
-    """Close a connection. The code is that of a WebSocket, where 1000 is a normal end and 1008 a refusal."""
+    """End a worker. The cause tells its process whether another one could do better."""
 
-    socket: int
+    peer: int
+    cause: Cause
     reason: str
-    code: int = 1008
 
 
 @dataclass(frozen=True)
@@ -203,12 +208,13 @@ class Worker:
     epoch stays set from the assignment until the cut that accepts the reply. exchange ends earlier, with the
     last frame. A closed worker keeps its slot here until its job is settled. The number never comes back.
 
-    A leaving worker gets no new job, and everything it still says counts. Its connection stays open until the
-    dataflow has given up the slot and no job is left.
+    A leaving worker gets no new job, and everything it still says counts. It stays open until the dataflow has
+    given up the slot and no job is left.
     """
 
     number: int
-    socket: int
+    peer: int
+    process: int
     deployed: Deployed
     epoch: int | None = None
     exchange: Stream | Call | None = None
@@ -217,11 +223,25 @@ class Worker:
     # The dataflow has given up the slot.
     retired: bool = False
 
+    def slot(self, open: bool = True) -> Slot:
+        return Slot(self.number, self.deployed.fingerprint, self.process, open)
+
+    @property
+    def job(self) -> str:
+        """What the worker is doing, for a person who reads the log."""
+        match self.exchange:
+            case Stream() as stream:
+                return ":".join(stream.job.owner)
+            case Call(_, Command() as command):
+                return f"{command.name} for {':'.join(command.owner)}"
+            case _:
+                return ""
+
 
 @dataclass
 class Waiting:
     event: WorkerEvent | Idle
-    # A connection needs no fence, and neither does its end. The next cut takes them in the order they came, so
+    # A new worker needs no fence, and neither does its end. The next cut takes them in the order they came, so
     # the dataflow never has more slots than there can be workers.
     number: int = 0
 
@@ -320,8 +340,11 @@ class Engine:
         self.sources: dict[tuple[str, str], str] = {}
         self.tails: dict[str, Tail] = {}
         self.replies = Replies()
-        # The open sockets. One has no slot before its hello, and waits if the engine does not know the build yet.
-        self.sockets: dict[int, Worker | Greeting | None] = {}
+        # The workers that the listener knows, by the number that it gave them. One has no slot before its hello,
+        # and waits if the engine does not know the build yet.
+        self.peers: dict[int, Worker | Greeting | None] = {}
+        # The process of each of them.
+        self.processes: dict[int, int] = {}
         self.slots: dict[int, Worker] = {}
         self.numbers = 0
         self.floor = 0
@@ -343,13 +366,20 @@ class Engine:
                 self.replies.cut(entry)
             case Fenced(through, time):
                 self.replies.fence(through, time)
-            case Connected(socket):
-                self.sockets[socket] = None
-            case Received(socket, data):
-                await self.receive(socket, data)
-            case Disconnected(socket):
-                if isinstance(worker := self.sockets.pop(socket, None), Worker):
-                    await self.lose(worker, "the connection closed")
+            case Connected(peer, process):
+                self.peers[peer] = None
+                self.processes[peer] = process
+            case Received(peer, data):
+                await self.receive(peer, data)
+            case Disconnected(peer):
+                # Whatever made it stop, its process is well.
+                await self.vanish(peer, "the worker stopped", SILENT)
+            case Gone(process):
+                peers = [peer for peer, its in self.processes.items() if its == process]
+                if jobs := [job for peer in peers if isinstance(w := self.peers[peer], Worker) and (job := w.job)]:
+                    log.warning("Worker process %s is gone, with these jobs: %s", process, ", ".join(jobs))
+                for peer in peers:
+                    await self.vanish(peer, "the connection closed", DIED)
             case Idle(token):
                 self.seen[token] = self.published
                 await self.queue(entry)
@@ -367,20 +397,20 @@ class Engine:
 
     # Workers
 
-    async def receive(self, socket: int, data: bytes):
-        if socket not in self.sockets:
-            return  # The engine closed it. These frames were already on their way.
-        match self.sockets[socket]:
+    async def receive(self, peer: int, data: bytes):
+        if peer not in self.peers:
+            return  # The engine has ended it. These frames were already on their way.
+        match self.peers[peer]:
             case None:
-                await self.hello(socket, data)
+                await self.hello(peer, data)
             case Greeting() if data == LEAVE:
-                await self.part(socket)
+                await self.part(peer)
             case Greeting():
-                await self.reject(socket, "a worker spoke out of turn")
+                await self.reject(peer, "a worker spoke out of turn", Cause.CAUSE_FAILED)
             case Worker() as worker if data == LEAVE:
                 if not worker.leaving:
                     worker.leaving = True
-                    await self.queue(Slot(worker.number, worker.deployed.fingerprint, open=False))
+                    await self.queue(worker.slot(open=False))
             case Worker() as worker:
                 try:
                     await self.hear(worker, data)
@@ -400,92 +430,99 @@ class Engine:
                     return
                 answer = await stream.batch(frame.batch)
                 if isinstance(answer, pb.Values):
-                    await self.emit(Send(worker.socket, reply(stream.pin, values=answer)))
+                    await self.emit(Send(worker.peer, reply(stream.pin, values=answer)))
                 elif isinstance(answer, pb.Found):
-                    await self.emit(Send(worker.socket, reply(stream.pin, found=answer)))
+                    await self.emit(Send(worker.peer, reply(stream.pin, found=answer)))
             case Call(id, Command() as command, pb.Frame() as frame):
                 outcome = decode(data, "outcome", pin=frame).outcome
                 worker.exchange = None
-                await self.queue(Settlement(id, settle(worker.deployed, command, outcome)))
+                await self.queue(Settlement(id, settle(worker.deployed, command, outcome), ANSWERED))
             case _:
                 raise ProtocolError("a worker spoke out of turn")
 
-    async def hello(self, socket: int, data: bytes):
+    async def hello(self, peer: int, data: bytes):
         try:
             hello = decode(data, "hello").hello
         except ProtocolError:
-            await self.reject(socket, "expected a hello")
+            await self.reject(peer, "expected a hello")
             return
         if hello.version != VERSION:
-            await self.reject(socket, "worker protocol mismatch")
+            await self.reject(peer, "worker protocol mismatch")
             return
-        greeting = Greeting(socket, hello.manifest, hello.language, hello.code)
+        greeting = Greeting(peer, hello.manifest, hello.language, hello.code)
         if greeting.build in self.builds:
             if slot := await self.admit(greeting):
                 await self.queue(slot)
             return
         # Somebody can deploy a build and start its worker before the subscription shows the build. A cut that
         # covers this fence shows everything that was deployed before the hello.
-        self.sockets[socket] = greeting
+        self.peers[peer] = greeting
         await self.queue(greeting)
 
     async def admit(self, greeting: Greeting) -> Slot | None:
-        """Give a worker a slot of its own for as long as its connection lasts, or send it away."""
-        socket, build = greeting.socket, greeting.build
+        """Give a worker a slot of its own until it ends, or send it away."""
+        peer, build = greeting.peer, greeting.build
         source = build, greeting.language
         # The dataflow relies on the same names and policies in the database, here and in each worker.
         if build not in self.builds:
-            await self.reject(socket, f"build {build[:12]} is not deployed")
+            await self.reject(peer, f"build {build[:12]} is not deployed")
         # Equal builds must give equal answers. Workers that declare the same and compute something else would
         # change an answer without a reason that anybody can see.
         elif greeting.code and self.sources.setdefault(source, greeting.code) != greeting.code:
-            await self.reject(socket, f"another worker runs other code as build {build[:12]}, so change the build")
+            await self.reject(peer, f"another worker runs other code as build {build[:12]}, so change the build")
         elif (
             # A worker that leaves makes room for the one that replaces it.
             sum(
-                isinstance(w, Worker) and w.deployed.fingerprint == build and not w.leaving
-                for w in self.sockets.values()
+                isinstance(w, Worker) and w.deployed.fingerprint == build and not w.leaving for w in self.peers.values()
             )
             >= self.limit
         ):
-            await self.reject(socket, "no slot is free")
+            await self.reject(peer, "no slot is free", Cause.CAUSE_FULL)
         else:
             if not self.numbers:
                 await self.emit(Claim(self.session))
             self.numbers += 1
-            worker = Worker(self.numbers, socket, self.builds[build])
-            self.sockets[socket] = self.slots[worker.number] = worker
-            return Slot(worker.number, build)
+            worker = Worker(self.numbers, peer, self.processes[peer], self.builds[build])
+            self.peers[peer] = self.slots[worker.number] = worker
+            return worker.slot()
         return None
 
-    async def reject(self, socket: int, reason: str):
-        del self.sockets[socket]
-        await self.emit(Close(socket, reason))
+    async def reject(self, peer: int, reason: str, cause: Cause = Cause.CAUSE_REFUSED):
+        del self.peers[peer], self.processes[peer]
+        await self.emit(Close(peer, cause, reason))
 
-    async def part(self, socket: int):
-        """Close the connection of a worker that wanted to leave and has nothing left to do."""
-        del self.sockets[socket]
-        await self.emit(Close(socket, "goodbye", 1000))
+    async def vanish(self, peer: int, reason: str, fate: int):
+        """The listener has lost this worker, unless the engine ended it first."""
+        self.processes.pop(peer, None)
+        if isinstance(worker := self.peers.pop(peer, None), Worker):
+            await self.lose(worker, reason, fate)
 
-    async def expel(self, worker: Worker, reason: str):
-        log.warning("Worker %s loses its connection: %s", worker.number, reason)
-        await self.reject(worker.socket, reason)
-        await self.lose(worker, reason)
+    async def part(self, peer: int):
+        """End a worker that wanted to leave and has nothing left to do."""
+        await self.reject(peer, "goodbye", Cause.CAUSE_LEFT)
 
-    async def lose(self, worker: Worker, reason: str):
-        """The session is over. Nothing that its worker still says or does counts."""
+    async def expel(self, worker: Worker, reason: str, cause: Cause = Cause.CAUSE_FAILED):
+        log.warning("Worker %s of process %s is over: %s", worker.number, worker.process, reason)
+        await self.reject(worker.peer, reason, cause)
+        await self.lose(worker, reason, SILENT)
+
+    async def lose(self, worker: Worker, reason: str, fate: int):
+        """The session is over. Nothing that its worker still says or does counts.
+
+        The fate is DIED if the whole process may be gone, and SILENT if only this worker is at fault.
+        """
         worker.closed = True
         if not worker.leaving:
-            await self.queue(Slot(worker.number, worker.deployed.fingerprint, open=False))
+            await self.queue(worker.slot(open=False))
         match worker.exchange:
             case Stream() as stream:
                 # The rows that it has read are evidence of what went wrong.
                 await stream.flush()
                 worker.exchange = None
-                await self.queue(Lost(stream.job.id, True, reason))
+                await self.queue(Lost(stream.job.id, fate, reason))
             case Call(id, Command() as command):
                 worker.exchange = None
-                await self.queue(Settlement(id, silence(command, reason)))
+                await self.queue(Settlement(id, silence(command, reason), fate))
             case _:
                 # Without permission nothing was sent. dispatch gives the job back once the dataflow has decided.
                 pass
@@ -522,7 +559,7 @@ class Engine:
                 self.idle.append(event)
                 continue
             if isinstance(event, Greeting):
-                if self.sockets.get(event.socket) is not event or not (slot := await self.admit(event)):
+                if self.peers.get(event.peer) is not event or not (slot := await self.admit(event)):
                     continue
                 event = slot
             if isinstance(event, Slot):
@@ -551,7 +588,7 @@ class Engine:
             # A job can still have reached the worker in the cut before the one that retired its slot.
             if worker.leaving and worker.retired and worker.epoch is None and not worker.closed:
                 worker.closed = True
-                await self.part(worker.socket)
+                await self.part(worker.peer)
         self.slots = {n: w for n, w in self.slots.items() if not w.retired or w.epoch is not None}
         pins = [worker.epoch for worker in self.slots.values() if worker.epoch is not None]
         if not news and not pins and self.slots:
@@ -592,7 +629,7 @@ class Engine:
                 if channel == "overdue":
                     # A reply that is already in line was in time.
                     if worker.epoch == key.epoch and worker.exchange:
-                        await self.expel(worker, "no answer in time")
+                        await self.expel(worker, "no answer in time", Cause.CAUSE_EXPIRED)
                     continue
                 if channel in ("evaluate", "service"):
                     if key.epoch != stamp or worker.epoch is not None:
@@ -606,10 +643,11 @@ class Engine:
                     command = Command(*checked(COMMAND, row.value))
                     if reason := unable(worker.deployed, command):
                         worker.exchange = None
-                        await self.queue(Settlement(key, reason))
+                        # The worker was not asked, so this says nothing about its process.
+                        await self.queue(Settlement(key, reason, SILENT))
                         continue
                     call.command, call.frame = command, request(worker.deployed, key, command)
-                    await self.emit(Send(worker.socket, call.frame.SerializeToString()))
+                    await self.emit(Send(worker.peer, call.frame.SerializeToString()))
                 else:
                     # Nothing leaves for a skip, a transfer or a worker that is gone. All need a fresh fence.
                     worker.exchange = None
@@ -620,7 +658,7 @@ class Engine:
         if worker.closed:
             # The dataflow did not know yet. The job goes back as it came.
             gone = "the worker left before it started"
-            await self.queue(Settlement(id) if row is None else Lost(id, False, gone))
+            await self.queue(Settlement(id) if row is None else Lost(id, None, gone))
             return
         if row is None:
             worker.exchange = Call(id)
@@ -629,4 +667,4 @@ class Engine:
         owner, (fn, args) = checked(EVALUATION, row.value)
         stream = Stream(self.db, worker.deployed, Evaluation(id, owner, fn, args), self.name("proposal", *id))
         worker.exchange = stream
-        await self.emit(Send(worker.socket, stream.pin.SerializeToString()))
+        await self.emit(Send(worker.peer, stream.pin.SerializeToString()))

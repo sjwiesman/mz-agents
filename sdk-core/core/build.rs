@@ -9,6 +9,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let files = [
         contracts.join("mz_workflows_contracts/application.proto"),
         contracts.join("mz_workflows_contracts/protocol/runtime.proto"),
+        contracts.join("mz_workflows_contracts/protocol/packet.proto"),
         host.join("host.proto"),
         host.join("expansion.proto"),
     ];

@@ -563,3 +563,83 @@ class Left(_message.Message):
     refusal: str
     unknown: str
     def __init__(self, effects: _Optional[_Mapping[str, Remembered]] = ..., refusal: _Optional[str] = ..., unknown: _Optional[str] = ...) -> None: ...
+
+class LinkInput(_message.Message):
+    __slots__ = ("open", "send", "end", "received", "next")
+    OPEN_FIELD_NUMBER: _ClassVar[int]
+    SEND_FIELD_NUMBER: _ClassVar[int]
+    END_FIELD_NUMBER: _ClassVar[int]
+    RECEIVED_FIELD_NUMBER: _ClassVar[int]
+    NEXT_FIELD_NUMBER: _ClassVar[int]
+    open: bytes
+    send: Carried
+    end: int
+    received: bytes
+    next: Next
+    def __init__(self, open: _Optional[bytes] = ..., send: _Optional[_Union[Carried, _Mapping]] = ..., end: _Optional[int] = ..., received: _Optional[bytes] = ..., next: _Optional[_Union[Next, _Mapping]] = ...) -> None: ...
+
+class Next(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
+
+class Carried(_message.Message):
+    __slots__ = ("worker", "frame")
+    WORKER_FIELD_NUMBER: _ClassVar[int]
+    FRAME_FIELD_NUMBER: _ClassVar[int]
+    worker: int
+    frame: bytes
+    def __init__(self, worker: _Optional[int] = ..., frame: _Optional[bytes] = ...) -> None: ...
+
+class LinkOutput(_message.Message):
+    __slots__ = ("quiet", "opened", "message", "frame", "over", "failed", "broken")
+    QUIET_FIELD_NUMBER: _ClassVar[int]
+    OPENED_FIELD_NUMBER: _ClassVar[int]
+    MESSAGE_FIELD_NUMBER: _ClassVar[int]
+    FRAME_FIELD_NUMBER: _ClassVar[int]
+    OVER_FIELD_NUMBER: _ClassVar[int]
+    FAILED_FIELD_NUMBER: _ClassVar[int]
+    BROKEN_FIELD_NUMBER: _ClassVar[int]
+    quiet: Quiet
+    opened: int
+    message: Message
+    frame: Carried
+    over: Over
+    failed: int
+    broken: str
+    def __init__(self, quiet: _Optional[_Union[Quiet, _Mapping]] = ..., opened: _Optional[int] = ..., message: _Optional[_Union[Message, _Mapping]] = ..., frame: _Optional[_Union[Carried, _Mapping]] = ..., over: _Optional[_Union[Over, _Mapping]] = ..., failed: _Optional[int] = ..., broken: _Optional[str] = ...) -> None: ...
+
+class Quiet(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
+
+class Message(_message.Message):
+    __slots__ = ("data", "sent")
+    DATA_FIELD_NUMBER: _ClassVar[int]
+    SENT_FIELD_NUMBER: _ClassVar[int]
+    data: bytes
+    sent: int
+    def __init__(self, data: _Optional[bytes] = ..., sent: _Optional[int] = ...) -> None: ...
+
+class Over(_message.Message):
+    __slots__ = ("worker", "cause", "reason")
+    class Cause(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+        __slots__ = ()
+        CAUSE_UNSPECIFIED: _ClassVar[Over.Cause]
+        CAUSE_LEFT: _ClassVar[Over.Cause]
+        CAUSE_REFUSED: _ClassVar[Over.Cause]
+        CAUSE_FULL: _ClassVar[Over.Cause]
+        CAUSE_FAILED: _ClassVar[Over.Cause]
+        CAUSE_EXPIRED: _ClassVar[Over.Cause]
+    CAUSE_UNSPECIFIED: Over.Cause
+    CAUSE_LEFT: Over.Cause
+    CAUSE_REFUSED: Over.Cause
+    CAUSE_FULL: Over.Cause
+    CAUSE_FAILED: Over.Cause
+    CAUSE_EXPIRED: Over.Cause
+    WORKER_FIELD_NUMBER: _ClassVar[int]
+    CAUSE_FIELD_NUMBER: _ClassVar[int]
+    REASON_FIELD_NUMBER: _ClassVar[int]
+    worker: int
+    cause: Over.Cause
+    reason: str
+    def __init__(self, worker: _Optional[int] = ..., cause: _Optional[_Union[Over.Cause, str]] = ..., reason: _Optional[str] = ...) -> None: ...

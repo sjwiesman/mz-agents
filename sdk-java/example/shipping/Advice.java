@@ -11,7 +11,7 @@ import com.materialize.workflows.ModelReply;
 import com.materialize.workflows.Scripted;
 import com.materialize.workflows.Tool;
 import com.materialize.workflows.View;
-import com.materialize.workflows.Worker;
+import com.materialize.workflows.WorkerProcess;
 import com.materialize.workflows.Workflow;
 import java.net.URI;
 import java.nio.file.Files;
@@ -62,7 +62,7 @@ public final class Advice {
             case AgentRun.Answered<Answer> answered -> answered.output().message();
             case AgentRun.Stopped<Answer> _ -> "unanswered";
         });
-        try (var worker = Worker.create(app.build(), Files.readAllBytes(path), URI.create(args[1]))) {
+        try (var worker = WorkerProcess.create(app.build(), Files.readAllBytes(path), URI.create(args[1]))) {
             worker.run();
         }
     }

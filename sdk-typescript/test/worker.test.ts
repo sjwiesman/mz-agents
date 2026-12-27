@@ -971,7 +971,7 @@ async function closingServer(t: TestContext, code: number): Promise<{ address: s
       .digest("base64");
     socket.write(
       "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
-        `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+        `Sec-WebSocket-Accept: ${accept}\r\nSec-WebSocket-Protocol: mz-workflows.process.1\r\n\r\n`,
     );
     socket.once("data", () => {
       // The client answers a close frame with its own, and then the server ends the connection.

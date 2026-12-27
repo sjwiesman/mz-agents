@@ -503,7 +503,7 @@ def test_page_eligibility(keys):
                     ("final_names", Update("review")),
                     ("pages", Update("review", 2)),
                     ("rows", Update(("pages", "A"), "payload")),
-                    ("slots", Update(1)),
+                    ("slots", Update(1, 1)),
                     *(("members", Update(owner, (key, i, len(keys)))) for i, key in enumerate(keys, 1)),
                 ]
             )

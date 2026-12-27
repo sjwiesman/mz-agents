@@ -9,7 +9,7 @@ import { createInterface } from "node:readline";
 const module = new WebAssembly.Module(readFileSync(process.argv[2]));
 assert.deepEqual(WebAssembly.Module.imports(module), []);
 const core = new WebAssembly.Instance(module, {}).exports;
-assert.equal(core.mz_abi_version(), 1);
+assert.equal(core.mz_abi_version(), 2);
 
 // Scratch space for a MzSession* and then a MzBuffer, whose pointer and length have 32 bits each.
 const SCRATCH = 12;
@@ -67,6 +67,21 @@ const operations = {
     call((start, length, _, out) => core.mz_step(session, start, length, out), Buffer.from(data, "hex")),
   close: ({ session }) => {
     core.mz_close(session);
+    release();
+    return {};
+  },
+  link: () => {
+    const scratch = alloc(SCRATCH);
+    assert.equal(core.mz_link_open(scratch), 0);
+    const [session] = new Uint32Array(core.memory.buffer, scratch, 1);
+    core.mz_dealloc(scratch, SCRATCH);
+    assert.notEqual(session, 0);
+    return { session };
+  },
+  link_step: ({ session, data }) =>
+    call((start, length, _, out) => core.mz_link_step(session, start, length, out), Buffer.from(data, "hex")),
+  link_close: ({ session }) => {
+    core.mz_link_close(session);
     release();
     return {};
   },

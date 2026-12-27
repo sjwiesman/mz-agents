@@ -26,19 +26,33 @@ fn recorded_calls_give_the_same_outputs() {
     let corpus = fs::read(env::var_os("MZ_SDK_CORPUS").expect("MZ_SDK_CORPUS")).unwrap();
     let mut rest = &corpus[..];
     let mut session: *mut MzSession = null_mut();
+    let mut link: *mut MzLink = null_mut();
     // The last output and its expected bytes. It has to outlive the next call and the session.
     let mut held: Option<(MzBuffer, &[u8])> = None;
-    let (mut calls, mut steps) = (0, 0);
+    let (mut calls, mut steps, mut messages) = (0, 0, 0);
     while !rest.is_empty() {
         let name = take(&mut rest, 1)[0];
         let (input, output) = (length(&mut rest), length(&mut rest));
         let input = take(&mut rest, input).to_vec().into_boxed_slice();
         let expected = take(&mut rest, output);
         calls += 1;
-        if name == b'c' {
-            unsafe { mz_close(session) };
-            session = null_mut();
-            continue;
+        match name {
+            b'c' => {
+                unsafe { mz_close(session) };
+                session = null_mut();
+                continue;
+            }
+            b'l' => {
+                assert!(link.is_null());
+                assert_eq!(unsafe { mz_link_open(&mut link) }, OK);
+                continue;
+            }
+            b'd' => {
+                unsafe { mz_link_close(link) };
+                link = null_mut();
+                continue;
+            }
+            _ => {}
         }
         let (data, len, mut buffer) = (input.as_ptr(), input.len(), MzBuffer::EMPTY);
         let out = &mut buffer;
@@ -55,6 +69,10 @@ fn recorded_calls_give_the_same_outputs() {
                 b's' => {
                     steps += 1;
                     mz_step(session, data, len, out)
+                }
+                b't' => {
+                    messages += 1;
+                    mz_link_step(link, data, len, out)
                 }
                 _ => panic!("call {calls} has the unknown name {name}"),
             }
@@ -76,8 +94,9 @@ fn recorded_calls_give_the_same_outputs() {
     if let Some((mut last, _)) = held {
         unsafe { mz_free(&mut last) };
     }
-    assert!(session.is_null() && steps > 0, "the corpus is incomplete");
-    println!("replayed {calls} calls, {steps} of them steps of a session");
+    let complete = session.is_null() && link.is_null() && steps > 0 && messages > 0;
+    assert!(complete, "the corpus is incomplete");
+    println!("replayed {calls} calls, {steps} of them steps of a session, {messages} of a link");
 }
 
 /// Forget to release outputs, which a host can do without breaking memory safety. The script expects

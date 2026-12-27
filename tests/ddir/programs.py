@@ -16,6 +16,7 @@ GUARD_INPUTS = ("checks", "edits", "replies")
 
 INPUTS = (
     "activated",
+    "alone",
     "authorize",
     "bindings",
     "blocked_sources",
@@ -72,7 +73,7 @@ PROGRAM = "\n".join(
             *(
                 f"program/{name}"
                 for name in PARTS
-                if name not in ("builds", "intake", "failures", "validation", "dispatch")
+                if name not in ("builds", "blame", "intake", "failures", "validation", "dispatch")
             ),
         ),
         (ROOT / "direct.ddp").read_text(),
@@ -84,6 +85,6 @@ def serving(*functions: str) -> list[Change]:
     """One worker of the only build, which has these functions. The registration of a real build says the same."""
     return [
         ("active", Update((), "v1")),
-        ("workers", Update(1, "v1")),
+        ("workers", Update(1, ("v1", 1))),
         *(("rows", Update(("@code", fn), "v1")) for fn in functions),
     ]

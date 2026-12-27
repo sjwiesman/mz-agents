@@ -34,7 +34,7 @@ from mz_workflows import (
 )
 
 from .clock import Jitter, now, sleep
-from .network import PROCESS
+from .network import PEER
 from .schedule import Mood
 
 TIMEOUT = 200
@@ -120,8 +120,8 @@ class Provider:
 
     async def ask(self, site: str, key: str, refusal: type[Exception], call: Call | None = None) -> str | None:
         """Take a while, take effect, and take a while to answer."""
-        process = PROCESS.get()
-        how = self.mood(site, key, process.peer.code)
+        peer = PEER.get()
+        how = self.mood(site, key, peer.worker.code)
         try:
             await sleep(self.jitter.ms(site, 1, 40))
             if call and call.operation in self.decided:
@@ -139,11 +139,14 @@ class Provider:
                     raise EffectUnknown("cannot tell")
                 case "hang":
                     await asyncio.get_running_loop().create_future()
+                case "crash":
+                    self.crash(peer.number)
+                    await asyncio.get_running_loop().create_future()
                 case "stray" if call:
                     self.strays.append(asyncio.create_task(self.land(call)))
                     call = None
                     await asyncio.get_running_loop().create_future()
-            await process.strike("act")
+            await peer.strike("act")
             if call and call.action == "mail":
                 # Another request for the operation can have been decided during the strike.
                 if not self.decided.get(call.operation, True):
@@ -153,7 +156,7 @@ class Provider:
                 self.decided[call.operation] = True
             elif call:
                 call.acted = now()
-            await process.strike("acted")
+            await peer.strike("acted")
             await sleep(TIMEOUT * 2 if how == "late" else self.jitter.ms(site, 1, 40))
             return how
         finally:
@@ -170,7 +173,7 @@ class Provider:
         call.flying = False
 
     async def do(self, ctx: ActionCtx, action: str, verb: str, units: int = 0) -> str | None:
-        call = Call(ctx.id, action, verb, ctx.key, units, PROCESS.get().number, now())
+        call = Call(ctx.id, action, verb, ctx.key, units, PEER.get().number, now())
         self.calls.append(call)
         site = action if verb == "do" else f"{verb} {action}"
         return await self.ask(site, ctx.key.split("/")[-1], EffectFailed, call)
@@ -208,6 +211,8 @@ def shop(provider: Provider, code: int = 1, number: int = 0, build: int = 1) -> 
         provider.observed += 1
         how = await provider.ask("fee", sku, ObservationFailed)
         if how == "invalid":
+            # The SDK ends a worker whose observable returns something else than it declares.
+            PEER.get().hurt = True
             return "seven"  # ty: ignore[invalid-explicit-return]
         if how != "late":
             provider.told.add(sku)

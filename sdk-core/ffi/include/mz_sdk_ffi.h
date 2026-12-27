@@ -7,16 +7,16 @@
  *   - The library owns each output until the host passes its MzBuffer to mz_free. An output stays
  *     valid across later calls and after mz_close.
  *   - A call overwrites the MzBuffer that it gets without reading it. Free an earlier output first.
- *   - The input, the MzBuffer and the MzSession pointer of one call must not overlap.
+ *   - The input, the MzBuffer and the MzSession or MzLink pointer of one call must not overlap.
  *   - Input may be null if its length is zero. Any other pointer must be valid and aligned.
  *
  * Threads
  *   - Calls on one session must never overlap, and that includes mz_close. A session may move between
- *     threads if the host orders the calls. Different sessions are independent.
+ *     threads if the host orders the calls. Different sessions are independent. The same holds for links.
  *   - No function calls back into the host or waits for I/O.
  *
  * Failures
- *   - MZ_OK means the output holds a serialized BuildResult, RuleResult, ValueResult or Output. A
+ *   - MZ_OK means the output holds a serialized BuildResult, RuleResult, ValueResult, Output or LinkOutput. A
  *     Rejected or Closed transfer is such an output and no failure of the call.
  *   - With any other status the output is {NULL, 0} and needs no mz_free.
  *   - The native library contains panics, and Rust's panic handler reports them on stderr. A panic in
@@ -33,7 +33,7 @@
 extern "C" {
 #endif
 
-#define MZ_ABI_VERSION 1
+#define MZ_ABI_VERSION 2
 
 #define MZ_OK 0
 /* A required pointer is null, or the input is longer than any object can be. The session is unchanged. */
@@ -42,6 +42,7 @@ extern "C" {
 #define MZ_PANICKED 2
 
 typedef struct MzSession MzSession;
+typedef struct MzLink MzLink;
 
 typedef struct MzBuffer {
   uint8_t *data;
@@ -79,6 +80,15 @@ void mz_free(MzBuffer *out);
 
 /* Release a session in any state. Null is allowed. The handle is invalid afterwards. */
 void mz_close(MzSession *session);
+
+/* Open the connection that the workers of a process share. A failure sets *link to null. */
+int32_t mz_link_open(MzLink **link);
+
+/* Apply one serialized LinkInput. */
+int32_t mz_link_step(MzLink *link, const uint8_t *data, size_t len, MzBuffer *out);
+
+/* Release a link in any state. Null is allowed. The handle is invalid afterwards. */
+void mz_link_close(MzLink *link);
 
 #ifdef __wasm32__
 /*

@@ -57,9 +57,13 @@ let wire_stock = input "stock" : (Ticket, (Question, StockInput));
 let wire_rules = input "rules" : (Ticket, (Question, RuleInput));
 
 -- builds.ddp is missing here, because one build is enough. Say directly which
--- workers can take jobs, and when an activation asks to try everything again.
-let slots = input "slots" : (int, ());
+-- workers can take jobs and in which process they run, and when an activation asks to try everything again.
+let slots = input "slots" : (int, int);
 let activated = input "activated" : ((), Epoch);
+
+-- blame.ddp is missing here, because it needs to know how each job ended. Say
+-- directly which jobs have to run alone.
+let alone = input "alone" : (Owner, ()) | map((o, _) -> (o inject Evaluate, ()));
 
 -- failures.ddp is missing here, because it reads the inbox. Say directly who has
 -- to wait after a failure and which failed calls somebody asks to try again.

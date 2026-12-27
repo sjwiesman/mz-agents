@@ -1,12 +1,15 @@
-"""Each connection carries one invocation at a time."""
+"""Each worker runs one invocation at a time."""
 
 from typing import Any
 
 from google.protobuf.message import DecodeError
 
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from mz_workflows_contracts.protocol.packet_pb2 import Packet
 
 VERSION = 7
+# The WebSocket subprotocol of a worker process, whose messages are the packets of packet.proto.
+SUBPROTOCOL = "mz-workflows.process.1"
 MAX_BATCH = 64
 MAX_FACTS = 1 << 18
 # A worker that wants no more jobs sends these bytes. The message is empty, so every encoder writes the same.
@@ -15,6 +18,16 @@ LEAVE = pb.Frame(leave=pb.Leave()).SerializeToString()
 
 class ProtocolError(ValueError):
     pass
+
+
+def unpack(message: str | bytes) -> Packet:
+    """Read one message of the connection of a worker process."""
+    if not isinstance(message, bytes):
+        raise ProtocolError("expected a binary message")
+    try:
+        return Packet.FromString(message)
+    except DecodeError as error:
+        raise ProtocolError("malformed packet") from error
 
 
 def decode(raw: str | bytes, *kinds: str, pin: pb.Frame | None = None) -> pb.Frame:

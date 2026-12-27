@@ -13,6 +13,7 @@ from typing import Literal
 
 from mz_workflows.agents.model import Adapter, Reply, Request
 from mz_workflows.agents.provider import ProviderTurn
+from mz_workflows.sdk.clients import per_worker
 from mz_workflows.sdk.policy import Measured, ObservationFailed
 
 try:
@@ -41,8 +42,7 @@ class Claude(Adapter):
         client: Callable[[], Client] = AsyncAnthropic,
     ):
         self.model, self.effort, self.max_tokens = model, effort, max_tokens
-        self._build = client
-        self._client: Client | None = None
+        self._client = per_worker(client)
 
     @property
     def version(self) -> str:
@@ -52,17 +52,14 @@ class Claude(Adapter):
         return ProviderTurn("anthropic", self.model, self.effort, self.max_tokens)
 
     def start(self) -> None:
-        self._client = self._build()
+        self._client()
 
     async def turn(self, request: Request) -> Reply | Measured[Reply]:
-        if self._client is None:
-            self.start()
-        assert self._client
         turn = self._begin()
         body = turn.body(request)
         try:
             # A long answer outlasts an idle connection, so stream it and wait for the end.
-            async with self._client.messages.stream(**body) as stream:
+            async with self._client().messages.stream(**body) as stream:
                 message = await stream.get_final_message()
         except APIStatusError as exc:
             # The SDK has already retried whatever could work. After any other error the engine asks again.

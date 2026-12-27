@@ -75,10 +75,12 @@ def enumerate_faults(workers: int = 1) -> Iterator[Schedule]:
 # Which piece of user code can misbehave in which ways, by the kind of the row.
 SITES = {
     "price": [("fulfil", "raise"), ("fulfil", "crash")],
-    "fee": [("fee", how) for how in ("raise", "refuse", "retry", "hang", "invalid", "late")],
-    "ship": [("ship", how) for how in ("raise", "refuse", "retry", "unknown", "hang", "invalid", "late", "stray")],
-    "mail": [("mail", how) for how in ("raise", "retry", "hang", "late", "stray")],
-    "hold": [("reserve", how) for how in ("raise", "refuse", "unknown", "hang", "late", "stray")]
+    "fee": [("fee", how) for how in ("raise", "refuse", "retry", "hang", "invalid", "late", "crash")],
+    "ship": [
+        ("ship", how) for how in ("raise", "refuse", "retry", "unknown", "hang", "invalid", "late", "stray", "crash")
+    ],
+    "mail": [("mail", how) for how in ("raise", "retry", "hang", "late", "stray", "crash")],
+    "hold": [("reserve", how) for how in ("raise", "refuse", "unknown", "hang", "late", "stray", "crash")]
     + [("update reserve", how) for how in ("raise", "refuse", "late")]
     + [("undo reserve", how) for how in ("raise", "refuse", "unknown", "hang", "late", "stray")],
     "trip": [
@@ -89,6 +91,12 @@ SITES = {
     ],
     "claim": [("claim", "raise")],
 }
+# What can go wrong when a saga takes back its charge, because the shipment was refused.
+REFUNDS = ("raise", "refuse", "unknown", "hang", "late", "stray", "crash")
+
+
+def refund(key: str, how: str, times: int = 1) -> tuple[Mood, Mood]:
+    return Mood("ship", key, "refuse"), Mood("undo charge", key, how, times)
 
 
 def enumerate_moods() -> Iterator[Schedule]:
@@ -98,6 +106,9 @@ def enumerate_moods() -> Iterator[Schedule]:
             key = "a" if site == "fee" else "x"
             for times in (1, 0):
                 yield Schedule(PATHS[path], moods=(Mood(site, key, how, times),), note=path)
+    for how in REFUNDS:
+        for times in (1, 0):
+            yield Schedule(PATHS["trip"], moods=refund("x", how, times), note="trip")
 
 
 def enumerate_switches(step: int = 23) -> Iterator[Schedule]:
@@ -138,8 +149,8 @@ def scenario(seed: int) -> Schedule:
     for _ in range(rng.choice([0, 1, 3])):
         at, sku = rng.randrange(1, span), rng.choice(skus)
         path, key = rng.choice(keys)
-        change = rng.choice(["price", "price", "bug", "poison", "stock", "delete", "kind"])
-        if change in ("delete", "kind"):
+        change = rng.choice(["price", "price", "bug", "poison", "stock", "delete", "kind", "units"])
+        if change in ("delete", "kind", "units"):
             # A withdrawal says more once the order has done something.
             at += next((edit.at for edit in edits if edit.key == key), 0)
         match change:
@@ -154,6 +165,9 @@ def scenario(seed: int) -> Schedule:
             case "delete" if path not in ("trip", "claim"):
                 edits.append(Edit(at, "app.orders", key))
                 gone.add(key)
+            case "units" if path not in ("trip", "claim"):
+                # What has been sent by then cannot change any more.
+                edits.append(order(key, path, 3, sku, at))
             case "kind" if path not in ("trip", "claim"):
                 kind = rng.choice(["price", "fee", "hold"])
                 edits.append(order(key, kind, 1, sku, at))
@@ -202,11 +216,48 @@ def scenario(seed: int) -> Schedule:
         clerk=rng.choice([100, 100, 1000, 3000]),
         note=f"seed {seed}",
     )
+    rng = Random(f"refund {seed}")
+    for path, key in keys:
+        if path == "trip" and rng.random() < 0.2 and key not in {mood.key for mood in moods}:
+            plan = replace(plan, moods=plan.moods + refund(key, rng.choice(REFUNDS), rng.choice([1, 1, 0])))
     if seed % 5 == 1:
         plan = crowded(plan, Random(f"crowd {seed}"), span, skus)
     if seed % 2:
         plan = upgraded(plan, Random(f"upgrade {seed}"), span)
-    return scaled(plan, Random(f"scale {seed}"), span) if seed % 3 == 0 else plan
+    if seed % 3 == 0:
+        plan = scaled(plan, Random(f"scale {seed}"), span)
+    if seed % 3 == 1:
+        # A slow connection, on which both sides have to wait for each other.
+        plan = replace(plan, rate=Random(f"rate {seed}").choice([2, 10, 50]))
+    return shared(plan, Random(f"share {seed}")) if seed % 4 >= 2 else plan
+
+
+def shared(plan: Schedule, rng: Random) -> Schedule:
+    """Give each worker up to three others in its process. They share its build and its end."""
+    workers = tuple(replace(worker, process=n) for n, worker in enumerate(plan.workers, 1))
+    # Faults name a worker by its place, so the others follow at the end.
+    more = tuple(worker for worker in workers for _ in range(rng.randint(0, 3)))
+    plan = replace(plan, workers=workers + more, slots=rng.randint(plan.slots, len(workers + more)))
+    return deadly(plan, rng) if rng.random() < 0.6 else plan
+
+
+def deadly(plan: Schedule, rng: Random) -> Schedule:
+    """Let one or two orders crash their process twice, a few times or always, while others run beside them."""
+    orders = [edit for edit in plan.edits if edit.table == "app.orders" and edit.row]
+    moods, edits = list(plan.moods), list(plan.edits)
+    for edit in rng.sample(orders, min(len(orders), rng.randint(1, 2))):
+        kind = (edit.row or {})["kind"]
+        site = rng.choice(["fulfil", {"ship": "ship", "mail": "mail", "hold": "reserve"}.get(kind, "fulfil")])
+        moods.insert(0, Mood(site, edit.key, "crash", rng.choice([2, 2, 3, 0])))
+        if site == "fulfil" and rng.random() < 0.5:
+            # New units are another question to the same row, and the row stays suspect.
+            row = {**(edit.row or {}), "units": 3}
+            edits.append(Edit(edit.at + rng.choice([500, 2000, 13_000]), "app.orders", edit.key, row))
+    # Orders that arrive at the pauses of the bad ones, and find a process kept free or a job alone.
+    for i in range(rng.randint(2, 8)):
+        edits.append(order(f"n{i}", "price", at=rng.choice([1100, 1200, 11_200, 11_300]) + rng.randrange(200)))
+    edits.sort(key=lambda edit: edit.at)
+    return replace(plan, moods=tuple(moods), edits=tuple(edits), calm=max(plan.calm, edits[-1].at + 1000))
 
 
 def scaled(plan: Schedule, rng: Random, span: int) -> Schedule:

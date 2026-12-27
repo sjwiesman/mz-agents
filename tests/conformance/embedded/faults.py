@@ -29,8 +29,7 @@ from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from websockets.asyncio.client import connect
-from websockets.asyncio.server import ServerConnection, serve
+from websockets.asyncio.server import ServerConnection
 from websockets.exceptions import ConnectionClosed
 
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
@@ -39,6 +38,7 @@ from mz_workflows_runtime.replay import replay
 from tests.conformance.embedded.check import START, STEP, scratch
 from tests.conformance.embedded.mixed import MAX_FRAME, WORKERS, launched, until
 from tests.conformance.standalone.check import FAILURES, OUTPUT, POOLS, RUNTIME
+from tests.wire import connect, serve
 
 FAULTS = {
     "A": (("run", signal.SIGKILL), ("call", signal.SIGTERM)),
@@ -167,7 +167,7 @@ async def rerun(journal: Path, received: list[list[bytes]]) -> None:
 
     def see(effect: Effect) -> None:
         if isinstance(effect, Send):
-            sent[effect.socket].append(effect.data)
+            sent[effect.peer].append(effect.data)
 
     await replay(journal, see)
     for frames in filter(None, received):

@@ -32,7 +32,7 @@ Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-a
 | How a stock sample retires purchases | A sample may retire a covered prefix and stay unavailable until a later clean read. | [Sampling](packages/runtime/src/mz_workflows_runtime/ddp/program/samples.ddp) discards the entire count if a purchase overlaps. A new count must start after every settlement it retires. The balance disappears while a purchase is in flight. |
 | What numbers fit | SQL uses numeric arithmetic for aggregate balances. | DDIR uses signed 64-bit integers. Keep all intermediate products, sums and time arithmetic in range. |
 | What maintenance removes | The maintainer checkpoints the prefix and retires historical engine rows. | `maintain` only removes superseded output mirror rows. DDIR retains business bindings and guarded source revisions in memory. Ordinary owner versions need no separate index. The delivery log grows separately. |
-| How workers disconnect | A slot can be reused after a disconnect. | A slot lasts for one connection. Workers can come and go, and [a lost job runs again](#when-code-or-a-worker-fails). Run one uninterrupted runtime. |
+| How workers disconnect | A slot can be reused after a disconnect. | A slot lasts for one worker. Workers can come and go, and [a lost job runs again](#when-code-or-a-worker-fails). Run one uninterrupted runtime. |
 | What SQL readers see | Input and output views share one Materialize timeline. | A [bridge](packages/runtime/src/mz_workflows_runtime/bridge.py) publishes each epoch's changed answers atomically. A SQL query can see newer inputs alongside older workflow answers. |
 
 **Installing the typed runtime.** Upgrade workers and the listener together for [protocol v7](docs/protocol.md). `mz-workflows-sdk build` turns an app into an artifact, a file with every declaration and no code. The engine in `mz_workflows_runtime` works from that artifact and never imports the SDK or your modules. From Python, call `install(db, app.build_artifact())` from `mz_workflows_runtime.deployment`. Use a fresh scratch database for the [typed projections and mirror](docs/plans/2026-12-17-ddir-runtime-boundary.md#implementation-boundary). Earlier schemas have different columns. Application values stay JSON. The same DDP program handles every deployment.
@@ -345,9 +345,9 @@ The action name and its key identify one resource across all workflows. The key 
 | Held by another owner | Wait. | Wait. |
 | Permanent | Reuse an exact match. | Reuse an exact match. |
 
-A permanent resource cannot be demoted, automatically released or changed. A mismatched request stays unresolved. Use the result of an awaited call when the workflow output must depend on confirmation.
+A permanent resource cannot be demoted, automatically released or changed. A mismatched request stays unresolved, and `mw.failures` lists it as `stuck` until the row or the code asks for something else. So does a request for a key that was refused for good with another target. If a changed order deserves another action, put the revision into the key. Use the result of an awaited call when the workflow output must depend on confirmation.
 
-- Commit-only actions need only the create handler. Maintenance requires `@action.undo` taking the latest receipt and returning `None`. Implement `@action.update` taking that receipt and the new target, returning a replacement receipt. Without it, a changed target waits and the hold stays intact. See [Studios](examples/workflows/studios/app.py).
+- Commit-only actions need only the create handler. Maintenance requires `@action.undo` taking the latest receipt and returning `None`. Implement `@action.update` taking that receipt and the new target, returning a replacement receipt. Without it, a changed target waits, also as `stuck`, and the hold stays intact. See [Studios](examples/workflows/studios/app.py).
 - Every handler may take a leading `ctx: ActionCtx`. Its `id` identifies this provider operation, `owner` identifies the declaring workflow row and `key` is the resource key. Use `ctx.id` for deduplication. Raise `EffectFailed` only for a definitive refusal. Any other exception or a timeout makes the outcome [unknown](#when-nobody-knows-whether-it-happened).
 - `promote_after` needs both permissions and a positive duration. The await returns the hold receipt immediately upon confirmation. Materialize measures elapsed time from the first successful hold settlement. Updates preserve that start. Successful cleanup resets it. At the deadline the same owner must still authorize the exact held target. Promotion copies the receipt locally and takes nothing more from any pool. If the provider itself must finalize a purchase, model that as a separate commit.
 - A [saga](docs/coordination.md#reverse-compensation) can register `@action.compensate` for business-specific reversal. Regular maintenance always uses `undo`.
@@ -685,7 +685,8 @@ One bad row does not stop the others.
 
 - **An error in workflow code** ends that call. The same rows would raise it again, so the engine waits until one of them changes.
 - **A worker that you stop** [finishes its job first](#stop-a-worker), so nothing runs twice and no outcome is unknown.
-- **A lost worker** costs nothing but time. Its row runs again on another worker after a second. A row that has lost three workers in a row is left alone until its input changes.
+- **A lost worker** costs nothing but time. Its row runs again on another worker after a second. After three timeouts or broken replies in a row it is left alone until its input changes.
+- **A crash takes the whole worker process along**, with every job that runs in it. The runtime cannot see which job caused it. A row that was in two crashes in a row makes its next attempt alone in a process. If that one dies too, the row is left alone until its input changes. No row is given up because of a neighbor.
 - **An observable that raises, times out or returns a wrong value** is asked three times in about eleven seconds. Raise `Retryable` in an action for the same treatment, but only if nothing has happened yet.
 - **An undo that is refused** leaves the hold where it is. The row can still finish and have a valid answer.
 - **Holds stay while a row fails**, even if the row has changed and no longer needs them. Only a run that finishes says what to keep. Delete the row to release them at once.
@@ -852,7 +853,7 @@ uv run mz-workflows run
 uv run mz-workflows-sdk serve my_app:app
 ```
 
-Start more `serve` processes to overlap work for different owners. Workers can come and go at any time, and a new one gets the oldest waiting job. Up to 256 workers of each build can be connected at once. `mz-workflows run --workers N` changes that limit. [Stop a worker](#stop-a-worker) with SIGTERM or Ctrl+C. One database serves [one session](docs/protocol.md#sessions). A second `run` refuses to start, because it would repeat completed actions. With `--journal FILE` the runtime records its input, and `mz-workflows replay FILE` [repeats the session](docs/protocol.md#one-ordered-input) without a database. All workers share [one ordering stream and one dispatch stream](docs/protocol.md#worker-concurrency). Application input views may already contain rows.
+Start more worker processes to overlap work for different owners, or [more workers in each](#run-several-workers-in-one-process). Workers can come and go at any time, and a new one gets the oldest waiting job. Up to 256 workers of each build can be connected at once. `mz-workflows run --workers N` changes that limit. [Stop a worker](#stop-a-worker) with SIGTERM or Ctrl+C. One database serves [one session](docs/protocol.md#sessions). A second `run` refuses to start, because it would repeat completed actions. With `--journal FILE` the runtime records its input, and `mz-workflows replay FILE` [repeats the session](docs/protocol.md#one-ordered-input) without a database. All workers share [one ordering stream and one dispatch stream](docs/protocol.md#worker-concurrency). Application input views may already contain rows.
 
 Workers never connect to Materialize. The installer, runtime and any trusted application writer need database access. The worker dials `ws://127.0.0.1:8888/connect` and must have the fingerprint of an installed or deployed artifact, which `build` prints. Doc comments are not part of the artifact, except the text an agent's model reads: tool docstrings and the output schema. Use a trusted local worker. The protocol verifies references to supplied values. It cannot prove arbitrary Python is deterministic. Row fetches resume the current stack. New snapshots can run a function again. Keep workflow bodies and computes free of I/O, ambient state and side effects. Only action and observation handlers contact providers. Bind all compute inputs explicitly.
 
@@ -866,9 +867,36 @@ Duplicate keys block the affected key. A null key blocks the projection. Supply 
 
 To reclaim superseded output mirror rows, run `uv run mz-workflows maintain --limit 128`. Run **one maintainer per installation**. It retires up to that many rows in each batch until none are left. With `enable_repeat_row` enabled, the command writes exact negative copies of the retired rows. Otherwise it deletes them by key and epoch. Only the local setup script changes this system flag. Keep the database for the lifetime of its commitments and seals.
 
+### Run several workers in one process
+
+`mz-workflows-sdk serve my_app:app --workers 8` runs eight workers in one worker process. They share its memory, its modules and one connection to the runtime. Each has its own thread and event loop, so a handler that blocks or takes long holds up only its own worker. The default is one worker, which runs in the main thread. The `serve` commands of a [Java](sdk-java/README.md#run-a-worker) and a [TypeScript](sdk-typescript/README.md#run-or-test-a-worker) application have the same option.
+
+| Several workers in a process | Several processes |
+| --- | --- |
+| Save memory and suit handlers that wait for a service | Suit handlers that compute in Python, because only one thread of a process runs Python code at a time |
+| Hold each other up while Python code computes. `sys.setswitchinterval(0.0005)` in your module makes that [much shorter](docs/sdk-measurements.md#one-bad-worker-in-a-process) and computing a little slower | Compute in parallel |
+| A crash ends the jobs of all of them, and each action that was under way has [an unknown outcome](#when-nobody-knows-whether-it-happened) | A crash ends one job |
+
+An async client belongs to the event loop that first used it. With several workers, make one for each:
+
+```python
+from mz_workflows import per_worker
+
+client = per_worker(lambda: httpx.AsyncClient(timeout=30))
+
+
+@app.observable(start=client)
+async def rate(zone: str) -> int:
+    return (await client().get(f"/rates/{zone}")).json()
+```
+
+`client()` gives the one of the current worker, and `start=` makes it before the first job. The clients of the built-in agents work this way already. Other global state is shared between the threads.
+
+A worker that fails is replaced after a second. If workers keep failing and no job ends, the process finishes the other jobs and exits with status 1. The runtime spreads jobs over the processes, so it gives a second one to a process only when every other process with a free worker has one too.
+
 ### Stop a worker
 
-Send SIGTERM to a `serve` process, or press Ctrl+C. The worker tells the runtime that it wants no more jobs. It finishes the one it has, and that counts as always. Then the runtime closes the connection and the process exits with status 0. A second signal stops it at once, like a crash.
+Send SIGTERM to a `serve` process, or press Ctrl+C. Every worker in it tells the runtime that it wants no more jobs. It finishes the one it has, and that counts as always. Then the process exits with status 0. A second signal stops it at once, like a crash.
 
 You can remove workers at any time this way, for example to scale down or to replace a container. Give the process longer to stop than its longest job. An action has 5 seconds more than its declared timeout, and an evaluation has the `--timeout` of the runtime. If the process is killed first, the row runs again, and an action that was under way can have an unknown outcome.
 

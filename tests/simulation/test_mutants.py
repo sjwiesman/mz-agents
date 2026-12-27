@@ -3,19 +3,22 @@
 A property that no defect can break proves nothing. Each case names the defect, the schedule and what breaks.
 """
 
+import asyncio
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 
-from mz_workflows_runtime import engine, listener
+from mz_workflows.sdk.process import Process
+from mz_workflows_runtime import connections, engine, listener
 from mz_workflows_runtime.inputs import DONE, NOTHING, OBSERVE, REFUSED, SAMPLE, Greeting, ProviderReply, Slot
 from mz_workflows_runtime.providers import request, silence
 from mz_workflows_runtime.registration import registration
 
-from .generate import PATHS, order, price
+from .generate import PATHS, order, price, stock
 from .run import run
 from .schedule import Edit, Fault, Mood, Schedule, Switch, Worker
 
@@ -67,8 +70,56 @@ async def hurry(self, *cut):
     await CLOSE(self, *cut)
     for worker in self.slots.values():
         if worker.leaving and worker.retired and not worker.closed:
-            await self.part(worker.socket)
-            await self.lose(worker, "it left")
+            await self.part(worker.peer)
+            await self.lose(worker, "it left", engine.SILENT)
+
+
+class Polite:
+    """A socket that reads only while it has nothing to write."""
+
+    def __init__(self, socket):
+        self.socket, self.idle = socket, asyncio.Event()
+        self.idle.set()
+
+    def __getattr__(self, name):
+        return getattr(self.socket, name)
+
+    async def send(self, data):
+        self.idle.clear()
+        try:
+            await self.socket.send(data)
+        finally:
+            self.idle.set()
+
+    async def recv(self):
+        await self.idle.wait()
+        return await self.socket.recv()
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        await self.idle.wait()
+        return await anext(self.socket)
+
+
+@contextmanager
+def politeness():
+    """Both ends of a connection let the other one finish first."""
+    build, sockets = connections.Connection.__init__, {}
+
+    def connection(self, socket: Any, *rest):
+        polite: Any = Polite(socket)
+        build(self, polite, *rest)
+
+    def polite(method):
+        return lambda self, socket: method(self, sockets.setdefault(self, Polite(socket)))
+
+    with (
+        patch.object(connections.Connection, "__init__", connection),
+        patch.multiple(Process, _read=polite(Process._read), _write=polite(Process._write)),
+    ):
+        yield
 
 
 def anew(deployed, id, command):
@@ -117,6 +168,9 @@ HASTY = Schedule(
     tick=20,
 )
 
+# That letter arrives, but nobody hears of it. The person sees it on the next day and takes the note back.
+REGRET = replace(HASTY, moods=(Mood("mail", "x", "hang", 1), Mood("mail", "x", "late", 3)))
+
 # The second build takes over while both have a worker.
 NEXT = (Worker(), Worker(code=2, build=2))
 
@@ -143,8 +197,62 @@ CROWD = Schedule(
 # The first worker is asked to leave during its job, and the second one stays.
 SWAP = replace(CROWD, workers=(Worker(until=25), Worker()))
 
+# Two processes with two workers each, which get their slots in this order. One order comes while another runs, and
+# then two come at once.
+PAIRS = Schedule(
+    (price(3), *(order(f"o{i}", "price", at=at) for i, at in enumerate((300, 305, 600, 600)))),
+    workers=tuple(Worker(at=30 * i, process=1 + i // 2) for i in range(4)),
+    slots=4,
+    tick=20,
+)
+
+# One order crashes its process every time. Others run beside it, and more come whenever it is due again.
+KILLER = Schedule(
+    (
+        price(3),
+        *(order(f"y{i}", "fee", at=300) for i in range(3)),
+        order("x", "price", at=300),
+        *(
+            order(f"z{i}", "fee", at=at)
+            for i, at in enumerate((1290, 1300, 1310, 1320, 11_300, 11_310, 11_320, 11_330))
+        ),
+    ),
+    workers=tuple(Worker(at=20 * i, process=1 + i % 2) for i in range(6)),
+    slots=6,
+    moods=(Mood("fulfil", "x", "crash"),),
+    tick=20,
+    calm=13_000,
+    clerk=0,
+)
+
+# A letter whose handler crashes three times. When it is due again, both processes are busy and more orders come.
+LETTER = replace(
+    KILLER,
+    edits=(
+        price(3),
+        order("x", "mail", at=300),
+        *(order(f"{at}-{i}", "price", at=at) for at in (2330, 2334, 2338, 2342, 2346) for i in range(5)),
+    ),
+    moods=(Mood("mail", "x", "crash", 3),),
+)
+
+# The worker says nothing instead of its first two replies, and then it is healthy.
+SILENT = replace(
+    once("price", Fault(0, "send", 2, "stall", 1500), Fault(0, "send", 5, "stall", 1500), calm=8000),
+    edits=PATHS["price"][:2],
+)
+
 # The worker of the last build is just about to finish.
 LATE = upgrade("claim", 40)
+
+# Eight workers behind one slow connection, and more work than it can carry at once.
+NARROW = Schedule(
+    (price(3), *(order(f"o{i}", "hold", at=300) for i in range(12)), stock(12)),
+    workers=tuple(Worker(process=1) for _ in range(8)),
+    slots=8,
+    rate=2,
+    tick=20,
+)
 
 MUTANTS = {
     "send a lost action again": Mutant(silent(NOTHING), once("ship", ACTED), "one effect"),
@@ -162,10 +270,15 @@ MUTANTS = {
         patch.object(engine.Engine, "expel", stop), once("price", Fault(0, "send", 2, "garbage")), "contained"
     ),
     "never give up a row that kills workers": Mutant(
-        program(("(s.losses, 3) ge) | map((o, _)", "0) | map((o, _)")), POISON, "progress"
+        program(("s : Strike) -> ((s.own, 3) ge, (s.deaths, 3) ge) any)", "s : Strike) -> 0)")), POISON, "progress"
     ),
     "give up without a word": Mutant(
         program(("raised_failures + lost_failures", "raised_failures")), POISON, "progress"
+    ),
+    "hide a request that can never be granted": Mutant(
+        program((" + undo_failures + stuck_failures | min", " + undo_failures | min")),
+        Schedule((order("x", "ship", 2), order("x", "ship", 3, at=500))),
+        "progress",
     ),
     "ignore the person who asks for a retry": Mutant(
         program(
@@ -183,7 +296,20 @@ MUTANTS = {
     "believe a person while a repeat is out": Mutant(
         program((" * !under_way(op, _) |-", " |-")), HASTY, "no silent call"
     ),
-    "hide a hold that cannot be undone": Mutant(program((" + undo_failures | min", " | min")), UNDO, "balanced"),
+    "count an answer that a person took back": Mutant(
+        program(
+            (
+                "by_hand_at - (by_hand_at | delay((_, (_, (t))) -> ((t, 1) add)))\n"
+                "    | reduce((_, rows) -> rows map ((row, n) -> ((n, 0) gt, (row, 1))) filter)",
+                "by_hand_at - (by_hand_at | delay((_, (_, (t))) -> ((t, 1) add)))\n    | distinct",
+            )
+        ),
+        REGRET,
+        "no silent call",
+    ),
+    "hide a hold that cannot be undone": Mutant(
+        program((" + undo_failures + stuck_failures | min", " + stuck_failures | min")), UNDO, "balanced"
+    ),
     "wait forever for a silent worker": Mutant(
         program(('output "overdue" = leases_now |', 'output "overdue" = leases_now | filter((_, _) -> (0, 1) eq) |')),
         once("price", Fault(0, "send", 2, "stall", 10_000_000), workers=(Worker(), Worker())),
@@ -196,8 +322,8 @@ MUTANTS = {
     "give jobs to every build": Mutant(
         program(
             (
-                "(build, slot)) | join(active_build, (_, (slot, _)) -> (slot, ()));",
-                "(build, slot)) | map((_, slot) -> (slot, ()));",
+                "\n    | join(active_build, (_, (worker, _)) -> worker);",
+                " | map((_, worker) -> worker);",
             )
         ),
         upgrade("price", 200),
@@ -224,6 +350,19 @@ MUTANTS = {
         CROWD,
         "in order",
     ),
+    "fill one process before the next": Mutant(
+        program(("((), (place, slot)))", "((), (0, slot)))")), PAIRS, "in order"
+    ),
+    "forget who is busy in a process": Mutant(
+        program(("(process, (0, id.slot))", "(0, (0, id.slot))")), PAIRS, "in order"
+    ),
+    "take every worker for a process of its own": Mutant(
+        patch.object(
+            engine.Worker, "slot", lambda w, open=True: Slot(w.number, w.deployed.fingerprint, w.number, open)
+        ),
+        PAIRS,
+        "in order",
+    ),
     "keep skipping jobs that were passed": Mutant(
         program(("((skip, before) sub, slot)", "(skip, slot)")), CROWD, "in order"
     ),
@@ -245,9 +384,43 @@ MUTANTS = {
         CROWD,
         "in order",
     ),
+    "give a job that kills processes company": Mutant(
+        program(("filter((_, n) -> (n, 2) ge) | map((job, _)", "filter((_, n) -> (n, 99) ge) | map((job, _)")),
+        KILLER,
+        "alone",
+    ),
+    "forget the dead processes while a row rests": Mutant(
+        program(("(evaluations | map((o, _) -> (o inject Evaluate, ())))", "(demand | map((job, _) -> (job, ())))")),
+        KILLER,
+        "alone",
+    ),
+    "take a silent worker for a dead process": Mutant(
+        program(
+            (
+                "fates(id, 2) * busy(id, job) |- (job, ());",
+                "fates(id, f) * busy(id, job) |- (job, f) | filter((_, f) -> (f, 1) ge) | map((job, _) -> (job, ()));",
+            )
+        ),
+        SILENT,
+        "alone",
+    ),
+    "let others join a job that runs alone": Mutant(
+        program(("let closed = lone_rooms + (kept", "let closed = (kept")), LETTER, "alone"
+    ),
+    "keep no process free for a job that runs alone": Mutant(
+        program(("let closed = lone_rooms + (kept | map((process, _) -> (process, ())));", "let closed = lone_rooms;")),
+        LETTER,
+        "in order",
+    ),
+    "give a row up after two dead processes": Mutant(
+        program(("s : Strike) -> ((s.own, 3) ge, (s.deaths, 3)", "s : Strike) -> ((s.own, 3) ge, (s.deaths, 2)")),
+        KILLER,
+        "own fault",
+    ),
     "close on a leaving worker before its job ends": Mutant(
         patch.object(engine.Engine, "close", hurry), SWAP, "clean leave"
     ),
+    "read only while there is nothing to write": Mutant(politeness(), NARROW, "connected"),
     "keep the slot of a leaving worker": Mutant(
         queued(lambda event: not (isinstance(event, Slot) and not event.open)), SWAP, "clean leave", 3_000
     ),

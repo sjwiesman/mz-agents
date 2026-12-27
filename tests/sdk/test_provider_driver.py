@@ -9,8 +9,10 @@ from pydantic import AfterValidator, BaseModel
 
 from mz_workflows import ActionCtx, App, EffectFailed, Measured, ObservationFailed, Retryable
 from mz_workflows.sdk import worker
+from mz_workflows.sdk.process import Seat
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError
+from tests.wire import serve
 
 PIN = pb.AssignmentId(slot=1, epoch=3)
 
@@ -50,24 +52,23 @@ def carrier() -> tuple[App, list[Any]]:
     return app, seen
 
 
-class Socket:
-    """Stands in for the connection of a worker. The runtime sends these frames and hangs up."""
+def converse(app: App, frames: list[pb.Frame]) -> list[pb.Frame]:
+    """Play a runtime that sends these frames, each after the answer to the last one, and hangs up."""
+    sent: list[pb.Frame] = []
 
-    def __init__(self, frames: list[pb.Frame]):
-        self.frames, self.sent = frames, []
+    async def peer(socket: Any) -> None:
+        sent.append(pb.Frame.FromString(await socket.recv()))
+        for frame in frames:
+            await socket.send(frame.SerializeToString())
+            sent.append(pb.Frame.FromString(await socket.recv()))
+        await socket.close()
 
-    async def __aenter__(self):
-        return self
+    async def run() -> None:
+        async with asyncio.timeout(10), serve(peer, "127.0.0.1", 0) as server:
+            await worker.serve(app, f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/connect")
 
-    async def __aexit__(self, *exc):
-        return None
-
-    async def __aiter__(self):
-        for frame in self.frames:
-            yield frame.SerializeToString()
-
-    async def send(self, raw: bytes):
-        self.sent.append(pb.Frame.FromString(raw))
+    asyncio.run(run())
+    return sent
 
 
 def test_a_worker_answers_each_request_with_its_own_handler(monkeypatch):
@@ -75,17 +76,16 @@ def test_a_worker_answers_each_request_with_its_own_handler(monkeypatch):
     first = '{"goods":"a","id":"a"}'
     changed = '{"goods":"b","id":"a"}'
     terms = {"action": "book", "operation": "op", "owner": "ship:a", "key": "a"}
-    socket = Socket(
+    sent = converse(
+        app,
         [
             pb.Frame(id="1", assignment=PIN, act=pb.Act(**terms, target=first)),
             pb.Frame(id="2", assignment=PIN, act=pb.Act(**terms, target=changed, previous=first, receipt="1")),
             pb.Frame(id="3", assignment=PIN, act=pb.Act(**terms, previous=changed, receipt="2")),
             pb.Frame(id="4", assignment=PIN, inquire=pb.Act(**terms, target=changed, previous=first, receipt="1")),
             pb.Frame(id="5", assignment=PIN, observe=pb.Observe(query=pb.Query(name="rate", args='["EUR",7]'))),
-        ]
+        ],
     )
-    monkeypatch.setattr(worker, "connect", lambda url, **options: socket)
-    asyncio.run(worker.serve(app, "ws://test"))
 
     ctx = ActionCtx("op", "ship:a", "a")
     assert seen == [
@@ -95,7 +95,7 @@ def test_a_worker_answers_each_request_with_its_own_handler(monkeypatch):
         ("lookup", ctx, "b"),
         ("observe", "EUR", 7),
     ]
-    hello, *replies = socket.sent
+    hello, *replies = sent
     assert hello.hello.manifest == app.fingerprint
     outcomes = [
         pb.Outcome(result="1", usage=0),
@@ -112,14 +112,11 @@ def test_a_worker_answers_each_request_with_its_own_handler(monkeypatch):
 def test_a_worker_rejects_the_wrong_key_before_running_any_handler(monkeypatch):
     app, seen = carrier()
     act = pb.Act(action="book", key="b", target='{"goods":"a","id":"a"}')
-    socket = Socket([pb.Frame(id="1", assignment=PIN, act=act)])
-    monkeypatch.setattr(worker, "connect", lambda url, **options: socket)
-    with pytest.raises(ProtocolError, match="key"):
-        asyncio.run(worker.serve(app, "ws://test"))
-    assert not seen
+    [_, failure] = converse(app, [pb.Frame(id="1", assignment=PIN, act=act)])
+    assert "key" in failure.failure and not seen
 
 
-def test_a_worker_starts_its_observables_before_it_connects(monkeypatch):
+def test_a_worker_starts_its_observables_before_it_says_hello(monkeypatch):
     app, seen = App("starts"), []
 
     @app.observable(start=lambda: seen.append("first"))
@@ -130,19 +127,21 @@ def test_a_worker_starts_its_observables_before_it_connects(monkeypatch):
     async def second(key: str) -> str:
         return key
 
-    def connect(url, **options):
-        seen.append("connect")
-        return Socket([])
+    enter = Seat.open
 
-    monkeypatch.setattr(worker, "connect", connect)
+    async def noted(*args):
+        seen.append("hello")
+        await enter(*args)
+
+    monkeypatch.setattr(Seat, "open", noted)
     assert app.build_artifact()
     assert not seen
-    asyncio.run(worker.serve(app, "ws://test"))
-    assert seen == ["first", "second", "connect"]
+    converse(app, [])
+    assert seen == ["first", "second", "hello"]
 
 
-def test_a_failed_start_ends_the_worker_before_it_connects(monkeypatch):
-    app, connected = App("starts"), []
+def test_a_failed_start_ends_the_process_at_once(monkeypatch):
+    app, opened = App("starts"), []
 
     def start() -> None:
         raise RuntimeError("no credential")
@@ -151,10 +150,10 @@ def test_a_failed_start_ends_the_worker_before_it_connects(monkeypatch):
     async def ask(key: str) -> str:
         return key
 
-    monkeypatch.setattr(worker, "connect", lambda url, **options: connected.append(url))
+    monkeypatch.setattr(Seat, "open", lambda *args: opened.append(args))
     with pytest.raises(RuntimeError, match="no credential"):
-        asyncio.run(worker.serve(app, "ws://test"))
-    assert not connected
+        converse(app, [])
+    assert not opened
 
 
 def test_a_start_hook_stays_out_of_the_artifact():
@@ -264,17 +263,14 @@ def test_a_worker_outlives_unusable_answers_to_writes(monkeypatch):
     for number, frame in enumerate(asked):
         frame.id = str(number)
         frame.assignment.CopyFrom(PIN)
-    socket = Socket(asked)
-    monkeypatch.setattr(worker, "connect", lambda url, **options: socket)
-    asyncio.run(worker.serve(app, "ws://test"))
-
+    sent = converse(app, asked)
     outcomes = [
         *[pb.Outcome(unknown="the receipt was invalid")] * 2,
         *[pb.Outcome(result="1")] * len(BAD_UNITS),
         *[pb.Outcome(unknown="the usage was invalid")] * len(BAD_UNITS),
         pb.Outcome(result="1", usage=7),
     ]
-    assert socket.sent[1:] == [
+    assert sent[1:] == [
         pb.Frame(id=str(number), assignment=PIN, outcome=outcome) for number, outcome in enumerate(outcomes)
     ]
 

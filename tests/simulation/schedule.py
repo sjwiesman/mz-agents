@@ -64,7 +64,10 @@ class Mood:
 
 @dataclass(frozen=True)
 class Worker:
-    """A process that starts at one time and can go for good at another, as when somebody scales up and down."""
+    """It starts at one time and can go for good at another, as when somebody scales up and down.
+
+    Workers with the same process number die together. Zero stands for a process of its own.
+    """
 
     at: int = 0
     # The version of the code that really runs, and the build that it claims to be.
@@ -73,6 +76,7 @@ class Worker:
     # Zero means that it stays. Otherwise it is asked to leave at this time, or killed.
     until: int = 0
     killed: bool = False
+    process: int = 0
 
     def stays(self, workers: "tuple[Worker, ...]") -> bool:
         """Whether an equal worker is there at the end."""
@@ -110,6 +114,8 @@ class Schedule:
     batch: int = 128
     # Materialize reports progress at least this often.
     tick: int = 100
+    # How many bytes each direction of a connection carries in a millisecond. Zero means any number.
+    rate: int = 0
     note: str = field(default="", compare=False)
 
     def dump(self) -> str:
@@ -148,7 +154,7 @@ class Schedule:
             faults = tuple(replace(f, worker=f.worker - (f.worker > i)) for f in self.faults if f.worker != i)
             yield replace(self, workers=self.workers[:i] + self.workers[i + 1 :], faults=faults)
         plain = Schedule(())
-        for name in ("jitter", "slots", "batch", "restart", "clerk", "calm", "tick"):
+        for name in ("jitter", "slots", "batch", "restart", "clerk", "calm", "tick", "rate"):
             if getattr(self, name) != getattr(plain, name):
                 yield replace(self, **{name: getattr(plain, name)})
         for name in ("edits", "workers", "switches"):
@@ -156,6 +162,9 @@ class Schedule:
             for i, item in enumerate(items):
                 if item.at:
                     yield replace(self, **{name: (*items[:i], replace(item, at=0), *items[i + 1 :])})
+        for i, worker in enumerate(self.workers):
+            if worker.process:
+                yield replace(self, workers=(*self.workers[:i], replace(worker, process=0), *self.workers[i + 1 :]))
         for i, fault in enumerate(self.faults):
             for change in ({"ms": 0}, {"nth": fault.nth // 2}, {"nth": fault.nth - 1}):
                 less = replace(fault, **change)

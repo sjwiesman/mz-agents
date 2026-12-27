@@ -2,12 +2,14 @@
 import { writeFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import type { Application, Artifact, Bindings } from "./application.js";
-import { type serve, serveUntilStopped } from "./worker.js";
+import { MAX_WORKERS } from "./internal/process.js";
+import { isWorkerThread } from "./internal/seat.js";
+import { type serve, serveThreads, serveUntilStopped, untilStopped } from "./worker.js";
 
 const ENDPOINT = "ws://127.0.0.1:8888/connect";
 const MAX_CALL_BUDGET = 1024;
 const USAGE = `usage: build --out <path>
-       serve [--connect <address>] [--call-budget <calls>] [--code <id>]`;
+       serve [--connect <address>] [--workers <count>] [--call-budget <calls>] [--code <id>]`;
 
 // parseArgs keeps the last value of a repeated option. Collecting all of them lets `single` refuse it.
 const OPTION = { type: "string", multiple: true } as const;
@@ -21,6 +23,8 @@ export class UsageError extends Error {
 export interface CommandHost {
   readonly print: (line: string) => void;
   readonly serve: typeof serve;
+  /** Serve with several threads, each of which runs this command again and gets to `serve`. */
+  readonly serveThreads: (address: URL, workers: number) => Promise<void>;
 }
 
 /**
@@ -44,14 +48,15 @@ export interface CommandHost {
  * node worker.js build --out app.pb
  * ```
  *
- * `serve` runs one worker until the runtime closes the connection. The first SIGTERM or Ctrl+C lets the
- * current job finish, and the second one ends the process at once. The address is
- * `ws://127.0.0.1:8888/connect` by default. The call budget is the number of nested calls without a stored
+ * `serve` takes jobs until somebody stops it. The first SIGTERM or Ctrl+C lets the current jobs finish, and the
+ * second one ends the process at once. The address is `ws://127.0.0.1:8888/connect` by default. There is one
+ * worker unless `--workers` names another number. Several workers have a thread each, which runs the entry file
+ * again. The call budget is the number of nested calls without a stored
  * answer that one job can run, from 0 to 1024. `--code` identifies the code, see `WorkerOptions.code`.
  *
  * ```sh
  * node worker.js serve
- * node worker.js serve --connect wss://runtime.example.com/connect --call-budget 16
+ * node worker.js serve --connect wss://runtime.example.com/connect --workers 8
  * ```
  *
  * The status is 0 after success. If the arguments are wrong or the core refuses the declarations, this
@@ -78,12 +83,18 @@ export async function runCommandLine(
   process.exit(0);
 }
 
+const HOST: CommandHost = {
+  print: (line) => console.log(line),
+  serve: serveUntilStopped,
+  serveThreads: (address, workers) => untilStopped((stop) => serveThreads(address, { workers, stop })),
+};
+
 /** Like `runCommandLine`, but does not end the process, and rejects with a `UsageError`. */
 export async function execute(
   definition: Application,
   bind: () => Bindings | Promise<Bindings>,
   args: readonly string[],
-  host: CommandHost = { print: console.log, serve: serveUntilStopped },
+  host: CommandHost = HOST,
 ): Promise<void> {
   const [command, ...rest] = args;
   switch (command) {
@@ -97,9 +108,10 @@ export async function execute(
       return;
     }
     case "serve": {
-      const options = { connect: OPTION, "call-budget": OPTION, code: OPTION };
+      const options = { connect: OPTION, workers: OPTION, "call-budget": OPTION, code: OPTION };
       const values = parsed(() => parseArgs({ args: rest, options }).values);
       const address = endpoint(single("--connect", values.connect) ?? ENDPOINT);
+      const workers = workerCount(single("--workers", values.workers) ?? "1");
       const budget = single("--call-budget", values["call-budget"]);
       const code = single("--code", values.code);
       const settings = {
@@ -107,6 +119,10 @@ export async function execute(
         ...(code === undefined ? {} : { code }),
       };
       const { artifact } = build(definition);
+      if (workers > 1 && !isWorkerThread()) {
+        await host.serveThreads(address, workers);
+        return;
+      }
       // The worker refuses code that is bound to an application with another artifact.
       await host.serve(await bind(), artifact, address, settings);
       return;
@@ -149,6 +165,12 @@ function endpoint(text: string): URL {
   const address = URL.parse(text);
   if (address?.protocol === "ws:" || address?.protocol === "wss:") return address;
   throw new UsageError(`--connect takes an address that starts with ws:// or wss://, not ${text}`);
+}
+
+function workerCount(text: string): number {
+  const workers = /^\d+$/.test(text) ? Number(text) : 0;
+  if (workers >= 1 && workers <= MAX_WORKERS) return workers;
+  throw new UsageError(`--workers takes a number from 1 to ${MAX_WORKERS}, not ${text}`);
 }
 
 function callBudget(text: string): number {

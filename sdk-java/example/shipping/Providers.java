@@ -18,7 +18,7 @@ import com.materialize.workflows.Pool;
 import com.materialize.workflows.RetryableException;
 import com.materialize.workflows.Rule;
 import com.materialize.workflows.View;
-import com.materialize.workflows.Worker;
+import com.materialize.workflows.WorkerProcess;
 import com.materialize.workflows.Workflow;
 import com.materialize.workflows.WorkflowContext;
 import java.net.URI;
@@ -169,7 +169,7 @@ public final class Providers {
         app.bind(PRICE).handle(Providers::price);
         app.bind(INVOICE).handle(Providers::invoice);
         app.bind(STOW).handle(Providers::stow);
-        try (var worker = Worker.create(app.build(), Files.readAllBytes(path), URI.create(args[1]))) {
+        try (var worker = WorkerProcess.create(app.build(), Files.readAllBytes(path), URI.create(args[1]))) {
             worker.run();
         }
     }

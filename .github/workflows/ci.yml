@@ -1,7 +1,15 @@
 name: Materialized workflows
-on: [push, pull_request]
+# A pull request runs once for each push, merged with its base. GitHub skips it while the two conflict.
+on:
+  pull_request:
+  push:
+    branches: [main, ddir-runtime, sdk]
 permissions:
   contents: read
+# A new push to a pull request cancels its older runs. Every push to a long-lived branch runs to the end.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 jobs:
   sdk-core:
     name: Native and import-free WebAssembly
@@ -61,7 +69,7 @@ jobs:
           java-version: '27'
       - name: Check Java declarations, bindings and consumer examples
         run: |
-          mvn -q -f sdk-java/pom.xml dependency:copy -Dartifact=com.google.protobuf:protoc:4.35.1:exe:linux-x86_64 -DoutputDirectory="$RUNNER_TEMP"
+          mvn -q -f sdk-java/pom.xml org.apache.maven.plugins:maven-dependency-plugin:3.7.0:copy -Dartifact=com.google.protobuf:protoc:4.35.1:exe:linux-x86_64 -DoutputDirectory="$RUNNER_TEMP"
           export PROTOC="$RUNNER_TEMP/protoc-4.35.1-linux-x86_64.exe"
           chmod +x "$PROTOC"
           echo "PROTOC=$PROTOC" >> "$GITHUB_ENV"
@@ -143,7 +151,7 @@ jobs:
           export PYTHON_CONSUMER="$RUNNER_TEMP/consumer"
           SDK_PYTHONS="3.13 3.14 3.15" bash scripts/check_wheels.sh
           cargo build --manifest-path sdk-core/Cargo.toml --locked --release -p mz-sdk-ffi
-          mvn -q -f sdk-java/pom.xml dependency:copy -Dartifact=com.google.protobuf:protoc:4.35.1:exe:${{ matrix.protoc }} -DoutputDirectory="$RUNNER_TEMP"
+          mvn -q -f sdk-java/pom.xml org.apache.maven.plugins:maven-dependency-plugin:3.7.0:copy -Dartifact=com.google.protobuf:protoc:4.35.1:exe:${{ matrix.protoc }} -DoutputDirectory="$RUNNER_TEMP"
           export PROTOC="$RUNNER_TEMP/protoc-4.35.1-${{ matrix.protoc }}.exe"
           chmod +x "$PROTOC"
           sh sdk-core/example-c/test.sh
@@ -230,6 +238,7 @@ jobs:
 
   workflows:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     services:
       materialize:
         image: materialize/materialized:v26.47.0
@@ -275,7 +284,7 @@ jobs:
         run: scripts/enable_repeat_row.sh "${{ job.services.materialize.id }}"
       - name: Check the engine one file at a time
         run: |
-          for name in install quote cli replay graph compute providers unknown failures admission upgrade; do
+          for name in install quote cli replay graph compute providers unknown failures admission upgrade processes; do
             uv run pytest -q "tests/ddir/test_$name.py"
           done
       - run: uv run python -m examples.workflows.invoices.demo

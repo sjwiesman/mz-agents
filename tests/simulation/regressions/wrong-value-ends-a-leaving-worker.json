@@ -1,0 +1,61 @@
+{
+ "edits": [
+  {
+   "at": 0,
+   "table": "app.orders",
+   "key": "o0",
+   "row": {
+    "kind": "fee",
+    "sku": "a",
+    "units": 1
+   }
+  },
+  {
+   "at": 85,
+   "table": "app.orders",
+   "key": "o1",
+   "row": {
+    "kind": "fee",
+    "sku": "a",
+    "units": 1
+   }
+  }
+ ],
+ "workers": [
+  {
+   "at": 0,
+   "code": 1,
+   "build": 1,
+   "until": 0,
+   "killed": false,
+   "process": 0
+  },
+  {
+   "at": 0,
+   "code": 1,
+   "build": 1,
+   "until": 179,
+   "killed": false,
+   "process": 0
+  }
+ ],
+ "faults": [],
+ "moods": [
+  {
+   "site": "fee",
+   "key": "a",
+   "how": "invalid",
+   "times": 2,
+   "code": 0
+  }
+ ],
+ "switches": [],
+ "slots": 5,
+ "jitter": 676631878,
+ "restart": 50,
+ "calm": 1000,
+ "clerk": 100,
+ "batch": 128,
+ "tick": 100,
+ "note": "clean leave: the worker that leaves gets a wrong value from an observable, which ends it"
+}

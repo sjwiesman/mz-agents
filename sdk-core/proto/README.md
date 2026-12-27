@@ -15,6 +15,7 @@ The [plan](../../docs/plans/2026-12-24-rust-sdk-core.md) describes the division 
 | `open(artifact bytes)` | A session and a serialized `Output` with the hello frame and `Idle`. An invalid artifact gives `Closed` and no session |
 | `step(session, serialized Input)` | A serialized `Output` |
 | `close(session)` | Nothing. It releases the session |
+| `link()`, `step(link, serialized LinkInput)`, `close(link)` | The [connection](#share-a-connection) that the workers of a process share, and a serialized `LinkOutput` |
 
 The builder accepts a serialized [Application](../../proto/mz_workflows_contracts/application.proto) with declarations in any order. It sorts sets, preserves tuple and identity order, normalizes settings and inlines nonrecursive definitions. The host can write the result to disk without loading a provider. Opening an artifact checks its exact bytes so a worker never changes the fingerprint of an installed application.
 
@@ -59,6 +60,23 @@ In this trace `support` asks `quote` the same question twice.
 | `complete(1, '"8.00"')` | `Batch`, `Finish` | `Idle` |
 
 If a row that `quote` reads is blocked, the core answers `Unwind(2)`. `unwound(2)` then gives `Unwind(1)`, and `unwound(1)` gives the last frames and `Idle`.
+
+## Share a connection
+
+All workers of a process use one WebSocket with the subprotocol `mz-workflows.process.1`. A `Link` turns the frames of their sessions into the messages of that socket, and back. [The protocol](../../docs/protocol.md#one-connection-for-each-worker-process) says what is in them.
+
+| Input | When | Output |
+| --- | --- | --- |
+| `open` with the frame of a hello | A worker starts | `opened` with its number |
+| `send` | A session has a frame to send | `quiet`, or `failed` if the frame is too long |
+| `end` | The host is done with a worker | `quiet`. The place is free after `over` |
+| `next` | The socket can take a message | `message`, or `quiet` if nobody has anything to send or may send it |
+| `received` | A message has arrived | `frame` for one of the sessions, `over` for a worker that the runtime has ended, `failed`, or `quiet` |
+
+- Ask for `next` again after every other input, because it can have made something ready. A `message` with `sent` completes a frame of that worker, which is the moment to let it hand over another one.
+- `failed` concerns one worker. End it, and go on with the others.
+- `broken` is final. Close the socket.
+- Calls on one link must not overlap. Give the link to the thread that owns the socket, and pass frames between that thread and the workers.
 
 ## Actions and observations
 

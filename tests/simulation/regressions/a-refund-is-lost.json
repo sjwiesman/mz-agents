@@ -1,0 +1,48 @@
+{
+ "edits": [
+  {
+   "at": 0,
+   "table": "app.trips",
+   "key": "o2",
+   "row": {}
+  }
+ ],
+ "workers": [
+  {
+   "at": 0,
+   "code": 1,
+   "build": 1,
+   "until": 0,
+   "killed": false,
+   "process": 0
+  }
+ ],
+ "faults": [
+  {
+   "worker": 0,
+   "event": "act",
+   "nth": 2,
+   "action": "cut",
+   "ms": 0
+  }
+ ],
+ "moods": [
+  {
+   "site": "ship",
+   "key": "o2",
+   "how": "refuse",
+   "times": 0,
+   "code": 0
+  }
+ ],
+ "switches": [],
+ "slots": 1,
+ "jitter": 0,
+ "restart": 50,
+ "calm": 1000,
+ "clerk": 100,
+ "batch": 128,
+ "tick": 100,
+ "rate": 0,
+ "note": "progress: a person gave a refund the receipt of its charge"
+}

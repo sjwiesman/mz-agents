@@ -22,11 +22,13 @@ const unused = (): Bindings => assert.fail("this command binds no code");
 function recorder() {
   const lines: string[] = [];
   const served: Parameters<CommandHost["serve"]>[] = [];
+  const threads: [string, number][] = [];
   const host: CommandHost = {
     print: (line) => void lines.push(line),
     serve: async (...given) => void served.push(given),
+    serveThreads: async (address, workers) => void threads.push([String(address), workers]),
   };
-  return { host, lines, served };
+  return { host, lines, served, threads };
 }
 
 async function artifactPath(context: TestContext): Promise<string> {
@@ -59,6 +61,8 @@ test("a command line explains a mistake", async () => {
     [/from 0 to 1024/, "serve", "--call-budget", "1.5"],
     [/from 0 to 1024/, "serve", "--call-budget", "many"],
     [/from 0 to 1024/, "serve", "--call-budget="],
+    [/from 1 to 1024/, "serve", "--workers", "0"],
+    [/from 1 to 1024/, "serve", "--workers", "many"],
   ];
   for (const [message, ...args] of mistakes) {
     const { host, lines, served } = recorder();
@@ -97,6 +101,7 @@ test("serve passes on the code, the artifact, the address and the budget", async
   const cases = [
     { args: [], address: "ws://127.0.0.1:8888/connect", options: {} },
     { args: ["--connect", "wss://example.com/connect"], address: "wss://example.com/connect", options: {} },
+    { args: ["--workers", "1"], address: "ws://127.0.0.1:8888/connect", options: {} },
     { args: ["--call-budget", "0"], address: "ws://127.0.0.1:8888/connect", options: { callBudget: 0 } },
     { args: ["--call-budget=1024"], address: "ws://127.0.0.1:8888/connect", options: { callBudget: 1024 } },
     { args: ["--code", "9c2e"], address: "ws://127.0.0.1:8888/connect", options: { code: "9c2e" } },
@@ -112,6 +117,12 @@ test("serve passes on the code, the artifact, the address and the budget", async
     assert.deepEqual(call[3], options);
     assert.deepEqual([others, lines], [[], []]);
   }
+});
+
+test("several workers bind their code in their own threads", async () => {
+  const { host, served, threads } = recorder();
+  await execute(shipping, unused, ["serve", "--workers", "8"], host);
+  assert.deepEqual([served, threads], [[], [["ws://127.0.0.1:8888/connect", 8]]]);
 });
 
 test("serve rejects with the error of the binding code or the worker", async () => {

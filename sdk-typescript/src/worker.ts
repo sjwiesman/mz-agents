@@ -1,4 +1,4 @@
-// Runs the code of an application over one connection to the runtime.
+// Runs the code of an application for the runtime.
 //
 // The core decides what happens next, and this file does it. Each step of the core returns before the
 // worker waits or runs a callback. A request of a function drives the session until its answer is there,
@@ -11,7 +11,9 @@ import { ArtifactReader } from "./internal/advanced-expansion.js";
 import type { DeclaredRules, End, Reported, ResolvedAction } from "./internal/code.js";
 import { Core, type Session } from "./internal/core.js";
 import type { Host } from "./internal/host.js";
-import { type Connection, ConnectionClosed, SocketConnection } from "./internal/transport.js";
+import { MAX_WORKERS, WorkerProcess, within } from "./internal/process.js";
+import { inline, isWorkerThread, occupyThread, threads } from "./internal/seat.js";
+import type { Connection, Place } from "./internal/transport.js";
 import {
   type Int64,
   type Output,
@@ -31,6 +33,8 @@ export { type Connection, ConnectionClosed } from "./internal/transport.js";
 const MAX_DELAY_MS = 2 ** 31 - 1;
 
 const MAX_CALL_BUDGET = 1024;
+/** How long a handler may clean up after the end of its worker. */
+const CLEANUP_MS = 1_000;
 const STOP_SIGNALS = ["SIGTERM", "SIGINT"] as const;
 
 export interface WorkerOptions {
@@ -47,11 +51,21 @@ export interface WorkerOptions {
    */
   readonly code?: string;
   /**
-   * Abort this to remove the worker without losing work. It finishes the job that it has and gets no other
-   * one, and `serve` resolves. If the process ends in the middle of a job instead, the runtime runs the job
+   * Abort this to remove the workers without losing work. Each finishes the job that it has and gets no other
+   * one, and then `serve` resolves. If the process ends in the middle of a job instead, the runtime runs the job
    * again on another worker, and nobody knows whether an action has happened.
    */
   readonly stop?: AbortSignal;
+  /**
+   * How many jobs this process runs at a time, from 1 to 1024. The default is 1. `runWorker` ignores it.
+   *
+   * With more than one, each worker has a thread of its own, and all of them share one connection. A thread
+   * runs the entry file of the program again, up to this call of `serve`. What comes before the call runs in
+   * every thread, and what comes after it only in the main one.
+   */
+  readonly workers?: number;
+  /** The file that each thread runs, if it is not the entry file. It has to come to the same call of `serve`. */
+  readonly entry?: string | URL;
   /** Whether `runWorker` runs the `start` handlers, which is the default. `serve` always runs them. */
   readonly startProviders?: boolean;
   /**
@@ -71,10 +85,12 @@ class Unwind extends Error {
 }
 
 /**
- * Serve an application until the runtime closes the connection. Any other end rejects.
+ * Serve an application until the runtime closes the connection between two jobs. Any other end rejects.
  *
  * The artifact has to be the one that the application builds, and every definition needs its code. Both
- * are checked before the worker connects. The `start` handlers also run before that.
+ * are checked before the process connects. The `start` handlers also run before that, once in each thread.
+ *
+ * Another worker replaces one that fails. If they keep failing, the others finish their jobs and this rejects.
  */
 export async function serve(
   app: Bindings,
@@ -82,22 +98,46 @@ export async function serve(
   address: string | URL,
   options: WorkerOptions = {},
 ): Promise<void> {
-  const opened = open(app, artifact, options);
-  let connection: SocketConnection | undefined;
-  try {
-    await start(opened);
-    connection = await SocketConnection.open(address);
-    await new Worker(opened, connection).run();
-  } catch (error) {
-    if (!(error instanceof ConnectionClosed && error.isNormal)) throw error;
-  } finally {
-    opened.session.close();
-    await connection?.close();
+  let started = false;
+  const work = async (place: Place): Promise<void> => {
+    const opened = open(app, artifact, options);
+    try {
+      if (!started) await start(opened);
+      started = true;
+    } catch (error) {
+      opened.session.close();
+      throw error;
+    }
+    await labor(opened, place);
+  };
+  if (isWorkerThread()) await occupyThread(work);
+  const { workers = 1 } = options;
+  if (workers === 1) {
+    await new WorkerProcess(address, 1, inline(work), options.stop).run();
+  } else {
+    checkWorkers(workers);
+    // A mistake is easier to read here than from a thread.
+    open(app, artifact, options).session.close();
+    await serveThreads(address, options);
   }
 }
 
+/** Like `serve` with several workers. The code of the application is only in their threads. */
+export async function serveThreads(
+  address: string | URL,
+  { workers = 1, entry = process.argv[1], stop }: Pick<WorkerOptions, "workers" | "entry" | "stop">,
+): Promise<void> {
+  checkWorkers(workers);
+  if (entry === undefined) throw new Error("this program has no entry file: name one with the option entry");
+  await new WorkerProcess(address, workers, threads(entry), stop).run();
+}
+
+function checkWorkers(workers: number): void {
+  if (whole("workers", workers, 1) > MAX_WORKERS) throw new RangeError(`workers is at most ${MAX_WORKERS}`);
+}
+
 /**
- * Serve an application as the whole work of this process. The first SIGTERM or Ctrl+C lets the current job
+ * Serve an application as the whole work of this process. The first SIGTERM or Ctrl+C lets the current jobs
  * finish. The next one ends the process as usual.
  */
 export async function serveUntilStopped(
@@ -106,18 +146,23 @@ export async function serveUntilStopped(
   address: string | URL,
   options: Omit<WorkerOptions, "stop"> = {},
 ): Promise<void> {
+  await untilStopped((stop) => serve(app, artifact, address, { ...options, stop }));
+}
+
+/** Pass a signal that aborts on the first SIGTERM or Ctrl+C. A thread gets neither. */
+export async function untilStopped(run: (stop: AbortSignal) => Promise<void>): Promise<void> {
   const stop = new AbortController();
   const release = (): void => {
     for (const signal of STOP_SIGNALS) process.off(signal, ask);
   };
   const ask = (): void => {
     release();
-    console.error("Stopping after the current job. Repeat to stop at once.");
+    console.error("Stopping after the current jobs. Repeat to stop at once.");
     stop.abort();
   };
   for (const signal of STOP_SIGNALS) process.on(signal, ask);
   try {
-    await serve(app, artifact, address, { ...options, stop: stop.signal });
+    await run(stop.signal);
   } finally {
     release();
   }
@@ -136,11 +181,64 @@ export async function runWorker(
   options: WorkerOptions = {},
 ): Promise<void> {
   const opened = open(app, artifact, options);
+  const place = new Lone(connection, options.stop);
   try {
     if (options.startProviders ?? true) await start(opened);
-    await new Worker(opened, connection).run();
+    await new Worker(opened, place).run();
+  } finally {
+    place.release();
+    opened.session.close();
+  }
+}
+
+/** The place of a worker that has a connection for itself. */
+class Lone implements Place {
+  readonly #connection: Connection;
+  readonly #stop: AbortSignal | undefined;
+  #leave = (): void => {};
+
+  constructor(connection: Connection, stop: AbortSignal | undefined) {
+    this.#connection = connection;
+    this.#stop = stop;
+  }
+
+  get closed(): AbortSignal {
+    return this.#connection.closed;
+  }
+
+  open(hello: Uint8Array, farewell: Uint8Array): void {
+    this.send(hello);
+    // It can go out in the middle of a job. The runtime closes the connection once the job is done.
+    this.#leave = () => this.send(farewell);
+    if (this.#stop?.aborted) this.#leave();
+    else this.#stop?.addEventListener("abort", this.#leave, { once: true });
+  }
+
+  /** The worker has ended, so it has nothing more to say. */
+  release(): void {
+    this.#stop?.removeEventListener("abort", this.#leave);
+  }
+
+  working(): void {}
+
+  send(frame: Uint8Array): void {
+    this.#connection.send(frame);
+  }
+
+  receive(): Promise<Uint8Array> {
+    return this.#connection.receive();
+  }
+}
+
+/** Do the jobs of one worker, and release its session. */
+async function labor(opened: Opened, place: Place): Promise<void> {
+  const worker = new Worker(opened, place);
+  try {
+    await worker.run();
   } finally {
     opened.session.close();
+    // Its signal has aborted. The end of a thread would cut its cleanup short.
+    await within(CLEANUP_MS, worker.handling);
   }
 }
 
@@ -153,13 +251,12 @@ interface Opened {
   readonly session: Session;
   readonly callBudget: number | undefined;
   readonly rethrow: boolean;
-  readonly stop: AbortSignal | undefined;
 }
 
 function open(
   bindings: Bindings,
   artifact: Uint8Array,
-  { callBudget, code, rethrow = false, stop }: WorkerOptions,
+  { callBudget, code, rethrow = false }: WorkerOptions,
 ): Opened {
   // The messages of the core would truncate a budget that does not fit.
   if (callBudget !== undefined && whole("callBudget", callBudget, 0) > MAX_CALL_BUDGET) {
@@ -175,7 +272,7 @@ function open(
     }
     session.introduce(code ?? app.digest);
     const reader = new ArtifactReader(artifact);
-    return { app, advanced: app.advanced(reader), artifact: reader, core, session, callBudget, rethrow, stop };
+    return { app, advanced: app.advanced(reader), artifact: reader, core, session, callBudget, rethrow };
   } catch (error) {
     session.close();
     throw error;
@@ -295,15 +392,16 @@ class Worker implements Driver {
   readonly #advanced: ResolvedAdvanced;
   readonly #artifact: ArtifactReader;
   readonly #session: Session;
-  readonly #connection: Connection;
+  readonly #connection: Place;
   /** The fields that go with the frame of an assignment. */
   readonly #assignment: object;
   readonly #rethrow: boolean;
-  readonly #stop: AbortSignal | undefined;
   // The core gets no input after this is set, and every later request gets its error.
   #stopped: { readonly error: unknown } | undefined;
+  /** Settles when the last handler has ended, which can be after its timeout. */
+  handling: Promise<unknown> = Promise.resolve();
 
-  constructor({ app, advanced, artifact, core, session, callBudget, rethrow, stop }: Opened, connection: Connection) {
+  constructor({ app, advanced, artifact, core, session, callBudget, rethrow }: Opened, connection: Place) {
     this.core = core;
     this.#app = app;
     this.#advanced = advanced;
@@ -311,7 +409,6 @@ class Worker implements Driver {
     this.#session = session;
     this.#connection = connection;
     this.#rethrow = rethrow;
-    this.#stop = stop;
     this.#assignment = callBudget === undefined ? {} : { callBudget };
   }
 
@@ -321,23 +418,18 @@ class Worker implements Driver {
 
   /** Take jobs until something fails, which includes a normal close of the connection. */
   async run(): Promise<never> {
-    let leave = (): void => {};
     try {
-      const farewell = this.#session.farewell();
-      this.#send(this.#session.first);
-      // It can go out in the middle of a job. The runtime closes the connection once the job is done.
-      leave = () => this.#connection.send(farewell);
-      if (this.#stop?.aborted) leave();
-      else this.#stop?.addEventListener("abort", leave, { once: true });
+      const [hello] = this.#session.first.frames;
+      if (!hello) throw new Error("the core has no hello");
+      this.#connection.open(hello, this.#session.farewell());
       for (;;) {
         const frame = await this.#receive();
+        this.#connection.working(true);
         const output = await this.advance({ frame, ...this.#assignment });
         if (output.transfer !== "idle") throw new Error(`the core ended a job with ${output.transfer}`);
       }
     } catch (error) {
       throw this.fail(error);
-    } finally {
-      this.#stop?.removeEventListener("abort", leave);
     }
   }
 
@@ -465,7 +557,9 @@ class Worker implements Driver {
     const timer = setTimeout(() => work.abort(new Error(`${job.name} timed out`)), limit);
     let event: object;
     try {
-      event = await unlessAborted(this.#handle(job, work.signal), work.signal);
+      const handling = this.#handle(job, work.signal);
+      this.handling = handling;
+      event = await unlessAborted(handling, work.signal);
     } catch {
       // #handle never rejects, so this is an abort.
       if (closed.aborted) throw this.fail(closed.reason);
@@ -546,6 +640,9 @@ class Worker implements Driver {
     let output: Output;
     try {
       output = this.#session.step(input);
+      // The runtime can close the connection as soon as it has the last frame. If the process heard of the end
+      // only after that, it would take the job for an interrupted one.
+      if (output.transfer === "idle") this.#connection.working(false);
       this.#send(output);
     } catch (error) {
       throw this.fail(error);

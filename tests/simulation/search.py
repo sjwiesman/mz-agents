@@ -12,6 +12,7 @@ tests/simulation/regressions.
 
 import argparse
 import logging
+import math
 import os
 import sys
 import time
@@ -27,6 +28,9 @@ from .generate import enumerate_faults, enumerate_moods, enumerate_switches, hea
 from .run import SOMETIMES, Result, run
 from .schedule import Schedule
 
+# How many seconds a search spends on making its schedules smaller. The command shrink goes on from there.
+SHRINKING = 300
+
 
 def attempt(schedule: Schedule) -> tuple[Schedule, Result]:
     logging.disable(logging.CRITICAL)
@@ -39,16 +43,16 @@ def attempt(schedule: Schedule) -> tuple[Schedule, Result]:
         return schedule, result
 
 
-def shrink(schedule: Schedule, still: Callable[[Result], bool], budget: int = 400) -> Schedule:
-    """Drop one thing after another while the result still shows what we look for."""
+def shrink(schedule: Schedule, still: Callable[[Result], bool], budget: int = 400, end: float = math.inf) -> Schedule:
+    """Drop one thing after another while the result still shows what we look for, at most until the time end."""
     left = budget
-    while left > 0:
+    while left > 0 and time.time() < end:
         for less in schedule.smaller():
             left -= 1
             if still(attempt(less)[1]):
                 schedule = less
                 break
-            if left <= 0:
+            if left <= 0 or time.time() > end:
                 break
         else:
             break
@@ -59,9 +63,9 @@ def breaks(name: str) -> Callable[[Result], bool]:
     return lambda result: name in result.properties
 
 
-def _shrink(job: tuple[Schedule, str]) -> tuple[Schedule, str]:
-    schedule, name = job
-    return shrink(schedule, breaks(name)), name
+def _shrink(job: tuple[Schedule, str, float]) -> tuple[Schedule, str]:
+    schedule, name, end = job
+    return shrink(schedule, breaks(name), end=end), name
 
 
 def attempts(pool: Executor, schedules: Iterable[Schedule], jobs: int, seconds: float | None):
@@ -113,8 +117,10 @@ def search(
             print(f"  reached in {n:5} runs: {what}")
         for what in (missed := sorted(SOMETIMES - reached.keys())):
             print(f"  never reached: {what}")
+        # A run that makes no progress takes a minute, and hundreds of them would outlast the CI job.
+        end = time.time() + SHRINKING
         work = [
-            (schedule, name)
+            (schedule, name, end)
             for name, broken in found.items()
             for schedule in sorted(broken, key=lambda s: len(s.dump()))[:most]
         ]

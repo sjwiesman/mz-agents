@@ -27,6 +27,7 @@ public final class Tests {
         HoldTest.register(tests);
         WebSocketTest.register(tests);
         WorkerTest.register(tests);
+        WorkerProcessTest.register(tests);
         ServingTest.register(tests);
         ArgumentsTest.register(tests);
         DeclarationTest.register(tests);

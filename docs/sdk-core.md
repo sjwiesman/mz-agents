@@ -69,11 +69,11 @@ A first binding can open an artifact that another SDK built, and add declaration
 5. Take the frame of `leave` before the first job. When the user stops the worker, send it once between two other messages and go on. The runtime closes the connection normally when the last job is done.
 6. Close the session once, on every path.
 
-A session runs one job at a time. For parallel work open more connections, each with a session of its own. A slot lasts for one connection, and there is no reconnection.
+A session runs one job at a time. For parallel work open more sessions and give all of them [one connection](../sdk-core/proto/README.md#share-a-connection). A slot lasts for one worker, and there is no reconnection.
 
 ### 4. Run user code
 
-- **Keep the caller suspended while it waits.** A read has to wait for a frame in the middle of user code. The Python SDK uses a greenlet, Java blocks a virtual thread, and a TypeScript function awaits a promise.
+- **Keep the caller suspended while it waits.** A read has to wait for a frame in the middle of user code. The Python SDK uses a greenlet, Java blocks the thread of the worker, and a TypeScript function awaits a promise.
 - **Resolve objects to names** and reject those of another application. The core sees names only.
 - **Encode before an operation and decode after an answer.** The core checks the targets of actions, the arguments of observables and the values of providers against their schemas. It leaves the arguments and results of functions to the runtime.
 - **Evaluate a policy on a fresh decoding** of the payload in `RunPolicy`, because user code can change its own objects.

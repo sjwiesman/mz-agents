@@ -1,6 +1,6 @@
 package shipping;
 
-import com.materialize.workflows.Worker;
+import com.materialize.workflows.WorkerProcess;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Files;
@@ -41,7 +41,7 @@ public final class ShippingWorker {
         }
         byte[] artifact = Files.readAllBytes(Path.of(args[0]));
         var app = ShippingApp.application(new ScriptedCarrier(Path.of(args[2])));
-        try (var worker = Worker.create(app, artifact, URI.create(args[1]))) {
+        try (var worker = WorkerProcess.create(app, artifact, URI.create(args[1]))) {
             worker.runUntilStopped();
         }
     }

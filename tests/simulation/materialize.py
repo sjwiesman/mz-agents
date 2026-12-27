@@ -145,6 +145,11 @@ class Materialize:
         self.settlements.append((operation, receipt, refusal))
         self.commit()
 
+    def withdraw(self, operation: str):
+        """Somebody deletes what they wrote about this call."""
+        self.settlements = [row for row in self.settlements if row[0] != operation]
+        self.commit()
+
     def retry(self, workflow: str, key: str):
         self.retries.append((workflow, key))
         self.commit()
