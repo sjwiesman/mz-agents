@@ -8,6 +8,10 @@ Follow the [DDIR runtime plan](docs/plans/2026-12-15-ddir-runtime.md) on `ddir-r
 
 The [testing strategy](docs/plans/2026-12-24-testing-strategy.md) starts with missing CI coverage and a reproducible check for stalled work. It maps runtime guarantees to tests, failure injection, formal checks and rollout criteria.
 
+### Worker failure, upgrades and simulation
+
+The [plan](docs/plans/2026-12-27-worker-failure-and-simulation.md) removes nondeterminism from the runtime, defines what happens when user code fails or changes, and checks both with a deterministic simulator. It covers the boundary between the runtime and workers. Reconnecting to Materialize is out of scope.
+
 ### DDIR types
 
 The [DDIR type plan](docs/plans/2026-12-24-ddir-types.md) fixes zero quantities in waiting requests and introduces native options, enums and named records inside the runtime. The DDIR codec stays private to the runtime. SDKs in any language use the unchanged [portable contracts](docs/contracts.md) and [worker protocol](docs/protocol.md).
