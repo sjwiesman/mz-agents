@@ -3,13 +3,13 @@
 import asyncio
 
 from mz_workflows_runtime.codec import Update
-from mz_workflows_runtime.engine import INPUTS, LOOKUPS, TAILS, program
+from mz_workflows_runtime.engine import INPUTS, LOOKUPS, PROGRAM, TAILS
 from mz_workflows_runtime.server import ServerError, pulse, server
 from scripts.compare_runtime import resident_kib
 
 
 async def main():
-    async with server(program(1), INPUTS) as db:
+    async with server(PROGRAM, INPUTS) as db:
         # Each source change assigns a new root. Finish at the next cut
         # with no mirror or provider history in the measurement.
         owner = ("quote", "a")

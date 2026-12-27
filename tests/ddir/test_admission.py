@@ -15,7 +15,7 @@ from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_runtime.codec import Update
 from mz_workflows_runtime.server import server
 from tests.ddir.desk import drive
-from tests.ddir.programs import INPUTS, program
+from tests.ddir.programs import INPUTS, PROGRAM
 from tests.ddir.test_quote import Order, Rate, running, wait
 from tests.sdk.test_finalize import application, contract
 
@@ -495,7 +495,7 @@ def test_page_eligibility(keys):
     """The driver can reach a worker only if DDIR has every distinct key."""
 
     async def run():
-        async with server(program(1), INPUTS) as db:
+        async with server(PROGRAM, INPUTS) as db:
             owner = ("review", "A")
             await db.advance(
                 [

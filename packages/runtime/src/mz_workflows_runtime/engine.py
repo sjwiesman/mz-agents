@@ -111,7 +111,7 @@ INPUTS = (
     "use",
     "workers",
 )
-_TEMPLATE = source(*DEFINITIONS, *(f"program/{part}" for part in PARTS))
+PROGRAM = source(*DEFINITIONS, *(f"program/{part}" for part in PARTS))
 
 # The engine follows changes to the tails. Workers ask point questions against the lookups,
 # sometimes long after the engine has moved on. That difference determines how much history each
@@ -139,13 +139,6 @@ LOOKUPS = ("blocked", "rows", "reuse", "steps", "receipts")
 ASSIGNMENT = (int, int)
 # The owner, and the function with its arguments.
 EVALUATION = ((str, str), (str, str))
-
-
-def program(workers: int) -> str:
-    """Bound both sorted prefixes by the number of workers that can be connected at once."""
-    if workers < 1:
-        raise ValueError("workers must be positive")
-    return _TEMPLATE.replace("limit WORKERS,", f"limit {workers},")
 
 
 @dataclass(frozen=True)

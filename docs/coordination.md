@@ -104,13 +104,13 @@ Each replay reconstructs the prefix from permanent receipts. A matching commit a
 
 ```sh
 # Start one runtime for an installed application.
-uv run mz-workflows run --workers 4
+uv run mz-workflows run
 
 # Run this in four separate worker processes.
 uv run mz-workflows-sdk serve my_app:app
 ```
 
-The limit admits connections. It does not spawn processes. Each active connection handles one step at a time. Another worker can take the next step for the same owner after that step finishes. Worker-local memory is never a continuation. Each pin has one timestamp. Different workers need not be at the same timestamp. A dependent workflow can read multiple results at a common pin or an indexed view can aggregate the valid outputs.
+The runtime does not spawn processes. It admits up to 256 connections for each build, or the number after `--workers`. Each active connection handles one step at a time. Another worker can take the next step for the same owner after that step finishes. Worker-local memory is never a continuation. Each pin has one timestamp. Different workers need not be at the same timestamp. A dependent workflow can read multiple results at a common pin or an indexed view can aggregate the valid outputs.
 
 Use one driver per independent job. The [batch demo](../examples/workflows/batch/demo.py) uses two local WebSocket workers and an indexed aggregate. An edit to one page requires just one new provider answer. An individual loop's dependent transitions remain ordered. `ctx.all` still describes a wait set within one owner. It gives no guarantee of simultaneous dispatch.
 

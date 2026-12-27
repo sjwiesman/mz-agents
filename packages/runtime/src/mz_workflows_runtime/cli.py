@@ -14,12 +14,40 @@ import psycopg
 
 from mz_workflows_runtime.deployment import DeployError, activate, connected, deploy, install
 from mz_workflows_runtime.engine import Effect
-from mz_workflows_runtime.listener import SessionError, listen
+from mz_workflows_runtime.listener import WORKERS, SessionError, listen
 from mz_workflows_runtime.maintenance import can_retract, maintain
 from mz_workflows_runtime.prefix import connect
 from mz_workflows_runtime.replay import Fingerprint, replay
 
 DEFAULT_URL = "postgresql://materialize@localhost:16875/materialize"
+
+
+def allow_connections(workers: int) -> None:
+    """Let this process have as many files open as its workers need.
+
+    Every connection is an open file, and the system often allows a process only 256 or 1,024 of them. A process may
+    raise its own soft limit up to the hard one. Past the limit, new workers wait in vain while the others go on.
+    """
+    try:
+        import resource
+    except ImportError:  # Windows has no such limit.
+        return
+    # Two builds can be connected during an upgrade. The rest is for the database, the dataflow and the journal.
+    needed = 2 * workers + 64
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft == resource.RLIM_INFINITY or soft >= needed:
+        return
+    most = needed if hard == resource.RLIM_INFINITY else min(needed, hard)
+    try:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (most, hard))
+    except (OSError, ValueError):
+        most = soft
+    if most < needed:
+        print(
+            f"warning: {workers} workers for each of two builds need {needed} open files, and the system allows "
+            f"{most}. Raise the hard limit (ulimit -Hn) or lower --workers.",
+            file=sys.stderr,
+        )
 
 
 async def run(url: str, port: int, workers: int, allow_repeats: bool, journal: Path | None, limit: int) -> None:
@@ -89,7 +117,7 @@ def main() -> None:
         "--port", type=int, default=8888, help="Port for workers, or 0 for any free one (default: %(default)s)"
     )
     command.add_argument(
-        "--workers", type=int, default=1, help="Maximum worker connections of each build (default: %(default)s)"
+        "--workers", type=int, default=WORKERS, help="Maximum worker connections of each build (default: %(default)s)"
     )
     command.add_argument(
         "--allow-repeats",
@@ -127,6 +155,7 @@ def main() -> None:
                 sys.exit(str(error))
         case "run":
             limit = opts.journal_limit << 20
+            allow_connections(opts.workers)
             try:
                 asyncio.run(run(opts.url, opts.port, opts.workers, opts.allow_repeats, opts.journal, limit))
             except* SessionError as group:

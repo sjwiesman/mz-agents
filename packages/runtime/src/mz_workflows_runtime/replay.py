@@ -4,7 +4,7 @@ import hashlib
 from collections.abc import Callable
 from pathlib import Path
 
-from .engine import INPUTS, Effect, Engine, program
+from .engine import INPUTS, PROGRAM, Effect, Engine
 from .journal import Boot, read
 from .server import server
 
@@ -19,7 +19,7 @@ async def replay(path: Path, see: Callable[[Effect], None], dataflow_workers: in
     async def emit(effect: Effect):
         see(effect)
 
-    async with server(program(boot.workers), INPUTS, dataflow_workers) as db:
+    async with server(PROGRAM, INPUTS, dataflow_workers) as db:
         engine = Engine(db, boot.session, boot.workers, boot.timeout, emit)
         await engine.start()
         for entry in entries:

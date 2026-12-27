@@ -6,6 +6,7 @@ always
   stable         a decision never changes
   in stock       the balance never exceeds the most there ever was
   right then     an answer is right for the rows and the build at the moment that it is from
+  in order       a free worker takes the job that has waited longest
 once the faults stop
   progress       every row reaches an answer, a visible failure or an unknown outcome
   same end       answers equal those of the final rows, whatever happened on the way
@@ -17,7 +18,7 @@ once the faults stop
 import asyncio
 import json
 from collections import Counter, defaultdict
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -34,6 +35,7 @@ from mz_workflows_runtime.registry import load
 from mz_workflows_runtime.replay import Fingerprint
 
 from .clock import START, Jitter, direct, execute, now, sleep
+from .line import PROBES, Line
 from .materialize import Materialize
 from .network import Network
 from .schedule import Schedule
@@ -68,6 +70,9 @@ SOMETIMES = frozenset(
         "another build took over during a call",
         "an earlier build came back during a job",
         "a build undid the hold of another",
+        "a job left the line before a worker took it",
+        "several jobs started at once",
+        "a job started while younger ones waited",
     }
 )
 
@@ -127,6 +132,7 @@ class World:
         self.most: dict[str, int] = defaultdict(int)
         self.engine: Engine
         self.fingerprint = Fingerprint()
+        self.line = Line(self.result.broke, self.reach)
 
     def reach(self, what: str):
         self.result.reached[what] += 1
@@ -319,6 +325,20 @@ class World:
             self.engine = engine
             start(engine, *args, seen)
 
+        @asynccontextmanager
+        async def followed(program: str, *args):
+            async with direct(program + PROBES, *args) as db:
+                await self.line.follow(db)
+                advance = db.advance
+
+                async def advanced(*args) -> int:
+                    epoch = await advance(*args)
+                    self.line.check(epoch)
+                    return epoch
+
+                with patch.object(db, "advance", advanced):
+                    yield db
+
         step, queue = Engine.step, Engine.queue
 
         async def stepped(engine: Engine, entry: Any):
@@ -336,7 +356,7 @@ class World:
                 connect=self.db.connect,
                 insert=self.db.insert,
                 serve=self.network.serve,
-                server=direct,
+                server=followed,
                 uuid4=lambda: name,
             ),
             patch.object(worker, "connect", self.network.connect),

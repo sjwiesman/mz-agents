@@ -23,12 +23,18 @@ Pair(a,q,f) ==
         s == CHOOSE x \in f : \A y \in f : x <= y
     IN {<<s,i>>} \cup Pair(a,q \ {i},f \ {s})
 
-\* Ranks are zero based. A sorted prefix may be truncated only beyond
-\* the largest possible number of simultaneously free slots.
+\* The index. A block holds the owners of one age and knows only how many
+\* there are. A slot skips as many jobs as there are free slots before it. It
+\* passes the blocks that it can skip as a whole, and looks inside one.
 Ranked(a,q,f) ==
-    LET cap == IF "bound" \in Off THEN 1 ELSE Cardinality(Slots)
-        pos(i) == Cardinality({j \in q : Before(a,j,i)})
-    IN {p \in f \X q : pos(p[2]) < cap /\ pos(p[2]) = Cardinality({s \in f : s < p[1]})}
+    LET count(b) == Cardinality({j \in q : a[j] = b})
+        before(b) == Cardinality({j \in q : a[j] < b})
+        inside(i) == Cardinality({j \in q : a[j] = a[i] /\ j < i})
+        skip(s) == Cardinality({r \in f : r < s})
+        left(s,b) == IF "skip" \in Off THEN skip(s) ELSE skip(s) - before(b)
+    IN {p \in f \X q : LET b == a[p[2]] IN
+            /\ before(b) <= skip(p[1]) /\ skip(p[1]) < before(b) + count(b)
+            /\ inside(p[2]) = left(p[1],b)}
 
 Busy == {s \in Slots : owner[s] # 0}
 Close(done,reads,edit,demand) ==

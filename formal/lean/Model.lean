@@ -162,20 +162,38 @@ def pair : List Nat → List Nat → List (Nat × Nat)
   | a :: as, s :: ss => (a, s) :: pair as ss
   | _, _ => []
 
-/-- The listener's slot limit suffices even with arbitrarily many queued owners. -/
-theorem ranked (owners slots : List Nat) (k : Nat) (bound : slots.length ≤ k) :
-    (owners.take k).zip (slots.take k) = pair owners slots := by
-  induction slots generalizing owners k with
-  | nil => cases owners <;> simp [pair]
-  | cons s ss ih =>
-    cases k with
-    | zero => simp at bound
-    | succ k =>
-      cases owners with
-      | nil => simp [pair]
-      | cons a as =>
-        simp only [List.length_cons, Nat.succ_le_succ_iff] at bound
-        simp [pair, ih as k bound]
+/-- One level of the index. The line is cut into blocks. Skip each block whose jobs all go to
+    others, and take what is left to skip along into the next one. -/
+def locate {α : Type} : List (List α) → Nat → Option α
+  | [], _ => none
+  | block :: rest, skip =>
+    if skip < block.length then block[skip]? else locate rest (skip - block.length)
+
+/-- The walk ends at the job that a scan of the whole line would find. This holds for every way to
+    cut the line, so it holds at each level of the index, and for blocks that share a spot. -/
+theorem located {α : Type} (blocks : List (List α)) (skip : Nat) :
+    locate blocks skip = blocks.flatten[skip]? := by
+  induction blocks generalizing skip with
+  | nil => simp [locate]
+  | cons block rest ih =>
+    simp only [locate, List.flatten_cons]
+    split
+    · rename_i h; rw [List.getElem?_append_left h]
+    · rename_i h; rw [ih, List.getElem?_append_right (by omega)]
+
+theorem pair_zip (owners slots : List Nat) : pair owners slots = owners.zip slots := by
+  induction owners generalizing slots with
+  | nil => simp [pair]
+  | cons a as ih => cases slots <;> simp [pair, ih]
+
+/-- Ranking the free slots and walking each one down gives the pairs of the recursive rule. The
+    number of slots needs no bound. -/
+theorem ranked (blocks : List (List Nat)) (slots : List Nat) (rank : Nat) :
+    (pair blocks.flatten slots)[rank]? =
+      (locate blocks rank).bind fun owner => slots[rank]?.map fun slot => (owner, slot) := by
+  rw [pair_zip, located]
+  cases h : blocks.flatten[rank]? <;> cases g : slots[rank]? <;>
+    simp [List.zip, List.getElem?_zipWith, h, g]
 
 /-- Project the scheduler onto one owner. A held assignment keeps its pin.
     A return releases the owner even when validation fails. The same close

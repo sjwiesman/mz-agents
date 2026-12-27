@@ -7,7 +7,7 @@ import pytest
 
 from mz_workflows import App, Ctx, Stop
 from mz_workflows_runtime.codec import Update
-from mz_workflows_runtime.engine import INPUTS, program
+from mz_workflows_runtime.engine import INPUTS, PROGRAM
 from mz_workflows_runtime.inputs import NodeInput
 from mz_workflows_runtime.registration import registration
 from mz_workflows_runtime.server import pulse, server
@@ -15,7 +15,7 @@ from tests.ddir.programs import serving
 from tests.protocol.test_contract import Row
 
 PROBE = (
-    program(1)
+    PROGRAM
     + """
 output "pending_rows" = inbox | map((id, (i, _, _)) -> (id, i));
 output "edges_at" = current_links | map((n, e : Edge) -> (n, e.position));

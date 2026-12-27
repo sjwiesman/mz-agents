@@ -202,7 +202,23 @@ def scenario(seed: int) -> Schedule:
         clerk=rng.choice([100, 100, 1000, 3000]),
         note=f"seed {seed}",
     )
+    if seed % 5 == 1:
+        plan = crowded(plan, Random(f"crowd {seed}"), span, skus)
     return upgraded(plan, Random(f"upgrade {seed}"), span) if seed % 2 else plan
+
+
+def crowded(plan: Schedule, rng: Random, span: int, skus: list[str]) -> Schedule:
+    """Add bursts of simple orders, so that a line forms. Some leave it before a worker takes them."""
+    edits = list(plan.edits)
+    for burst in range(rng.randint(1, 3)):
+        at = rng.randrange(1, span)
+        for i in range(rng.randint(4, 12)):
+            key, sku = f"c{burst}-{i}", rng.choice(skus)
+            edits.append(order(key, "price", 1, sku, at := at + rng.choice([0, 0, 0, 1, 15])))
+            if rng.random() < 0.2:
+                edits.append(Edit(at + rng.randint(1, 40), "app.orders", key))
+    edits.sort(key=lambda edit: edit.at)
+    return replace(plan, edits=tuple(edits), calm=max(plan.calm, edits[-1].at + 1000))
 
 
 def upgraded(plan: Schedule, rng: Random, span: int) -> Schedule:

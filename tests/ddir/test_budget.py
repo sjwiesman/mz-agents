@@ -4,7 +4,7 @@ import asyncio
 
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_runtime.codec import Update, checked
-from mz_workflows_runtime.engine import ASSIGNMENT, EVALUATION, INPUTS, program
+from mz_workflows_runtime.engine import ASSIGNMENT, EVALUATION, INPUTS, PROGRAM
 from mz_workflows_runtime.registration import registration
 from mz_workflows_runtime.server import pulse, server
 from scripts.measure_stream import DEPLOYED, OWNER, app, record
@@ -15,7 +15,7 @@ def test_the_benchmark_follows_the_engine():
     async def run():
         expected = [(run.job.fn, run.job.args) for run in await record(5, 2)]
         found = []
-        async with server(program(1), INPUTS) as db:
+        async with server(PROGRAM, INPUTS) as db:
             driver = Update(("app.rows", OWNER[1]), '{"count":5}')
             await db.advance(
                 [*registration(DEPLOYED, "test", 30), ("workers", Update(1, DEPLOYED.fingerprint)), ("rows", driver)]

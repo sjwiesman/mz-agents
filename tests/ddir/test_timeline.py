@@ -13,7 +13,7 @@ from mz_workflows_runtime.engine import Replies, output_batches
 from mz_workflows_runtime.inputs import Slot
 from mz_workflows_runtime.journal import Idle
 from mz_workflows_runtime.server import Tail, pulse, server
-from tests.ddir.programs import INPUTS, program
+from tests.ddir.programs import INPUTS, PROGRAM
 
 from .desk import drive
 
@@ -94,7 +94,7 @@ def test_one_fence_answers_several_replies():
 
 def test_deadlines_inside_a_frontier_jump():
     async def run():
-        async with server(program(3), INPUTS) as db:
+        async with server(PROGRAM, INPUTS) as db:
             assignments = await db.tail("assigned")
             start = 1_800_000_000_000
             changes = [("bindings", Update("orders", ("quote", "@quote")))]
