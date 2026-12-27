@@ -1,6 +1,7 @@
 import asyncio
 
 from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.inputs import NodeInput
 
 from .harness import check
 
@@ -10,7 +11,7 @@ def test_wait_requires_all_answers_or_none():
     group = (call, (2, 3))
     pending = (3, 0, "", 0, "")
     answered = (2, 1, "book", 1, "ok")
-    end = (("price", "west"), ("", 0, 0), 5, 0)
+    end = (("price", "west"), NodeInput("", 0, 0), 5, 0)
     waiting = {"awaits": [Update(call)], "errors": []}
     invalid = {"awaits": [Update(call)], "errors": [Update(3)]}
     asyncio.run(
@@ -35,7 +36,7 @@ def test_wait_requires_all_answers_or_none():
 
 def test_stream_needs_each_ordinal_once():
     call = (3, "")
-    end = (("quote", ""), ("ok", 0, 0), 2, 0)
+    end = (("quote", ""), NodeInput("ok", 0, 0), 2, 0)
     invalid = {"errors": [Update(3)]}
     initial = [
         ("closing", Update((1, 7), (3, 3, ("quote", "A"), ("quote", "order")))),
