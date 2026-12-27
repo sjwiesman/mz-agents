@@ -45,7 +45,7 @@ LEASE = 1000
 PATIENCE = 90_000
 # What a person writes about a call that did not happen.
 NEVER = "it never arrived"
-# How often a person tries the same row again before leaving it alone.
+# How often a person tries a row again after the same failure in the same build before leaving it alone.
 RETRIES = 2
 
 # What a search has to come across. Without one of these it proves little about losing workers.
@@ -120,7 +120,7 @@ class World:
         self.asked: set[str] = set()
         # The failures that a person has seen, and how often this person asked to try a row again.
         self.noticed: set[tuple[str, str, int]] = set()
-        self.retried: Counter[tuple[str, str]] = Counter()
+        self.retried: Counter[tuple] = Counter()
         self.tasks: list[asyncio.Task] = []
         self.decided: dict[tuple[str, str], object] = {}
         self.left = False
@@ -219,8 +219,10 @@ class World:
                     continue
                 self.noticed.add(notice)
                 self.reach(f"a failure was {failure['kind']}")
-                if self.retried[owner] < RETRIES:
-                    self.retried[owner] += 1
+                # A row can fail in a function of one build and then in another function of the next one.
+                cause = (*owner, failure["kind"], failure.get("name"), self.db.active)
+                if self.retried[cause] < RETRIES:
+                    self.retried[cause] += 1
                     self.tasks.append(asyncio.create_task(self.retry(*owner)))
 
     async def clerk(self, operation: str):

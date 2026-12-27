@@ -13,7 +13,7 @@ from mz_workflows_runtime.replay import Fingerprint, replay
 
 from .generate import PATHS, healthy, scenario
 from .run import run
-from .schedule import Fault, Schedule
+from .schedule import Fault, Schedule, Switch, Worker
 from .search import shrink
 
 REGRESSIONS = sorted(Path(__file__).parent.glob("regressions/*.json"))
@@ -71,6 +71,13 @@ def test_a_run_depends_only_on_its_schedule(tmp_path):
         fingerprint = Fingerprint()
         asyncio.run(replay(journal, fingerprint.see, threads))
         assert str(fingerprint) == here
+
+
+def test_shrinking_keeps_a_worker_for_the_active_build():
+    """An order that waits for a worker of the active build has no answer, and that would pass for lost work."""
+    schedule = Schedule(PATHS["price"], (Worker(), Worker(build=2, code=2)), switches=(Switch(at=100, build=2),))
+    assert all(less.served() for less in schedule.smaller())
+    assert not replace(schedule, workers=schedule.workers[:1]).served()
 
 
 def test_shrinking_keeps_only_what_matters():

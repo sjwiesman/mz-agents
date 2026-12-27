@@ -110,8 +110,17 @@ class Schedule:
         kinds = {"edits": Edit, "workers": Worker, "faults": Fault, "moods": Mood, "switches": Switch}
         return cls(**raw | {name: tuple(kind(**item) for item in raw.get(name, ())) for name, kind in kinds.items()})
 
+    def served(self) -> bool:
+        """Whether a worker runs the build that is active at the end. Without one, its work rightly waits forever."""
+        last = max(self.switches, key=lambda switch: (switch.at, switch.build), default=None)
+        return any(worker.build == (last.build if last else 1) for worker in self.workers)
+
     def smaller(self):
-        """Every schedule with one thing less. The ones that save most come first."""
+        """Every schedule with one thing less, except those that only wait for a worker."""
+        return (less for less in self._smaller() if less.served() or not self.served())
+
+    def _smaller(self):
+        """The ones that save most come first."""
         for name in ("edits", "faults", "moods", "switches"):
             items = getattr(self, name)
             for size in sorted({len(items) // 2, 1}, reverse=True):

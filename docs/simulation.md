@@ -48,7 +48,7 @@ The [application](../tests/simulation/shop.py) has a path for each kind of reque
 
 `SOMETIMES` in `run.py` lists what a search has to come across, such as a call that takes effect after the runtime has given up on it. `random --sometimes` fails if one of them never came up, because then the search proves little.
 
-A person takes part as well. They settle unknown outcomes from what the provider wrote down, and retry each failure twice.
+A person takes part as well. They settle unknown outcomes from what the provider wrote down, and retry a row twice for each cause: the kind of the failure, the function and the build.
 
 ## When a search finds something
 
