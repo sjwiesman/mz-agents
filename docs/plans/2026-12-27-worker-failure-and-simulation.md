@@ -200,6 +200,10 @@ The simulator comes before the fixes, so each fix starts from a failing schedule
 
 ### Step 2. Build the simulator
 
+**Complete.** [Guide](../simulation.md) · [Known failures](../../tests/simulation/regressions/)
+
+It found all six failures that a schedule can express on unmodified code. Each shrinks to at most one order and one worker. The raw-frame worker moves to step 3, which decides what a malformed frame means. Until then the simulator corrupts, repeats and drops single frames of an SDK worker.
+
 - Add the virtual clock, simulated Materialize, network and providers, the properties, replay and shrinking under `tests/simulation/`.
 - Use the timing of each fault as the first dimension to enumerate.
 

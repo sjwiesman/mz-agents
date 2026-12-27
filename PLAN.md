@@ -74,9 +74,10 @@ The [engine](packages/runtime/src/mz_workflows_runtime/engine.py) closes DDIR th
 
 ## Worker failure and simulation
 
-The [plan](docs/plans/2026-12-27-worker-failure-and-simulation.md) makes the runtime survive lost workers, failing code and new builds. The runtime is a function of one ordered input, so [a recorded session replays exactly](docs/protocol.md#one-ordered-input).
+The [plan](docs/plans/2026-12-27-worker-failure-and-simulation.md) makes the runtime survive lost workers, failing code and new builds. The runtime is a function of one ordered input, so [a recorded session replays exactly](docs/protocol.md#one-ordered-input). The [simulator](docs/simulation.md) searches for faults that break it. It needs no database.
 
 ```sh
+uv run pytest -q tests/simulation
 MZ_REQUIRED=1 uv run pytest -q tests/ddir/test_replay.py
 ```
 

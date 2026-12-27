@@ -1,0 +1,118 @@
+"""One run as data. A saved schedule keeps its meaning when the generator changes."""
+
+import json
+from dataclasses import asdict, dataclass, field, replace
+from typing import Any
+
+# What a fault does to the worker process or to the frame at hand.
+PROCESS = ("kill", "cut", "stall")
+FRAME = ("garbage", "empty", "repeat", "previous", "truncate")
+
+
+@dataclass(frozen=True)
+class Edit:
+    """Commit one row at this time. No row deletes the key."""
+
+    at: int
+    table: str
+    key: str
+    row: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class Fault:
+    """Strike one worker at the nth event of a kind.
+
+        send   before it sends a frame. The first is the hello
+        recv   after a frame arrived and before the worker sees it
+        act    after a provider got a call and before the call takes effect
+        acted  after the call took effect and before the worker knows
+        at     at a time, where nth is in milliseconds
+
+    kill ends the process. cut ends the connection and leaves the process running, and the runtime hears of it
+    after ms. stall stops the process for ms with its connection open. The other actions change what is sent.
+    """
+
+    worker: int
+    event: str
+    nth: int
+    action: str
+    ms: int = 0
+
+
+@dataclass(frozen=True)
+class Mood:
+    """What one piece of user code does for one key, the first so many times. Zero times means always.
+
+    raise    any exception         refuse   a definite no
+    unknown  it cannot tell        retry    not now, and nothing happened
+    hang     no answer in time     invalid  a value of the wrong type
+    late     it takes effect, and the answer misses the timeout
+    """
+
+    site: str
+    key: str
+    how: str
+    times: int = 0
+
+
+@dataclass(frozen=True)
+class Worker:
+    at: int = 0
+    # Another version of the code that claims the same build.
+    code: int = 1
+
+
+@dataclass(frozen=True)
+class Schedule:
+    edits: tuple[Edit, ...]
+    workers: tuple[Worker, ...] = (Worker(),)
+    faults: tuple[Fault, ...] = ()
+    moods: tuple[Mood, ...] = ()
+    slots: int = 1
+    jitter: int = 0
+    # A dead worker starts again after this long.
+    restart: int = 50
+    # The faults end here. From then on every worker is healthy.
+    calm: int = 1000
+    # How long a person takes to settle an unknown outcome. Zero means that nobody does.
+    clerk: int = 100
+    batch: int = 128
+    # Materialize reports progress at least this often.
+    tick: int = 100
+    note: str = field(default="", compare=False)
+
+    def dump(self) -> str:
+        return json.dumps(asdict(self), indent=1)
+
+    @classmethod
+    def load(cls, text: str) -> "Schedule":
+        raw = json.loads(text)
+        kinds = {"edits": Edit, "workers": Worker, "faults": Fault, "moods": Mood}
+        return cls(**raw | {name: tuple(kind(**item) for item in raw[name]) for name, kind in kinds.items()})
+
+    def smaller(self):
+        """Every schedule with one thing less. The ones that save most come first."""
+        for name in ("edits", "faults", "moods"):
+            items = getattr(self, name)
+            for size in sorted({len(items) // 2, 1}, reverse=True):
+                for i in range(0, len(items), size) if size else ():
+                    yield replace(self, **{name: items[:i] + items[i + size :]})
+        for i in range(len(self.workers) if len(self.workers) > 1 else 0):
+            # The faults of the workers after this one move along.
+            faults = tuple(replace(f, worker=f.worker - (f.worker > i)) for f in self.faults if f.worker != i)
+            yield replace(self, workers=self.workers[:i] + self.workers[i + 1 :], faults=faults)
+        plain = Schedule(())
+        for name in ("jitter", "slots", "batch", "restart", "clerk", "calm", "tick"):
+            if getattr(self, name) != getattr(plain, name):
+                yield replace(self, **{name: getattr(plain, name)})
+        for name in ("edits", "workers"):
+            items = getattr(self, name)
+            for i, item in enumerate(items):
+                if item.at:
+                    yield replace(self, **{name: (*items[:i], replace(item, at=0), *items[i + 1 :])})
+        for i, fault in enumerate(self.faults):
+            for change in ({"ms": 0}, {"nth": fault.nth // 2}, {"nth": fault.nth - 1}):
+                less = replace(fault, **change)
+                if less != fault and less.nth > 0:
+                    yield replace(self, faults=(*self.faults[:i], less, *self.faults[i + 1 :]))

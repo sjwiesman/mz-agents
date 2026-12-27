@@ -1,0 +1,206 @@
+"""Stand in for Materialize, as far as the runtime can tell.
+
+There is one timeline. A commit and a strict serializable read never go back on it. The subscription delivers
+every change with its own commit time, and progress past a time only after everything at that time.
+"""
+
+import asyncio
+import json
+from collections import Counter
+from collections.abc import AsyncIterator, Callable, Iterable
+from typing import Any
+
+from .clock import START, Jitter, now, sleep
+from .schedule import Edit
+
+type Event = tuple[str, str, str | None, str, str | None, int | None, int | None]
+
+# The columns of delivery_log, in order.
+LOG = (
+    "operation",
+    "owner",
+    "resource",
+    "kind",
+    "action",
+    "subkey",
+    "target",
+    "previous",
+    "result",
+    "refusal",
+    "status",
+    "started_ms",
+    "epoch",
+    "settled_at",
+)
+
+
+class Materialize:
+    def __init__(self, artifact: bytes, fingerprint: str, live: Iterable[tuple[str, str]], jitter: Jitter, tick: int):
+        self.artifact, self.fingerprint, self.live, self.jitter = artifact, fingerprint, tuple(live), jitter
+        # Progress arrives at least this often, and soon after a commit or a read.
+        self.tick = tick
+        self.tables: dict[str, dict[str, dict[str, Any]]] = {}
+        self.sessions: list[str] = []
+        self.settlements: list[tuple[str, str | None, str | None]] = []
+        self.log: list[dict[str, Any]] = []
+        # The newest version of each key, as in mirror_heads.
+        self.heads: dict[tuple[str, str, str], tuple] = {}
+        self.versions: list[tuple] = []
+        self.oracle = START
+        self.changes: list[tuple[int, int, Event]] = []
+        self.seen: Counter[Event] = Counter()
+        self.woken = asyncio.Event()
+        self.watchers: list[Callable[[], None]] = []
+
+    # The timeline
+
+    def time(self) -> int:
+        self.oracle = max(self.oracle, START + now())
+        return self.oracle
+
+    def commit(self):
+        """Give what is in the tables a timestamp, and queue what changed in the projections."""
+        stamp = self.time()
+        view = Counter(self.events())
+        for event in sorted(view.keys() | self.seen.keys(), key=repr):
+            if diff := view[event] - self.seen[event]:
+                self.changes.append((stamp, diff, event))
+        self.seen = view
+        self.woken.set()
+        for watch in self.watchers:
+            watch()
+
+    def events(self):
+        """The view source_events of inputs.sql."""
+        for source, rows in self.tables.items():
+            for key, row in rows.items():
+                payload = json.dumps(row, separators=(",", ":"), sort_keys=True)
+                yield "rows", source, key, payload, None, None, None
+                for of, name in self.live:
+                    if of == source and isinstance(row.get(name), int):
+                        yield "facts", source, key, "", name, row[name], None
+                if isinstance(row.get("outcome"), str):
+                    yield "labels", source, key, payload, row["outcome"], None, None
+        unknown = self.unknown()
+        for operation, receipt, refusal in self.settlements:
+            if row := unknown.get(operation):
+                text = receipt if receipt is not None else refusal or "it did not happen"
+                yield (
+                    "by_hand",
+                    row["action"],
+                    operation,
+                    text,
+                    None,
+                    int(receipt is not None),
+                    int(row["target"] is None),
+                )
+
+    async def subscribe(self) -> AsyncIterator[tuple]:
+        self.commit()
+        self.changes.clear()
+        stamp = self.time()
+        for event, n in self.seen.items():
+            yield stamp, False, n, *event
+        yield stamp, False, 1, "rows", "", None, "", None, None, None
+        while True:
+            # A frontier at F promises that every change before F has been sent, so later commits get later times.
+            # The runtime can commit while this yields.
+            frontier = self.oracle = self.time() + 1
+            batch, self.changes = self.changes, []
+            self.woken.clear()
+            for time, diff, event in batch:
+                yield time, False, diff, *event
+            yield (frontier, True, *[None] * 8)
+            try:
+                async with asyncio.timeout(self.tick / 1000):
+                    await self.woken.wait()
+            except TimeoutError:
+                pass
+            await sleep(self.jitter.ms("progress", 1, 25))
+
+    # What applications and people write
+
+    def edit(self, edit: Edit):
+        rows = self.tables.setdefault(edit.table, {})
+        if edit.row is None:
+            rows.pop(edit.key, None)
+        else:
+            rows[edit.key] = {"id": edit.key, **edit.row}
+        self.commit()
+
+    def settle(self, operation: str, *, receipt: str | None = None, refusal: str | None = None):
+        self.settlements.append((operation, receipt, refusal))
+        self.commit()
+
+    # What the runtime reads and writes
+
+    async def insert(self, db: Any, rows: list[tuple], history: list[tuple]):
+        await sleep(self.jitter.ms("insert", 1, 20))
+        for row in rows:
+            key = row[0], row[1], row[2]
+            if key not in self.heads or self.heads[key][3] < row[3]:
+                self.heads[key] = row
+        self.versions.extend(rows)
+        self.log.extend(dict(zip(LOG, row, strict=True)) for row in history)
+        self.commit()
+
+    def outputs(self, kind: str = "live") -> dict[tuple[str, str], Any]:
+        return {(row[1], row[2]): json.loads(row[4]) for key, row in self.heads.items() if key[0] == kind and row[4]}
+
+    def unknown(self) -> dict[str, dict[str, Any]]:
+        """The view unknown_outcomes."""
+        known = {row["operation"] for row in self.log if row["status"] != "unknown"}
+        return {
+            row["operation"]: row for row in self.log if row["status"] == "unknown" and row["operation"] not in known
+        }
+
+    def balance(self, measure: str, name: str) -> int:
+        row = self.heads.get(("balances", measure, name))
+        return row[14] or 0 if row else 0
+
+    async def connect(self, url: str) -> "Connection":
+        return Connection(self)
+
+
+class Rows:
+    def __init__(self, rows: list[tuple]):
+        self.rows = rows
+
+    async def fetchall(self) -> list[tuple]:
+        return self.rows
+
+
+class Connection:
+    """The statements of the listener, and no others."""
+
+    def __init__(self, db: Materialize):
+        self.db = db
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_):
+        pass
+
+    def cursor(self):
+        return self
+
+    def stream(self, query: str):
+        assert query.startswith("SUBSCRIBE source_events")
+        return self.db.subscribe()
+
+    async def execute(self, query: str, values: tuple = ()) -> Rows:
+        await sleep(self.db.jitter.ms("query", 1, 20))
+        match query.split():
+            case ["SELECT", "mz_now()::text", *_]:
+                self.db.woken.set()
+                return Rows([(str(self.db.time()),)])
+            case ["SELECT", "artifact,", "fingerprint", *_]:
+                return Rows([(self.db.artifact, self.db.fingerprint)])
+            case ["SELECT", "session", *_]:
+                return Rows([(session,) for session in self.db.sessions])
+            case ["INSERT", "INTO", "sessions", *_]:
+                self.db.sessions.append(values[0])
+                self.db.time()
+                return Rows([])
+        raise NotImplementedError(query)

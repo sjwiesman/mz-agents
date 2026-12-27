@@ -173,6 +173,20 @@ jobs:
             uv run --locked pytest -q "tests/ddir/test_$name.py"
           done
 
+  simulation:
+    name: Simulated faults
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: '3.13'
+      - name: Build DDIR
+        shell: bash
+        run: scripts/build_ddir.sh --release | sed -n 's/^export //p' >> "$GITHUB_ENV"
+      - run: uv run --locked pytest -q tests/simulation
+
   formal:
     runs-on: ubuntu-latest
     timeout-minutes: 15
