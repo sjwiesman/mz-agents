@@ -1,8 +1,8 @@
 """Run Python functions for the Rust core, which decides what each of their requests means.
 
 The core works with names, numbers and canonical JSON. This module has the objects, types and code
-behind them. It turns the answers of the core into values and exceptions, and carries its frames over a
-WebSocket without reading them. It keeps only the values supplied for the current invocation.
+behind them. It turns the answers of the core into values and exceptions, and carries its frames without
+reading them. process.py has the connection. It keeps only the values supplied for the current invocation.
 """
 
 import asyncio
@@ -14,11 +14,11 @@ from contextlib import suppress
 from copy import copy
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any, ClassVar, Protocol, cast, overload
 
 from greenlet import getcurrent, greenlet
 from pydantic import BaseModel, TypeAdapter
-from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
 from mz_workflows.sdk.app import (
@@ -38,6 +38,7 @@ from mz_workflows.sdk.driver import Blocked, Declined as Declined, Driver, Rejec
 from mz_workflows.sdk.export import Bindings
 from mz_workflows.sdk.loops import Loop
 from mz_workflows.sdk.policy import Measured, Observable, ObservationFailed, Retryable, integer, milliseconds
+from mz_workflows.sdk.process import MAX_WORKERS, Over, Process, Seat, leaving_threads_behind, watch
 from mz_workflows.sdk.source import digest
 from mz_workflows_contracts.application_pb2 import Function as Grants
 from mz_workflows_contracts.protocol import runtime_pb2 as runtime
@@ -672,62 +673,78 @@ def _units(units: Any) -> int:
         return -1
 
 
-async def _leave(stop: asyncio.Event, socket: Transport, frame: bytes) -> None:
-    await stop.wait()
-    with suppress(ConnectionClosed, OSError):
-        await socket.send(frame)
-
-
-async def serve(
-    app: App, url: str, *, batch_size: int = 128, code: str | None = None, stop: asyncio.Event | None = None
-) -> None:
-    """Run the jobs of a runtime until the connection ends.
-
-    code identifies what this worker runs, such as a commit. The runtime refuses a worker that has the build of
-    another one and other code. By default it is a hash of the files that define the handlers.
-
-    Set stop to leave without losing work. The worker finishes the job that it has, gets no other one, and
-    returns. A cancellation ends it at once. The runtime then runs the job again on another worker, and an action
-    that was under way has an unknown outcome.
-    """
-    if not 0 <= batch_size <= 1024:
-        raise ValueError("batch_size must be between 0 and 1024")
-    bound = app.bindings
+async def _work(bound: Bindings, code: str, batch_size: int, seat: Seat) -> None:
+    """Be one worker, in the event loop of its thread. Every worker has its own clients and its own session."""
     for observable in bound.observables.values():
         if observable.start:
             observable.start()
-    driver = Driver(bound, code=digest(bound) if code is None else code)
+    driver = Driver(bound, code=code)
     try:
-        async with connect(url, max_size=8 << 20) as socket:
-            for frame in driver.hello:
-                await socket.send(frame)
-            leaving = asyncio.create_task(_leave(stop, socket, driver.leave)) if stop else None
-            try:
-                async for raw in socket:
-                    await _job(driver, raw, socket, batch_size)
-            except Exception:
-                # The session is over. The runtime hears of it if the connection still works.
-                with suppress(ConnectionClosed, OSError):
-                    for frame in driver.last:
-                        await socket.send(frame)
-                raise
-            finally:
-                if leaving:
-                    leaving.cancel()
+        [hello] = driver.hello
+        await seat.open(hello, driver.leave)
+        while True:
+            raw = await seat.recv()
+            seat.job(True)
+            await _job(driver, raw, seat, batch_size)
+            seat.job(False)
+    except Exception as exc:
+        # The session is over. The runtime hears why, unless it has ended this worker itself.
+        if not isinstance(exc, (Over, ConnectionClosed)):
+            with suppress(Over, ConnectionClosed):
+                for frame in driver.last:
+                    await seat.send(frame)
+        raise
     finally:
         driver.close()
 
 
-def serve_until_stopped(app: App, url: str, *, batch_size: int = 128, code: str | None = None) -> None:
-    """Run a worker as the whole work of this process.
+async def serve(
+    app: App,
+    url: str,
+    *,
+    workers: int = 1,
+    batch_size: int = 128,
+    code: str | None = None,
+    stop: asyncio.Event | None = None,
+) -> None:
+    """Be a worker process: run the jobs of a runtime until the connection ends.
 
-    The first SIGTERM or Ctrl+C lets the current job finish. The second one stops at once, and the process
+    Each worker runs one job at a time. More of them share the connection, and each has its own thread and event
+    loop, so that one that computes or blocks does not hold up the others for long. Only one thread at a time
+    runs Python code. Start more processes for work that keeps a processor busy.
+
+    code identifies what this process runs, such as a commit. The runtime refuses a worker that has the build of
+    another one and other code. By default it is a hash of the files that define the handlers.
+
+    Another worker takes the place of one that fails. serve raises if they keep failing, if the runtime refuses
+    them or if the connection is lost.
+
+    Set stop to leave without losing work. The workers finish the jobs that they have, get no other ones, and
+    this returns. A cancellation ends them at once. The runtime then runs each job again on another worker, and
+    an action that was under way has an unknown outcome.
+    """
+    if not 0 <= batch_size <= 1024:
+        raise ValueError("batch_size must be between 0 and 1024")
+    if not 1 <= workers <= MAX_WORKERS:
+        raise ValueError(f"workers must be between 1 and {MAX_WORKERS}")
+    # Every worker of this process runs what it has loaded, even if the files change later.
+    bound = app.bindings
+    work = partial(_work, bound, digest(bound) if code is None else code, batch_size)
+    await Process(url, work, workers=workers, stop=stop).run()
+
+
+def serve_until_stopped(
+    app: App, url: str, *, workers: int = 1, batch_size: int = 128, code: str | None = None
+) -> None:
+    """Run some workers as the whole work of this process.
+
+    The first SIGTERM or Ctrl+C lets the current jobs finish. The second one stops at once, and the process
     exits with the status of that signal.
     """
 
     async def run() -> None:
         stop, loop = asyncio.Event(), asyncio.get_running_loop()
-        work = asyncio.create_task(serve(app, url, batch_size=batch_size, code=code, stop=stop))
+        work = asyncio.create_task(serve(app, url, workers=workers, batch_size=batch_size, code=code, stop=stop))
         interrupted = 0
 
         def ask(number: int) -> None:
@@ -743,6 +760,8 @@ def serve_until_stopped(app: App, url: str, *, batch_size: int = 128, code: str 
             # Windows has no such handlers, so there the first signal stops at once.
             with suppress(NotImplementedError):
                 loop.add_signal_handler(number, ask, number)
+        if workers > 1:
+            watch(loop)
         try:
             await work
         except asyncio.CancelledError:
@@ -750,7 +769,8 @@ def serve_until_stopped(app: App, url: str, *, batch_size: int = 128, code: str 
                 raise
             sys.exit(128 + interrupted)
 
-    asyncio.run(run())
+    with leaving_threads_behind():
+        asyncio.run(run())
 
 
 class _Simulated:

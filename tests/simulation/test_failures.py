@@ -147,7 +147,7 @@ def test_a_job_can_meet_a_worker_that_has_just_left():
     """A run that got its room runs again a millisecond later, on the same worker. The connection closes before the
     next cut, so the runtime learns of the loss and of the new job at once. The job goes back and runs elsewhere.
     """
-    schedule = Schedule((stock(3), order("x", "hold", 2)), faults=(Fault(0, "at", 106, "kill"),), jitter=1)
+    schedule = Schedule((stock(3), order("x", "hold", 2)), faults=(Fault(0, "at", 111, "kill"),), jitter=1)
     result = run(schedule)
     assert not result.broken
     assert result.reached["a run was assigned to a worker that had left"] == 1

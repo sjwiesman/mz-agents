@@ -13,7 +13,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from websockets.asyncio.server import ServerConnection, serve
+from websockets.asyncio.server import ServerConnection
 
 from mz_workflows_contracts import application_id, decode_application, rules_pb2 as rules
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
@@ -21,6 +21,7 @@ from mz_workflows_contracts.protocol.session import VERSION
 from tests.conformance.embedded.check import ROOT, START
 from tests.conformance.embedded.mixed import launched, until
 from tests.protocol.traces import unnamed
+from tests.wire import serve
 
 SECOND_SDK = os.environ.get("MZ_SECOND_SDK", "java")
 if SECOND_SDK not in ("java", "typescript"):

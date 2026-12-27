@@ -49,6 +49,28 @@ mod _native {
         )
     }
 
+    /// The connection that the workers of a process share. Empty after a panic of the core.
+    #[pyclass]
+    struct Link(Option<mz_sdk_core::Link>);
+
+    #[pymethods]
+    impl Link {
+        #[new]
+        fn new() -> Self {
+            Self(Some(mz_sdk_core::Link::new()))
+        }
+
+        /// Give the link a serialized `LinkInput`, and return its serialized `LinkOutput`.
+        fn step<'py>(&mut self, py: Python<'py>, input: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
+            let Some(mut core) = self.0.take() else {
+                return Err(PyRuntimeError::new_err("the link is closed"));
+            };
+            let output = core.step(input);
+            self.0 = Some(core);
+            Ok(PyBytes::new(py, &output))
+        }
+    }
+
     #[pymethods]
     impl Session {
         /// Give the core a serialized `Input`, and return its serialized `Output`.

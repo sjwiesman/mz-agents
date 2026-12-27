@@ -4,7 +4,7 @@ import asyncio
 from contextlib import suppress
 
 import pytest
-from websockets.asyncio.server import ServerConnection, serve
+from websockets.asyncio.server import ServerConnection
 from websockets.exceptions import ConnectionClosed
 
 from mz_workflows.sdk import worker
@@ -12,6 +12,7 @@ from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_runtime.codec import Update
 from tests.protocol.relay import Relay
 from tests.protocol.traces import Trace, app, traces
+from tests.wire import serve
 
 TRACES = traces()
 # What DDIR has at the pin of every trace. There is no receipt.

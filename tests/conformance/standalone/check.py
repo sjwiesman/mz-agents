@@ -24,11 +24,11 @@ import psycopg
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 from websockets.asyncio.client import ClientConnection, connect
-from websockets.exceptions import ConnectionClosed
+from websockets.typing import Subprotocol
 
 import mz_workflows_contracts
 from mz_workflows_contracts import application_pb2 as app, rules_pb2 as rules, schema_pb2 as schema
-from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from mz_workflows_contracts.protocol import packet_pb2 as packets, runtime_pb2 as pb
 
 URL = os.environ.get("MZ_URL", "postgresql://materialize@localhost:16875/materialize")
 RUNTIME = [sys.executable, "-I", "-m", "mz_workflows_runtime.cli"]
@@ -127,18 +127,56 @@ async def running(url: str):
         await process.wait()
 
 
-async def receive(socket: ClientConnection) -> pb.Frame:
+class Over(Exception):
+    def __init__(self, end: packets.Ended):
+        super().__init__(end.reason)
+        self.cause, self.reason = end.cause, end.reason
+
+
+class Worker:
+    """The only worker of a process. Each message on the socket is a packet that names the worker, and the first
+    one brings its hello. Its frames are short, so each is one piece and no limit is near."""
+
+    def __init__(self, socket: ClientConnection):
+        self.socket = socket
+        self.greeted = False
+
+    async def send(self, frame: bytes):
+        kind: dict[str, Any] = {"data": packets.Data(piece=frame)} if self.greeted else {"open": frame}
+        self.greeted = True
+        await self.socket.send(packets.Packet(worker=1, **kind).SerializeToString())
+
+    async def recv(self) -> bytes:
+        while True:
+            message = await self.socket.recv()
+            assert isinstance(message, bytes)
+            packet = packets.Packet.FromString(message)
+            assert packet.worker == 1
+            if packet.HasField("end"):
+                raise Over(packet.end)
+            if packet.HasField("data"):
+                assert not packet.data.more
+                return packet.data.piece
+
+
+@asynccontextmanager
+async def enter(address: str):
+    async with connect(address, subprotocols=[Subprotocol("mz-workflows.process.1")]) as socket:
+        yield Worker(socket)
+
+
+async def receive(socket: Worker) -> pb.Frame:
     raw = await socket.recv()
     assert isinstance(raw, bytes)
     return pb.Frame.FromString(raw)
 
 
-async def send(socket: ClientConnection, pin: pb.Frame, **message: Any):
+async def send(socket: Worker, pin: pb.Frame, **message: Any):
     """Every response echoes the ID and the assignment of its request."""
     await socket.send(pb.Frame(id=pin.id, assignment=pin.assignment, **message).SerializeToString())
 
 
-async def evaluate(socket: ClientConnection, pin: pb.Frame, fault: str):
+async def evaluate(socket: Worker, pin: pb.Frame, fault: str):
     """Read the rate, book a truck under a rule and return the receipt with the price."""
     assert (pin.invoke.fn, pin.invoke.owner.partition(":")[0]) == ("ship", "ship")
     order = json.loads(pin.invoke.args)
@@ -169,7 +207,7 @@ async def evaluate(socket: ClientConnection, pin: pb.Frame, fault: str):
 
 async def serve(address: str, calls: list[tuple[str, ...]], fault: str = ""):
     """Answer the runtime until it closes the connection."""
-    async with connect(address) as socket:
+    async with enter(address) as socket:
         await socket.send(pb.Frame(hello=pb.Hello(manifest=MANIFEST, version=VERSION)).SerializeToString())
         while True:
             pin = await receive(socket)
@@ -194,12 +232,12 @@ async def expect(db: psycopg.Connection, query: LiteralString, expected: list[tu
 
 
 async def rejects(address: str, hello: pb.Hello):
-    async with connect(address) as socket:
+    async with enter(address) as socket:
         await socket.send(pb.Frame(hello=hello).SerializeToString())
         try:
             await socket.recv()
-        except ConnectionClosed as closed:
-            assert closed.rcvd and closed.rcvd.code == 1008, closed
+        except Over as end:
+            assert end.cause == packets.Cause.CAUSE_REFUSED, end
         else:
             raise AssertionError("the runtime gave work to a worker it should reject")
 
@@ -238,8 +276,8 @@ async def check_rejected(artifact: Path, fault: str, reason: str):
             else:
                 try:
                     await serve(address, calls, fault)
-                except ConnectionClosed as closed:
-                    assert closed.rcvd and (closed.rcvd.code, closed.rcvd.reason) == (1008, reason), closed
+                except Over as end:
+                    assert (end.cause, end.reason) == (packets.Cause.CAUSE_FAILED, reason), end
             assert db.execute(OUTPUT).fetchall() == db.execute(HISTORY).fetchall() == calls == []
             async with asyncio.TaskGroup() as group:
                 worker = group.create_task(serve(address, calls))

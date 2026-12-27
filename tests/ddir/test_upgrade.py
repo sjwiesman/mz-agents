@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 from examples.sandbox import sandbox
 from mz_workflows import App, Ctx
+from mz_workflows.sdk import process
 from mz_workflows.sdk.worker import serve
 from mz_workflows_runtime.deployment import DeployError, activate, connected, deploy
 from tests.ddir.test_cli import runtime
@@ -143,7 +144,7 @@ def test_the_new_build_gets_a_chance_at_what_the_old_one_failed():
     asyncio.run(run())
 
 
-def test_who_may_serve():
+def test_who_may_serve(monkeypatch):
     async def run():
         one, two = shop(1, []), shop(2, [])
         async with sandbox(one, setup, workers=2) as demo, asyncio.timeout(60):
@@ -155,10 +156,16 @@ def test_who_may_serve():
                 await ready(demo, two.fingerprint)
                 with pytest.raises(Exception, match="change the build"):
                     await serve(two, demo.address, code="y")
+                # One without room waits for it.
+                monkeypatch.setattr(process, "FULL", 0.1)
                 async with serving(two, demo.address, code="x"):
                     await ready(demo, two.fingerprint, 2)
-                    with pytest.raises(Exception, match="no slot is free"):
-                        await serve(two, demo.address, code="x")
+                    third = asyncio.create_task(serve(two, demo.address, code="x"))
+                    await asyncio.sleep(0.5)
+                    await ready(demo, two.fingerprint, 2)
+                await asyncio.sleep(0.5)
+                await ready(demo, two.fingerprint, 2)
+                third.cancel()
             await ready(demo, two.fingerprint, 0)
 
     asyncio.run(run())

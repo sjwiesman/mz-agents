@@ -51,7 +51,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from websockets.asyncio.server import ServerConnection, serve
+from websockets.asyncio.server import ServerConnection
 from websockets.frames import CloseCode
 
 from examples.workflows.pricing.app import app
@@ -60,6 +60,7 @@ from mz_workflows_contracts.protocol.session import VERSION
 from tests.conformance.embedded.check import ROOT, START, STEP
 from tests.conformance.embedded.mixed import MAX_FRAME, launched, until
 from tests.protocol import traces
+from tests.wire import serve
 
 # Each takes an artifact, an address and the number of sessions.
 WORKERS = {

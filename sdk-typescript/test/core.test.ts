@@ -270,5 +270,5 @@ test("nothing calls an instance again after a trap", () => {
 });
 
 test("a core with another ABI version is refused", () => {
-  assert.throws(() => new Core({ ...instantiate(), mz_abi_version: () => 2 }), /ABI version 2/);
+  assert.throws(() => new Core({ ...instantiate(), mz_abi_version: () => 1 }), /ABI version 1/);
 });

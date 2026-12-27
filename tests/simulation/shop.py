@@ -121,7 +121,7 @@ class Provider:
     async def ask(self, site: str, key: str, refusal: type[Exception], call: Call | None = None) -> str | None:
         """Take a while, take effect, and take a while to answer."""
         peer = PEER.get()
-        how = self.mood(site, key, peer.peer.code)
+        how = self.mood(site, key, peer.worker.code)
         try:
             await sleep(self.jitter.ms(site, 1, 40))
             if call and call.operation in self.decided:
@@ -211,6 +211,8 @@ def shop(provider: Provider, code: int = 1, number: int = 0, build: int = 1) -> 
         provider.observed += 1
         how = await provider.ask("fee", sku, ObservationFailed)
         if how == "invalid":
+            # The SDK ends a worker whose observable returns something else than it declares.
+            PEER.get().hurt = True
             return "seven"  # ty: ignore[invalid-explicit-return]
         if how != "late":
             provider.told.add(sku)

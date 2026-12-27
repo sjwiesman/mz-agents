@@ -21,6 +21,7 @@ from mz_workflows_runtime.journal import (
     Connected,
     Disconnected,
     Fenced,
+    Gone,
     Idle,
     Received,
     decode,
@@ -48,6 +49,7 @@ def test_entries_survive_the_file(tmp_path):
         Fenced(3, 140),
         Idle(4),
         Disconnected(1),
+        Gone(1),
     ]
     assert [decode(encode(entry)) for entry in entries] == entries
     path = tmp_path / "log"

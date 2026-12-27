@@ -3,7 +3,7 @@
 import asyncio
 import os
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import LiteralString
 from uuid import uuid4
 
@@ -23,6 +23,10 @@ class Demo:
     workers: list[asyncio.Task]
     address: str
     drain: Drain
+    # How many workers share a process. Here each process is a task.
+    each: int = 1
+    # Set it to let the first workers finish their jobs and go.
+    stopping: asyncio.Event = field(default_factory=asyncio.Event)
 
     async def stop(self):
         for worker in self.workers:
@@ -32,7 +36,7 @@ class Demo:
     async def restart(self, app):
         """Replace all WebSocket workers without retaining Python state."""
         await self.stop()
-        self.workers = [asyncio.create_task(serve(app, self.address)) for _ in self.workers]
+        self.workers = [asyncio.create_task(serve(app, self.address, workers=self.each)) for _ in self.workers]
 
     def rows(self, query: LiteralString):
         return self.db.execute(query).fetchall()
@@ -60,7 +64,7 @@ class Demo:
 
 
 @asynccontextmanager
-async def sandbox(app, setup, *, workers=1):
+async def sandbox(app, setup, *, workers=1, each=1):
     url = os.getenv("MZ_URL", DEFAULT_URL)
     name = f"demo_{uuid4().hex}"
     database = sql.Identifier(name)
@@ -75,8 +79,13 @@ async def sandbox(app, setup, *, workers=1):
                 setup(db)
                 install(db, app.build_artifact())
                 drain = Drain()
-                async with listen(make_conninfo(url, dbname=name), drain=drain, timeout=40, workers=workers) as address:
-                    demo = Demo(db, [asyncio.create_task(serve(app, address)) for _ in range(workers)], address, drain)
+                address = make_conninfo(url, dbname=name)
+                async with listen(address, drain=drain, timeout=40, workers=workers * each) as address:
+                    demo = Demo(db, [], address, drain, each)
+                    demo.workers = [
+                        asyncio.create_task(serve(app, address, workers=each, stop=demo.stopping))
+                        for _ in range(workers)
+                    ]
                     try:
                         yield demo
                     finally:

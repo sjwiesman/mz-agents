@@ -29,12 +29,11 @@ from typing import Any
 from unittest.mock import patch
 from uuid import UUID
 
-from mz_workflows.sdk import worker
-from mz_workflows_runtime import listener
+from mz_workflows.sdk import process
+from mz_workflows_runtime import connections, listener
 from mz_workflows_runtime.bridge import Cut
 from mz_workflows_runtime.engine import Engine
 from mz_workflows_runtime.inputs import ANSWERED, Completion, Greeting, Lost, Settlement, Slot
-from mz_workflows_runtime.journal import Connected
 from mz_workflows_runtime.registry import load
 from mz_workflows_runtime.replay import Fingerprint
 
@@ -147,8 +146,6 @@ class World:
         self.engine: Engine
         self.fingerprint = Fingerprint()
         self.line = Line(self.result.broke, self.reach)
-        # The process behind each socket.
-        self.processes: dict[int, int] = {}
 
     def reach(self, what: str):
         self.result.reached[what] += 1
@@ -161,8 +158,6 @@ class World:
             case Completion(id):
                 self.line.ended(id, ANSWERED)
         match event:
-            case Connected(socket, process):
-                self.processes[socket] = process
             case Slot(number, open=False):
                 self.left = True
                 if (slot := self.engine.slots[number]).leaving:
@@ -391,7 +386,7 @@ class World:
 
         async def admitted(engine: Engine, greeting: Greeting):
             if slot := await admit(engine, greeting):
-                self.line.homes[slot.number] = self.processes[greeting.socket]
+                self.line.homes[slot.number] = self.network.homes[greeting.peer]
             return slot
 
         name = UUID(int=self.schedule.jitter)
@@ -399,13 +394,19 @@ class World:
             patch.multiple(
                 listener,
                 connect=self.db.connect,
-                Connected=self.network.connected,
                 insert=self.db.insert,
                 serve=self.network.serve,
                 server=followed,
                 uuid4=lambda: name,
             ),
-            patch.object(worker, "connect", self.network.connect),
+            patch.object(connections, "Connected", self.network.connected),
+            patch.multiple(
+                process,
+                connect=self.network.connect,
+                # The supervisor of a process and the process itself wait equally long.
+                PAUSE=self.schedule.restart / 1000,
+                FULL=self.schedule.restart / 1000,
+            ),
             patch.object(Engine, "__init__", watched),
             patch.multiple(Engine, step=stepped, queue=queued, admit=admitted),
         ):
@@ -515,7 +516,7 @@ class World:
         for what in self.network.rude:
             broke("clean leave", what)
         for peer in self.network.peers:
-            if peer.stop.is_set() and not peer.task.done():
+            if peer.stop.is_set() and peer.chair:
                 broke("clean leave", f"worker {peer.number} was asked to leave and still runs")
         jobs = [n for n, w in self.engine.slots.items() if w.epoch is not None and not w.closed]
         if jobs:

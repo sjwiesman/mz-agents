@@ -150,7 +150,9 @@ class Adapter(ABC):
         return found["bound"]["units"]
 
     def start(self) -> None:  # noqa: B027
-        """Build the client. Only a worker calls this, before it connects, so the runtime needs no key."""
+        """Build the client. Every worker calls this before it connects, and nobody else, so the runtime needs no key.
+
+        Keep the client in mz_workflows.per_worker, because each worker has its own event loop."""
 
 
 type Model = Observable[[Request], Reply]

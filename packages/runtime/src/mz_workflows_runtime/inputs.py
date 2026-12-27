@@ -58,7 +58,7 @@ class Slot:
 class Greeting:
     """A worker says which build it has. code identifies its source, and is empty if the worker cannot tell."""
 
-    socket: int
+    peer: int
     build: str
     language: str
     code: str

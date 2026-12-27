@@ -20,7 +20,7 @@ import {
   unpack,
 } from "./wire.js";
 
-const ABI_VERSION = 1;
+const ABI_VERSION = 2;
 
 // The scratch memory of a call holds a session pointer and then an MzBuffer, which is a pointer and a
 // length. Each takes 4 bytes.

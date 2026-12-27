@@ -33,16 +33,28 @@ def served(monkeypatch):
 @pytest.mark.parametrize("budget", [0, 7, 1024])
 def test_serve_passes_the_call_budget(served, budget):
     options = ("--connect", "ws://test", "--call-budget", str(budget))
-    assert served(*options) == [((app, "ws://test"), {"batch_size": budget, "code": None})]
+    assert served(*options) == [((app, "ws://test"), {"workers": 1, "batch_size": budget, "code": None})]
 
 
 def test_the_default_call_budget_is_that_of_the_worker(served):
     [(_, options)] = served()
-    assert options == {"batch_size": inspect.signature(worker.serve).parameters["batch_size"].default, "code": None}
+    defaults = inspect.signature(worker.serve).parameters
+    assert options == {"workers": 1, "batch_size": defaults["batch_size"].default, "code": None}
+    assert defaults["workers"].default == 1
 
 
 def test_serve_passes_what_identifies_the_code(served):
-    assert served("--code", "9c2e") == [((app, "ws://127.0.0.1:8888/connect"), {"batch_size": 128, "code": "9c2e"})]
+    [(args, options)] = served("--code", "9c2e")
+    assert args == (app, "ws://127.0.0.1:8888/connect") and options["code"] == "9c2e"
+
+
+def test_serve_passes_the_number_of_workers(served, capsys):
+    [(_, options)] = served("--workers", "8")
+    assert options["workers"] == 8
+    for wrong in ("0", "1025", "-1", "many"):
+        with pytest.raises(SystemExit):
+            served("--workers", wrong)
+        assert f"--workers: expected a number from 1 to 1024, not {wrong}" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("budget", ["-1", "1025", "many", "1.5"])

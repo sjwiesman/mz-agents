@@ -13,12 +13,13 @@ from typing import Any
 
 import pytest
 from pydantic import BaseModel
-from websockets.asyncio.server import ServerConnection, serve
+from websockets.asyncio.server import ServerConnection
 from websockets.exceptions import ConnectionClosed, ConnectionClosedError
 
 from mz_workflows import App, Ctx
 from mz_workflows.sdk import worker
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from tests.wire import serve
 
 
 class Order(BaseModel):

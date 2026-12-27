@@ -16,7 +16,7 @@ use crate::{Error, protocol_error, unexpected};
 
 const PROTOCOL_VERSION: u32 = 7;
 /// The runtime and its workers accept no larger message.
-const MAX_FRAME: usize = 8 << 20;
+pub(crate) const MAX_FRAME: usize = 8 << 20;
 
 /// A connection that runs one job at a time. Dropping it is all that closing it takes.
 pub struct Session {

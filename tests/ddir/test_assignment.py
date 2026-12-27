@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from mz_workflows.sdk.app import App
+from mz_workflows_contracts.protocol.packet_pb2 import Cause
 from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_runtime.codec import Update
 from mz_workflows_runtime.engine import Close, Engine, Fence, Send, Worker
@@ -103,7 +104,7 @@ def test_exact_completion():
 
         engine = Engine(AsyncMock(), "session", 1, 30, emit)
         deployed = load(app.build_artifact())
-        worker = engine.sockets[7] = engine.slots[1] = Worker(1, 7, 7, deployed)
+        worker = engine.peers[7] = engine.slots[1] = Worker(1, 7, 7, deployed)
         assigned = {"evaluate": [Update((1, 3), (("quote", "a"), ("price", "4")))]}
         with pytest.raises(ProtocolError):
             await engine.dispatch(4, assigned.copy())
@@ -121,7 +122,7 @@ def test_exact_completion():
             with pytest.raises(ProtocolError):
                 await engine.dispatch(5, wrong)
         await engine.dispatch(5, {"send": [command]})
-        assert isinstance(effects[-1], Send) and effects[-1].socket == 7
+        assert isinstance(effects[-1], Send) and effects[-1].peer == 7
         # One authorization leads to one request.
         with pytest.raises(ProtocolError):
             await engine.dispatch(5, {"send": [command]})
@@ -137,7 +138,7 @@ def test_exact_completion():
         await engine.dispatch(11, {"overdue": [Update((1, 8))]})
         assert not worker.closed
         await engine.dispatch(11, {"overdue": [Update((1, 9))]})
-        assert effects[-2:] == [Close(7, "no answer in time"), Fence(engine.replies.asked)]
+        assert effects[-2:] == [Close(7, Cause.CAUSE_EXPIRED, "no answer in time"), Fence(engine.replies.asked)]
         silent = ProviderReply(NOTHING, "no answer in time", -1)
         assert [w.event for w in engine.replies.waiting[-2:]] == [
             Slot(1, deployed.fingerprint, 7, open=False),

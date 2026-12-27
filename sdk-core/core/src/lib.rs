@@ -12,6 +12,7 @@ mod application;
 mod batch;
 mod generated;
 mod invocation;
+mod link;
 mod planning;
 mod provider;
 mod registration;
@@ -26,6 +27,7 @@ mod proto {
 }
 
 pub use generated::expand;
+pub use link::Link;
 pub use planning::plan;
 pub use registration::build;
 pub use session::Session;

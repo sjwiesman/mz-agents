@@ -13,6 +13,7 @@ One JSON array per line:
     ["Received", 1, "CAUS..."]
     ["Fenced", 1, 1800000000040]
     ["Disconnected", 1]
+    ["Gone", 1]
 
 The entries hold application rows and provider answers. Treat the file like the database.
 """
@@ -29,7 +30,7 @@ from .bridge import Cut
 from .codec import Items, Term, Update
 
 log = logging.getLogger(__name__)
-FORMAT = 4
+FORMAT = 5
 
 
 @dataclass(frozen=True)
@@ -44,20 +45,30 @@ class Boot:
 
 @dataclass(frozen=True)
 class Connected:
-    socket: int
-    # The number of the worker process. Its connections share it.
+    """A worker process has opened a worker. The next entry of this worker is its hello."""
+
+    peer: int
     process: int
 
 
 @dataclass(frozen=True)
 class Received:
-    socket: int
+    peer: int
     data: bytes
 
 
 @dataclass(frozen=True)
 class Disconnected:
-    socket: int
+    """The process has ended this worker, and goes on."""
+
+    peer: int
+
+
+@dataclass(frozen=True)
+class Gone:
+    """The connection of a process is lost, and with it every worker that it still had."""
+
+    process: int
 
 
 @dataclass(frozen=True)
@@ -75,8 +86,8 @@ class Idle:
     token: int
 
 
-type Entry = Boot | Cut | Connected | Received | Disconnected | Fenced | Idle
-KINDS = {kind.__name__: kind for kind in (Boot, Connected, Received, Disconnected, Fenced, Idle)}
+type Entry = Boot | Cut | Connected | Received | Disconnected | Gone | Fenced | Idle
+KINDS = {kind.__name__: kind for kind in (Boot, Connected, Received, Disconnected, Gone, Fenced, Idle)}
 
 
 def _plain(value: Term) -> Term:
@@ -97,8 +108,8 @@ def encode(entry: Entry) -> str:
             fields = time, [(name, _plain(r.key), _plain(r.value), r.diff, r.time) for name, r in rows]
         case Boot():
             fields = FORMAT, *astuple(entry)
-        case Received(socket, data):
-            fields = socket, base64.b64encode(data).decode()
+        case Received(peer, data):
+            fields = peer, base64.b64encode(data).decode()
         case _:
             fields = astuple(entry)
     return json.dumps([type(entry).__name__, *fields], separators=(",", ":"))

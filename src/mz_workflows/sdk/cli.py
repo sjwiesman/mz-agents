@@ -10,6 +10,7 @@ from importlib import import_module
 from pathlib import Path
 
 from mz_workflows.sdk.app import App
+from mz_workflows.sdk.process import MAX_WORKERS
 from mz_workflows.sdk.worker import serve_until_stopped
 from mz_workflows_contracts import application_id
 
@@ -25,6 +26,13 @@ def call_budget(text: str) -> int:
     return calls
 
 
+def worker_count(text: str) -> int:
+    count = int(text) if text.isdecimal() else 0
+    if not 1 <= count <= MAX_WORKERS:
+        raise argparse.ArgumentTypeError(f"expected a number from 1 to {MAX_WORKERS}, not {text}")
+    return count
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="mz-workflows-sdk")
     target = argparse.ArgumentParser(add_help=False)
@@ -32,11 +40,18 @@ def main() -> None:
     actions = parser.add_subparsers(dest="command", required=True)
     command = actions.add_parser("build", parents=[target], help="Write the artifact and print its fingerprint")
     command.add_argument("--out", type=Path, required=True, help="The file to write")
-    command = actions.add_parser("serve", parents=[target], help="Connect a worker to a runtime")
+    command = actions.add_parser("serve", parents=[target], help="Run a worker process for a runtime")
     command.add_argument(
         "--connect",
         default="ws://127.0.0.1:8888/connect",
         help="The address that mz-workflows run printed (default: %(default)s)",
+    )
+    command.add_argument(
+        "--workers",
+        type=worker_count,
+        default=1,
+        metavar="N",
+        help="The jobs that this process runs at once, each in a thread of its own (default: %(default)s)",
     )
     command.add_argument(
         "--call-budget",
@@ -58,7 +73,7 @@ def main() -> None:
     if not isinstance(app, App):
         parser.error("expected an App")
     if opts.command == "serve":
-        serve_until_stopped(app, opts.connect, batch_size=opts.call_budget, code=opts.code)
+        serve_until_stopped(app, opts.connect, workers=opts.workers, batch_size=opts.call_budget, code=opts.code)
         return
     try:
         raw = app.build_artifact()

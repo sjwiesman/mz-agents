@@ -416,3 +416,69 @@ message Left {
   optional string refusal = 2;
   optional string unknown = 3;
 }
+
+// The connection of a worker process, which its workers share. This half is independent of the sessions: a
+// session makes and reads the frames of one worker, and the link carries them. README.md says how to drive it.
+message LinkInput {
+  oneof input {
+    // Add a worker, with the hello frame of its session.
+    bytes open = 1;
+    Carried send = 2;
+    // Nothing follows from this worker. Its earlier frames still go out.
+    uint32 end = 3;
+    // One message of the socket.
+    bytes received = 4;
+    // The socket can take a message.
+    Next next = 5;
+  }
+}
+
+message Next {}
+
+message Carried {
+  uint32 worker = 1;
+  bytes frame = 2;
+}
+
+message LinkOutput {
+  oneof output {
+    // Nothing to do. After a next, wait for another input before asking again.
+    Quiet quiet = 1;
+    // The number of the worker that was added.
+    uint32 opened = 2;
+    // Send this message.
+    Message message = 3;
+    // Give this frame to its worker.
+    Carried frame = 4;
+    // The runtime has ended this worker. Nothing else comes for it, and another one may take its place.
+    Over over = 5;
+    // The runtime sent this worker something that it cannot take. End the worker.
+    uint32 failed = 6;
+    // Nobody can tell what the messages mean from here on. Close the socket. Every later input gets the same.
+    string broken = 7;
+  }
+}
+
+message Quiet {}
+
+message Message {
+  bytes data = 1;
+  // The worker whose frame is complete with this message, or 0. It may hand over the next one.
+  uint32 sent = 2;
+}
+
+message Over {
+  uint32 worker = 1;
+  Cause cause = 2;
+  string reason = 3;
+
+  // The same as in packet.proto.
+  enum Cause {
+    CAUSE_UNSPECIFIED = 0;
+    CAUSE_LEFT = 1;
+    CAUSE_REFUSED = 2;
+    CAUSE_FULL = 3;
+    CAUSE_FAILED = 4;
+    CAUSE_EXPIRED = 5;
+  }
+}

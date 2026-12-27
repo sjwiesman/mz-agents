@@ -1,14 +1,17 @@
 """Worker processes, their workers and the sockets.
 
-Every worker has a connection of its own. All workers of a process die with it, and the process never runs again.
-A worker that is cut off keeps running, cancels the call that it has started and connects again. The runtime sees
-the same closed connection in both cases.
+A process is that of the SDK, with one connection for all of its workers. Here its workers can also come and go one
+by one, which gives the runtime more orders than the SDK does. All of them run in the event loop of the simulator,
+so nothing here shows a mistake between threads.
+
+A process that is killed says nothing more. One that is cut off lets its jobs end, although nobody hears of it. The
+runtime sees the same closed connection in both cases. A supervisor starts either of them again.
 """
 
 import asyncio
 from collections import deque
 from collections.abc import Callable
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import replace
 from itertools import count
@@ -18,8 +21,11 @@ from typing import Any
 from websockets.exceptions import ConnectionClosedError
 
 from mz_workflows import App
-from mz_workflows.sdk.worker import serve
+from mz_workflows.sdk.process import Process, Seat, Tasks
+from mz_workflows.sdk.worker import _work
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from mz_workflows_contracts.protocol.session import SUBPROTOCOL
+from mz_workflows_host import host_pb2 as host
 from mz_workflows_runtime.journal import Connected
 
 from .clock import Jitter, now, sleep
@@ -28,8 +34,12 @@ from .schedule import Fault, Schedule, Worker
 
 # The worker for which the current code runs.
 PEER: ContextVar["Peer"] = ContextVar("peer")
+# Its place in the process. Code can outlive its place, when a job takes too long.
+CHAIR: ContextVar["Chair"] = ContextVar("chair")
+# The process for which the current code runs, on either side of its connection.
+LIFE: ContextVar["Life"] = ContextVar("life")
 # How the runtime sends a worker away that never got a slot.
-REFUSED = ("no slot is free", "build ", "another worker runs other code")
+REFUSED = (host.Over.CAUSE_REFUSED, host.Over.CAUSE_FULL)
 
 
 def closed() -> ConnectionClosedError:
@@ -77,9 +87,14 @@ class End:
     """What either side holds of a connection. It has the interface of a websocket."""
 
     request = SimpleNamespace(path="/connect")
+    subprotocol = SUBPROTOCOL
 
     def __init__(self, wire: "Wire", inward: Lane, outward: Lane):
         self.wire, self.inward, self.outward = wire, inward, outward
+
+    @property
+    def transport(self):
+        return SimpleNamespace(abort=self.wire.drop)
 
     async def recv(self) -> bytes:
         return await self.inward.get()
@@ -133,9 +148,11 @@ class Network:
         self.schedule, self.jitter, self.reached = schedule, jitter, reached
         self.handler: Callable[[Any], Any] | None = None
         self.peers: list[Peer] = []
-        self.processes: dict[int, Process] = {}
+        self.houses: dict[int, House] = {}
         # Each life of a process gets the next number.
         self.numbers = count(1)
+        # The life in which every worker was that the listener ever saw, by the number that the listener gave it.
+        self.homes: dict[int, int] = {}
         self.tasks: list[asyncio.Task] = []
         self.refusals: list[str] = []
         # The workers that were asked to leave, had no fault of their own and still lost something.
@@ -150,20 +167,19 @@ class Network:
 
     @asynccontextmanager
     async def connect(self, url: str, **_):
-        peer = PEER.get()
+        life = LIFE.get()
         if self.handler is None:
             raise closed()
-        wire = peer.wire = Wire(self.jitter, f"worker {peer.number}")
+        wire = life.wire = Wire(self.jitter, f"process {life.house.number}")
         self.tasks.append(asyncio.create_task(self._accept(self.handler, wire)))
         try:
-            yield Socket(peer, wire.client)
+            yield wire.client
         finally:
             await wire.client.close()
 
-    @staticmethod
-    def connected(socket: int, _: int) -> Connected:
-        """Tell the engine which process opens this connection. The listener itself takes each for its own."""
-        return Connected(socket, PEER.get().process.number)
+    def connected(self, worker: int, process: int) -> Connected:
+        self.homes[worker] = LIFE.get().number
+        return Connected(worker, process)
 
     async def _accept(self, handler, wire: Wire):
         await handler(wire.server)
@@ -175,104 +191,185 @@ class Network:
         [peer] = [peer for peer in self.peers if peer.number == number]
         peer.act(Fault(number, "code", 0, "kill"))
 
-    def start(self, number: int, app: App, peer: Worker, faults: tuple[Fault, ...]):
+    def start(self, number: int, app: App, worker: Worker, faults: tuple[Fault, ...]):
         # A worker without a process number gets a process of its own.
-        process = self.processes.setdefault(peer.process or -number - 1, Process(self))
-        started = Peer(process, number, app, peer, faults)
-        process.peers.append(started)
-        self.peers.append(started)
-        started.task = asyncio.create_task(started.run())
-        self.tasks.append(asyncio.create_task(started.watch()))
-        if peer.until:
-            self.tasks.append(asyncio.create_task(started.leave()))
+        of = worker.process or -number - 1
+        if of not in self.houses:
+            self.houses[of] = House(self, of)
+        peer = Peer(self.houses[of], number, app, worker, faults)
+        self.peers.append(peer)
+        peer.house.move_in(peer)
+        self.tasks.append(asyncio.create_task(peer.watch()))
+        if worker.until:
+            self.tasks.append(asyncio.create_task(peer.leave()))
 
 
-class Socket:
-    """The worker's side, where faults strike."""
+class House:
+    """A supervisor that runs one process, and starts it again whenever it ends."""
 
-    def __init__(self, peer: "Peer", end: End):
-        self.peer, self.end = peer, end
+    def __init__(self, network: Network, number: int):
+        self.network, self.number = network, number
+        self.peers: list[Peer] = []
+        self.life: Life | None = None
+        self.arrived = asyncio.Event()
+        network.tasks.append(asyncio.create_task(self.run()))
 
-    async def send(self, data: bytes):
-        for frame in await self.peer.send(data):
-            await self.end.send(frame)
+    def move_in(self, peer: "Peer"):
+        self.peers.append(peer)
+        self.arrived.set()
+        if self.life:
+            self.life.hire()
+
+    @property
+    def staying(self) -> list["Peer"]:
+        return [peer for peer in self.peers if not peer.stop.is_set()]
+
+    async def run(self):
+        while True:
+            await self.arrived.wait()
+            if not self.staying:
+                self.arrived.clear()
+                continue
+            life = self.life = Life(self)
+            LIFE.set(life)
+            life.task = asyncio.create_task(life.run())
+            # A process that is dead does not wait for its own cleanup.
+            dead = asyncio.create_task(life.dead.wait())
+            await asyncio.wait([life.task, dead], return_when=asyncio.FIRST_COMPLETED)
+            dead.cancel()
+            self.life = None
+            if life.task.done() and not life.task.cancelled() and (error := life.task.exception()):
+                self.network.reached(f"process ended by {type(error).__name__}")
+            for peer in self.peers:
+                if peer.chair and peer.stop.is_set() and not life.hurt and not peer.hurt:
+                    self.network.rude.append(f"worker {peer.number} was leaving, and its process ended")
+                peer.chair = None
+            await sleep(self.network.schedule.restart)
+
+
+class Life(Process):
+    """One process from its start to its end."""
+
+    def __init__(self, house: House):
+        super().__init__("sim", self.employ, workers=len(house.staying), spawn=Tasks())
+        self.house, self.network = house, house.network
+        self.number = next(self.network.numbers)
+        self.wire: Wire | None = None
+        self.task: asyncio.Task[None]
+        self.dead = asyncio.Event()
+        # Whether a fault hit the process.
+        self.hurt = False
+
+    async def employ(self, seat: Seat):
+        assert isinstance(seat, Chair)
+        PEER.set(seat.peer)
+        CHAIR.set(seat)
+        await _work(seat.peer.app.bindings, str(seat.peer.worker.code), self.network.schedule.batch, seat)
+
+    def hire(self, initial: bool = False):
+        """The first worker without a place takes it."""
+        self.workers = max(len(self.house.staying), 1)
+        if self.draining or not (free := [peer for peer in self.house.staying if not peer.chair]):
+            return
+        peer = free[0]
+        peer.chair, peer.hurt = Chair(self, initial, peer), False
+        self.seat(peer.chair)
+
+    def finished(self, seat: Seat, error: BaseException | None):
+        # The rest of a dead process ends without a word, and so does everything at the end of a run.
+        if self.dead.is_set() or isinstance(error, asyncio.CancelledError):
+            self.seats.discard(seat)
+            self.changed.set()
+            return
+        super().finished(seat, error)
+        self.vacate(seat)
+
+    def _over(self, seat: Seat, over: host.Over):
+        assert isinstance(seat, Chair)
+        if over.reason and over.cause != host.Over.CAUSE_LEFT:
+            self.network.refusals.append(over.reason)
+        healthy = not self.hurt and not seat.peer.hurt
+        # It leaves with nothing in its hands.
+        goodbye = over.cause == host.Over.CAUSE_LEFT and not seat.busy
+        if seat.leaving and healthy and not goodbye and over.cause not in REFUSED:
+            self.network.rude.append(f"worker {seat.peer.number} was leaving and ended with {over.reason!r}")
+        super()._over(seat, over)
+        self.vacate(seat)
+
+    def vacate(self, seat: Seat):
+        assert isinstance(seat, Chair)
+        if seat.over and seat.peer.chair is seat:
+            seat.peer.chair = None
+
+    def die(self, ms: int):
+        if len(self.numbered) > 1:
+            self.network.reached("a process died with several workers")
+        self.hurt = True
+        if self.wire:
+            self.wire.drop(ms)
+        for seat in self.seats:
+            assert isinstance(seat, Chair)
+            seat.dead = True
+            if seat.task:
+                seat.task.cancel()
+        self.task.cancel()
+        self.dead.set()
+
+
+class Chair(Seat):
+    """The place of one worker, where faults strike."""
+
+    def __init__(self, life: Life, initial: bool, peer: "Peer"):
+        super().__init__(life, initial)
+        self.life, self.peer = life, peer
+        self.dead = False
+
+    async def open(self, hello: bytes, goodbye: bytes):
+        first, *others = await self.peer.send(hello)
+        await super().open(first, goodbye)
+        for frame in others:
+            await super().send(frame)
+        self.peer.follow()
+
+    async def send(self, message: bytes, /):
+        for frame in await self.peer.send(message):
+            await super().send(frame)
         self.peer.follow()
 
     async def recv(self) -> bytes:
-        data = await self.end.recv()
-        if self.peer.stop.is_set() and pb.Frame.FromString(data).WhichOneof("message") in ("invoke", "act"):
-            self.peer.network.reached("a job reached a worker that was leaving")
+        data = await super().recv()
+        if self.leaving and pb.Frame.FromString(data).WhichOneof("message") in ("invoke", "act"):
+            self.life.network.reached("a job reached a worker that was leaving")
         await self.peer.strike("recv")
         return data
 
-    def __aiter__(self):
-        return self
-
-    async def __anext__(self) -> bytes:
-        try:
-            return await self.recv()
-        except ConnectionClosedError:
-            raise StopAsyncIteration from None
-
-
-class Process:
-    """What dies when user code crashes. A supervisor starts it again at once with all of its workers."""
-
-    def __init__(self, network: Network):
-        self.network = network
-        self.number = next(network.numbers)
-        self.peers: list[Peer] = []
-
-    def die(self, ms: int):
-        if sum(peer.wire is not None and peer.wire.open for peer in self.peers) > 1:
-            self.network.reached("a process died with several workers")
-        self.number = next(self.network.numbers)
-        for peer in self.peers:
-            peer.die(ms)
-
 
 class Peer:
-    """One worker that is started again whenever it ends, until somebody removes it."""
+    """One worker of the schedule. Whenever it ends another one takes its place, until somebody removes it."""
 
-    def __init__(self, process: Process, number: int, app: App, peer: Worker, faults: tuple[Fault, ...]):
-        self.process, self.network = process, process.network
-        self.number, self.app, self.peer, self.faults = number, app, peer, faults
+    def __init__(self, house: House, number: int, app: App, worker: Worker, faults: tuple[Fault, ...]):
+        self.house, self.network = house, house.network
+        self.number, self.app, self.worker, self.faults = number, app, worker, faults
         # Set once the worker shall go for good.
         self.stop = asyncio.Event()
-        # Whether a fault hit the current life.
+        # Its place in the process, until the runtime has ended it.
+        self.chair: Chair | None = None
+        # Whether a fault hit it in this place.
         self.hurt = False
         self.counts: dict[str, int] = {}
-        self.wire: Wire | None = None
         self.sent: list[bytes] = []
-        self.killed = False
-        self.task: asyncio.Task
-        self.life: asyncio.Task | None = None
-
-    async def run(self):
-        PEER.set(self)
-        while not self.stop.is_set():
-            self.killed = self.hurt = False
-            batch, code = self.network.schedule.batch, str(self.peer.code)
-            life = asyncio.create_task(serve(self.app, "sim", batch_size=batch, code=code, stop=self.stop))
-            self.life = life
-            await asyncio.wait([life])
-            if not life.cancelled() and (error := life.exception()):
-                self.network.reached(f"worker ended by {type(error).__name__}")
-            reason = self.wire.reason if self.wire else ""
-            if reason and reason != "goodbye":
-                self.network.refusals.append(reason)
-            failed = life.cancelled() or life.exception() is not None or reason != "goodbye"
-            if self.stop.is_set() and not self.hurt and not reason.startswith(REFUSED) and failed:
-                self.network.rude.append(f"worker {self.number} ended with {life!r} and {reason!r}")
-            with suppress(TimeoutError):
-                await asyncio.wait_for(self.stop.wait(), self.network.schedule.restart / 1000)
 
     async def leave(self):
-        """Go for good at the time of the schedule. Nobody starts the process again."""
-        await sleep(max(self.peer.until - now(), 0))
-        if self.peer.killed:
-            self.act(Fault(self.number, "until", 0, "kill"))
+        """Go for good at the time of the schedule. Nobody starts it again."""
+        await sleep(max(self.worker.until - now(), 0))
         self.stop.set()
+        life = self.house.life
+        if self.worker.killed:
+            self.act(Fault(self.number, "until", 0, "kill"))
+        elif life and not self.house.staying:
+            life.drain()
+        elif life and self.chair:
+            life.release(self.chair)
 
     async def watch(self):
         """Carry out the faults that have a time instead of an event."""
@@ -284,17 +381,13 @@ class Peer:
     def act(self, fault: Fault):
         self.network.reached(f"{fault.action} at {fault.event}")
         self.hurt = True
+        if (life := self.house.life) is None:
+            return
         if fault.action == "kill":
-            self.process.die(fault.ms)
-        elif fault.action == "cut" and self.wire:
-            self.wire.drop(fault.ms)
-
-    def die(self, ms: int):
-        self.killed = self.hurt = True
-        if self.wire:
-            self.wire.drop(ms)
-        if self.life:
-            self.life.cancel()
+            life.die(fault.ms)
+        elif fault.action == "cut" and life.wire:
+            life.hurt = True
+            life.wire.drop(fault.ms)
 
     def follow(self):
         """Carry out the faults that come some time after a frame. The frame still arrives."""
@@ -308,7 +401,7 @@ class Peer:
 
     async def strike(self, event: str) -> list[Fault]:
         """Count one event. Return the faults that change a frame, after carrying out the others."""
-        if self.killed:
+        if CHAIR.get().dead:
             await asyncio.get_running_loop().create_future()
         n = self.counts[event] = self.counts.get(event, 0) + 1
         due = [] if self.network.calm else [f for f in self.faults if (f.event, f.nth) == (event, n)]

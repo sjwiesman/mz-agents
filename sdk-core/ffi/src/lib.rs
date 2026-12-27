@@ -6,12 +6,12 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::{mem, ptr, slice};
 
-use mz_sdk_core::Session;
+use mz_sdk_core::{Link, Session};
 
 #[cfg(all(panic = "abort", not(target_arch = "wasm32")))]
 compile_error!("the native library contains panics, so it needs panic = \"unwind\"");
 
-const ABI_VERSION: u32 = 1;
+const ABI_VERSION: u32 = 2;
 const OK: i32 = 0;
 const INVALID_ARGUMENT: i32 = 1;
 const PANICKED: i32 = 2;
@@ -49,11 +49,13 @@ pub struct Handle<S> {
 }
 
 pub type MzSession = Handle<Session>;
+pub type MzLink = Handle<Link>;
 
 // A host may move a session between threads, as a Java virtual thread does.
 const _: () = {
     const fn assert_send<T: Send>() {}
     assert_send::<MzSession>();
+    assert_send::<MzLink>();
 };
 
 #[unsafe(no_mangle)]
@@ -148,6 +150,44 @@ pub unsafe extern "C" fn mz_step(
     out: *mut MzBuffer,
 ) -> i32 {
     unsafe { step(session, data, len, out, Session::step) }
+}
+
+/// # Safety
+/// The caller follows the rules for memory in the header.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mz_link_open(link: *mut *mut MzLink) -> i32 {
+    if link.is_null() {
+        return INVALID_ARGUMENT;
+    }
+    unsafe { link.write(ptr::null_mut()) };
+    let Some(core) = contain(Link::new) else {
+        return PANICKED;
+    };
+    let handle = Box::new(Handle {
+        core,
+        poisoned: false,
+    });
+    unsafe { link.write(Box::into_raw(handle)) };
+    OK
+}
+
+/// # Safety
+/// The caller follows the rules for memory and threads in the header.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mz_link_step(
+    link: *mut MzLink,
+    data: *const u8,
+    len: usize,
+    out: *mut MzBuffer,
+) -> i32 {
+    unsafe { step(link, data, len, out, Link::step) }
+}
+
+/// # Safety
+/// `link` is null, or comes from `mz_link_open` and is neither closed nor in use.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mz_link_close(link: *mut MzLink) {
+    unsafe { close(link) }
 }
 
 /// # Safety

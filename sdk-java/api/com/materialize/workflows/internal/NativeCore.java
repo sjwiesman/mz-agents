@@ -38,7 +38,7 @@ public final class NativeCore implements Core {
     /** The system property with the path of the shared library. It takes precedence over a platform jar. */
     public static final String LIBRARY = "com.materialize.workflows.library";
 
-    private static final int ABI_VERSION = 1;
+    private static final int ABI_VERSION = 2;
 
     /** {@code MzBuffer}. A size_t has 64 bits on every platform with a JDK that this SDK supports. */
     private static final MemoryLayout BUFFER = MemoryLayout.structLayout(ADDRESS, JAVA_LONG);

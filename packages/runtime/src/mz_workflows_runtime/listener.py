@@ -8,7 +8,7 @@ effects. A decision made here would escape both the journal and the simulator, s
 import asyncio
 import logging
 from base64 import b64decode
-from collections.abc import AsyncGenerator, Callable, Iterable
+from collections.abc import AsyncGenerator, Iterable
 from contextlib import aclosing, asynccontextmanager
 from itertools import count
 from pathlib import Path
@@ -18,11 +18,17 @@ from uuid import uuid4
 from psycopg import AsyncConnection
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
+from websockets.typing import Subprotocol
+
+from mz_workflows_contracts.protocol.packet_pb2 import Cause
+from mz_workflows_contracts.protocol.session import SUBPROTOCOL
 
 from .bridge import cuts, insert
+from .connections import Connection
 from .deployment import installed
 from .engine import INPUTS, PROGRAM, Claim, Close, Effect, Engine, Fence, Publish, Send, Settled
-from .journal import Boot, Connected, Disconnected, Entry, Fenced, Idle, Received, writer
+from .inbox import Inbox
+from .journal import Boot, Connected, Fenced, Gone, Idle, Received, writer
 from .prefix import connect
 from .registry import Deployed, load
 from .server import Server, server
@@ -39,51 +45,6 @@ class SessionError(RuntimeError):
             "repeat completed actions. Install the application in a new database. Use --allow-repeats only if "
             "every action can safely happen again."
         )
-
-
-class Inbox:
-    """The one place where an order is chosen."""
-
-    def __init__(self):
-        self.entries: asyncio.Queue[tuple[Entry, asyncio.Future[bool] | None]] = asyncio.Queue()
-        self.offers: set[asyncio.Future[bool]] = set()
-        self.open = True
-
-    def put(self, entry: Entry):
-        """Add an entry whose number the engine itself bounds, such as the answer to a fence."""
-        self.entries.put_nowait((entry, None))
-
-    async def offer(self, entry: Entry) -> bool:
-        """Add an entry and wait until the engine is done with it, so a fast sender cannot fill the queue."""
-        if not self.open:
-            return False
-        done = asyncio.get_running_loop().create_future()
-        self.offers.add(done)
-        self.entries.put_nowait((entry, done))
-        try:
-            return await done
-        finally:
-            self.offers.discard(done)
-
-    def close(self):
-        self.open = False
-        for offer in self.offers:
-            if not offer.done():
-                offer.set_result(False)
-
-    async def drive(self, engine: Engine, record: Callable[[Entry], None] | None):
-        try:
-            await engine.start()
-            while True:
-                entry, done = await self.entries.get()
-                if record is not None:
-                    # An entry that stops the engine is the last one in the journal.
-                    record(entry)
-                await engine.step(entry)
-                if done is not None and not done.done():
-                    done.set_result(True)
-        finally:
-            self.close()
 
 
 class Drain:
@@ -108,10 +69,10 @@ class Drain:
 
 
 class Links:
-    """The open connections, and how long each may leave a ping without an answer.
+    """The open connections, and how long each may leave a ping or a message without an answer.
 
-    A worker answers pings only while its event loop runs. A provider call that blocks the loop gets as long as
-    any other call. A worker whose machine has vanished ends here, even an idle one.
+    A process answers pings only while its event loop runs. A provider call that blocks the loop gets as long as
+    any other call. A process whose machine has vanished ends here, even an idle one.
     """
 
     def __init__(self, timeout: float):
@@ -191,7 +152,8 @@ async def speak(socket: ServerConnection, frames: asyncio.Queue[Send | Close]):
         while isinstance(effect := await frames.get(), Send):
             await socket.send(effect.data)
         # The protocol has room for 123 bytes.
-        await socket.close(effect.code, effect.reason.encode()[:123].decode(errors="ignore"))
+        code = 1000 if effect.cause == Cause.CAUSE_LEFT else 1008
+        await socket.close(code, effect.reason.encode()[:123].decode(errors="ignore"))
     except ConnectionClosed:
         pass  # The reader reports it.
 
@@ -216,7 +178,7 @@ async def listen(
 ) -> AsyncGenerator[str]:
     """Run the application that is installed in this database, and yield the address for its workers.
 
-    workers bounds the connections of each build, so the workers of the next one can connect before the switch.
+    workers bounds the workers of each build, so those of the next one can connect before the switch.
     """
     if min(workers, dataflow_workers) < 1:
         raise ValueError("workers must be positive")
@@ -237,16 +199,20 @@ async def listen(
     inbox = Inbox()
     # The engine waits here while Materialize is slow. Nothing in transact waits for the engine.
     outbox: asyncio.Queue[Effect] = asyncio.Queue(maxsize=64)
-    numbers = count(1)
+    numbers, processes = count(1), count(1)
     speakers: dict[int, asyncio.Queue[Send | Close]] = {}
+    connections: dict[int, Connection] = {}
     if drain is not None:
         drain.inbox = inbox
 
     async def emit(effect: Effect):
         match effect:
-            case Send(socket) | Close(socket):
-                if socket in speakers:
-                    speakers[socket].put_nowait(effect)
+            case Send(peer) | Close(peer):
+                # The connection can be lost already, and then the engine hears of it soon.
+                if peer in connections:
+                    connections[peer].emit(effect)
+                elif peer in speakers:
+                    speakers[peer].put_nowait(effect)
             case Claim(name):
                 await claim(db_url, name, known)
             case _:
@@ -256,12 +222,19 @@ async def listen(
         if socket.request is None or socket.request.path != "/connect":
             await socket.close(1008, "wrong endpoint")
             return
-        number = next(numbers)
+        if socket.subprotocol == SUBPROTOCOL:
+            links.add(socket)
+            try:
+                await Connection(socket, inbox, next(processes), numbers, connections, links, timeout).run()
+            finally:
+                links.sockets.discard(socket)
+            return
+        number, process = next(numbers), next(processes)
         links.add(socket)
         speakers[number] = asyncio.Queue()
         speaker = asyncio.create_task(speak(socket, speakers[number]))
         # Each connection counts as a process of its own.
-        inbox.put(Connected(number, number))
+        inbox.put(Connected(number, process))
         try:
             async with asyncio.timeout(timeout) as hello:
                 async for data in socket:
@@ -275,7 +248,7 @@ async def listen(
             speaker.cancel()
             links.sockets.discard(socket)
             del speakers[number]
-            inbox.put(Disconnected(number))
+            inbox.put(Gone(process))
 
     async with (
         await connect(db_url) as mirror,
@@ -290,7 +263,15 @@ async def listen(
             tasks.create_task(transact(mirror, outbox, inbox, drain)),
             tasks.create_task(inbox.drive(engine, record)),
         ]
-        async with serve(handler, host, port, max_size=8 << 20, ping_interval=20, ping_timeout=links.patience) as ws:
+        async with serve(
+            handler,
+            host,
+            port,
+            max_size=8 << 20,
+            ping_interval=20,
+            ping_timeout=links.patience,
+            select_subprotocol=lambda _, offered: Subprotocol(SUBPROTOCOL) if SUBPROTOCOL in offered else None,
+        ) as ws:
             try:
                 yield f"ws://{host}:{ws.sockets[0].getsockname()[1]}/connect"
             finally:

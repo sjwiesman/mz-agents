@@ -67,7 +67,7 @@ async def hurry(self, *cut):
     await CLOSE(self, *cut)
     for worker in self.slots.values():
         if worker.leaving and worker.retired and not worker.closed:
-            await self.part(worker.socket)
+            await self.part(worker.peer)
             await self.lose(worker, "it left", engine.SILENT)
 
 

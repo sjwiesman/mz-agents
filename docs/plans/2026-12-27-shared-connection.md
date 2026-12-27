@@ -28,7 +28,7 @@ Every WebSocket message is a packet: the number of a worker and one of these.
 - **A process that dies is one entry** for the engine, which closes all of its slots before the next cut. Otherwise a sibling could still get a job in between, and lose it.
 - **The connection closes** when the process wants no more workers. The runtime closes one that has had no worker for the hello timeout.
 - **A packet that cannot be read** ends the connection, because nobody can say who sent it. A broken frame or a broken limit ends only its worker. The listener gives the engine an empty frame for it, which the engine already refuses, so the decision stays in the journal.
-- **The new version gets a new path.** `/connect` stays and tells an old worker to upgrade.
+- **The new version is a WebSocket subprotocol.** The path stays `/connect`, so nobody has to change an address. Until every SDK has moved, a connection without the subprotocol still carries the frames of one worker. Then the runtime tells such a worker to upgrade.
 
 `Connected` gets the number of the process, so the journal gets a new format.
 
@@ -118,8 +118,8 @@ With one worker per process every attempt is alone, so nothing changes. An actio
 ## 7. Order
 
 1. **Load, then blame** in the dataflow, the models and the simulator. Real connections report one worker per process until step 3. Both are done.
-2. **The protocol** in the listener and the core, tested with one to eight workers from the start.
-3. **`serve --workers N`** in Python, then Java, then TypeScript.
+2. **The protocol** in the listener and the core, tested with one to eight workers from the start. Done.
+3. **`serve --workers N`** in Python, then Java, then TypeScript. Python is done.
 4. **The benchmark** and the guides, which use "worker process" throughout. The log names the process and its jobs when one dies.
 
 ## Limits

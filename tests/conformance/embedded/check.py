@@ -19,13 +19,14 @@ from uuid import uuid4
 import psycopg
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
-from websockets.asyncio.server import ServerConnection, serve
+from websockets.asyncio.server import ServerConnection
 from websockets.exceptions import ConnectionClosed
 
 from examples.workflows.pricing.app import app
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from tests.conformance.standalone.check import OUTPUT, RUNTIME, URL, running
 from tests.protocol import traces
+from tests.wire import serve
 
 ROOT = Path(__file__).resolve().parents[3]
 WORKERS = {
