@@ -122,6 +122,10 @@ def activate(conn: psycopg.Connection, fingerprint: str, *, force: bool = False)
 
     This refuses if the build has no worker, because it could do nothing and the old one would not be allowed to.
     It also refuses to leave open operations without the code that can end them. force skips both checks.
+
+    A build that would misread what another one left behind is refused in any case. deploy has compared it only
+    with the builds from before. An action that a later build no longer sends again cannot become idempotent
+    once more, and two builds that were deployed at the same moment have not seen each other.
     """
     _autocommit(conn)
     conn.execute("SET search_path=mw")
@@ -130,6 +134,8 @@ def activate(conn: psycopg.Connection, fingerprint: str, *, force: bool = False)
         raise DeployError([f"no build {fingerprint} is deployed here"])
     if fingerprint == active:
         return
+    if reasons := conflicts(known.values(), known[fingerprint]):
+        raise DeployError(reasons)
     if not force:
         if reasons := orphans(conn, known[active], known[fingerprint]):
             raise DeployError(reasons)

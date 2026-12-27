@@ -242,6 +242,7 @@ An activation is one edit. The code of a function is a row that each evaluation 
 | **Names** | A build is the fingerprint of its artifact, which includes the `build` string. The digest covers the files that define the handlers. It tells apart workers of one build and never picks the build |
 | **Cost** | Every activation runs all live functions again, also those whose code is the same. Their calls and decisions stand, so nothing is sent twice |
 | **What cannot change** | The key, columns and readiness of a view, and the types of an action or observable under the same name. `deploy` refuses it. An action that becomes `idempotent` needs a new name |
+| **Going back** | Any earlier build works, unless a later one stopped declaring an action idempotent. `activate` then refuses even with `--force` |
 | **Removed actions** | `activate` refuses while the old build has an open hold or an unknown outcome for one. With `--force` the hold ends in `mw.failures` until a build that has the action is active again |
 | **Counts** | `mw.builds` keeps the workers of a session that died, because only the session itself updates them |
 

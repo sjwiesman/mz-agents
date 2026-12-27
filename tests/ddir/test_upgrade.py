@@ -197,6 +197,34 @@ def test_a_build_that_cannot_take_over_is_refused():
     asyncio.run(run())
 
 
+def test_an_action_does_not_become_idempotent_by_going_back():
+    """A call that the second build lost had no ID that the provider knows, so the first one must not repeat it."""
+
+    def app(version: int) -> App:
+        app = App(f"v{version}")
+        source = app.view("app.orders", "id", Order)
+
+        @app.action(key="order", idempotent=version == 1)
+        async def ship(parcel: Parcel) -> str:
+            return "sent"
+
+        @app.workflow(over=source, commit=[ship])
+        async def fulfil(ctx: Ctx, order: Order) -> str:
+            return await ctx.commit(ship, Parcel(order=order.id))
+
+        return app
+
+    async def run():
+        async with sandbox(app(1), setup) as demo, asyncio.timeout(60):
+            await demo.expect({"fulfil:A": "sent"})
+            activate(demo.db, deploy(demo.db, app(2).build_artifact()), force=True)
+            with pytest.raises(DeployError, match="action ship: it became idempotent"):
+                activate(demo.db, app(1).fingerprint, force=True)
+            assert demo.rows("SELECT count(*) FROM activations") == [(2,)]
+
+    asyncio.run(run())
+
+
 def test_a_hold_that_the_new_build_cannot_undo_waits_for_the_old_one():
     async def run():
         shelves: dict[str, int] = {}

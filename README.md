@@ -892,6 +892,8 @@ The switch happens for all rows at one moment. From then on only workers of the 
 
 `activate` refuses if the build has no worker. It also refuses if an open hold or an unknown outcome belongs to an action that the new build cannot undo or look up. `--force` skips both checks. The runtime then lists operations that nobody can end in `mw.failures` or `mw.unknown_outcomes`.
 
+You can go back to any earlier build, with one exception. If a later build stopped declaring an action idempotent, `activate` refuses the earlier one even with `--force`, because it could send a call again that had no ID.
+
 **Change the build with every change of the code.** Each worker sends a hash of the files that define its handlers. The runtime turns away a worker with the build of another one and other code. The hash misses other modules that your handlers import. To cover those pass your commit or image ID with `serve --code`.
 
 Every live output runs again after an activation, so activate when the providers and workers can take that load. Observations keep their answers.
