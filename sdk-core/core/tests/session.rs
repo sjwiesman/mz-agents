@@ -16,8 +16,8 @@ mod proto {
 }
 
 use proto::mz_workflows::host::{
-    Abort, Call, Closed, Complete, Input, Output, Read, Rejected, Resume, Run, Unwind, Unwound,
-    abort::Reason, closed, input::Operation, output::Transfer, rejected,
+    Abort, Call, Closed, Complete, Input, Introduce, Output, Read, Rejected, Resume, Run, Unwind,
+    Unwound, abort::Reason, closed, input::Operation, output::Transfer, rejected,
 };
 use proto::mz_workflows_contracts as contracts;
 use proto::mz_workflows_contracts::protocol::{
@@ -274,7 +274,7 @@ impl Host {
         };
         assert_eq!(
             (frames.len(), hello.version, hello.manifest.len()),
-            (1, 5, 64)
+            (1, 6, 64)
         );
         assert!(matches!(transfer, Transfer::Idle(_)));
         Self(session.unwrap())
@@ -824,4 +824,34 @@ fn damaged_bytes_never_reach_a_defect() {
         complete(2, "4"),
     ];
     survives_damage(&artifact(), script);
+}
+
+#[test]
+fn a_worker_can_say_which_code_it_runs_before_the_first_frame() {
+    let introduce = |code: &str| {
+        Operation::Introduce(Introduce {
+            language: "rust".into(),
+            code: code.into(),
+        })
+    };
+    let mut host = Host::open();
+    // The last one counts, because the host sends only one hello.
+    for code in ["a", "b"] {
+        let (frames, transfer) = host.step(introduce(code));
+        let [frame] = &frames[..] else {
+            panic!("expected one frame");
+        };
+        let Some(Message::Hello(hello)) = &frame.message else {
+            panic!("expected a hello");
+        };
+        assert_eq!(
+            (hello.language.as_str(), hello.code.as_str()),
+            ("rust", code)
+        );
+        assert_eq!((hello.version, hello.manifest.len()), (6, 64));
+        assert!(matches!(transfer, Transfer::Idle(_)));
+    }
+    host.expect(receive(&invoke("root", "{}")), vec![], run(1, "root", "{}"));
+    let (_, transfer) = host.step(introduce("c"));
+    assert!(matches!(transfer, Transfer::Rejected(_)), "{transfer:?}");
 }

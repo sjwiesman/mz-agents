@@ -8,7 +8,6 @@ import pytest
 from mz_workflows import App, Saga
 from mz_workflows.sdk.worker import evaluate
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
-from mz_workflows_core.batch import answer_kind
 from tests.protocol.test_actions import Command
 
 MINE = pb.Answer(result='"r"', acquired=True)
@@ -56,7 +55,7 @@ def trace(fn: str, *answers: pb.Answer) -> list[pb.Fact]:
 
     async def exchange(batch):
         facts.extend(batch.facts)
-        return pb.Frame(values=pb.Values(answers=[left.pop(0)])) if answer_kind(batch) else None
+        return pb.Frame(values=pb.Values(answers=[left.pop(0)])) if batch.facts[-1].HasField("fetch") else None
 
     asyncio.run(evaluate(app, pb.Invoke(fn=fn, owner=f"{fn}:k", args='{"name":"k"}'), exchange))
     assert not left

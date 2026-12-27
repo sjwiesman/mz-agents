@@ -197,6 +197,7 @@ final class Export {
                 .setReceipt(Schemas.schema(action.receiptType()))
                 .setTimeoutMs(action.timeoutMillis())
                 .setLookupMs(action.lookupMillis())
+                .setIdempotent(action.isIdempotent())
                 .setUpdate(action.isUpdatable())
                 .setUndo(action.isUndoable())
                 .setCompensate(action.isCompensable());

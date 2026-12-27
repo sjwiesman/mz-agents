@@ -29,6 +29,7 @@ public final class Action<T, R> implements Definition {
     private final Key key;
     private final long timeoutMillis;
     private final long lookupMillis;
+    private final boolean idempotent;
     private final boolean compensable;
     private final boolean undoable;
     private final boolean updatable;
@@ -45,6 +46,10 @@ public final class Action<T, R> implements Definition {
         key = checked("action " + name, from.key, targetType);
         timeoutMillis = from.timeoutMillis;
         lookupMillis = from.lookupMillis;
+        idempotent = from.idempotent;
+        if (idempotent && lookupMillis > 0) {
+            throw new IllegalArgumentException(this + ": an idempotent action is sent again, so it needs no lookup");
+        }
         compensable = from.compensable;
         undoable = from.undoable;
         updatable = from.updatable;
@@ -67,6 +72,7 @@ public final class Action<T, R> implements Definition {
         key = checked("action " + name, appliedBy == null ? from.key : appliedBy.key, targetType);
         timeoutMillis = 0;
         lookupMillis = 0;
+        idempotent = false;
         compensable = false;
         undoable = true;
         updatable = false;
@@ -159,6 +165,11 @@ public final class Action<T, R> implements Definition {
     /** The wait before each lookup, or zero for an action without one. */
     long lookupMillis() {
         return lookupMillis;
+    }
+
+    /** Whether the service does a request once, however often it arrives. */
+    boolean isIdempotent() {
+        return idempotent;
     }
 
     /** Whether a saga can reverse it. */
@@ -307,6 +318,7 @@ public final class Action<T, R> implements Definition {
         private Key key;
         private long timeoutMillis = 10_000;
         private long lookupMillis;
+        private boolean idempotent;
         private boolean compensable;
         private boolean undoable;
         private boolean updatable;
@@ -350,6 +362,19 @@ public final class Action<T, R> implements Definition {
          */
         public Builder<T, R> lookupEvery(Duration every) {
             lookupMillis = Checks.milliseconds(where(), "the lookup interval", every);
+            return this;
+        }
+
+        /**
+         * Declares that the service does the work once, however often it gets the same
+         * {@link ActionContext#id}, and answers each time with the same receipt. The engine then sends a
+         * request again when nobody knows whether it happened, so it needs no lookup. If the service does not
+         * keep that promise, the work happens twice.
+         *
+         * @return this builder
+         */
+        public Builder<T, R> idempotent() {
+            idempotent = true;
             return this;
         }
 

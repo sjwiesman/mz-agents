@@ -10,10 +10,11 @@ from mz_workflows import App, Ctx, EffectFailed
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_runtime.codec import Update
-from mz_workflows_runtime.deployment import load, registration
 from mz_workflows_runtime.engine import INPUTS, LOOKUPS, program
 from mz_workflows_runtime.evidence import Policy
 from mz_workflows_runtime.inputs import COMMIT, OBSERVE, WaitGroup
+from mz_workflows_runtime.registration import registration
+from mz_workflows_runtime.registry import load
 from mz_workflows_runtime.server import ServerError, pulse, server
 from tests.ddir.test_quote import Order, Rate
 from tests.protocol.relay import Relay
@@ -55,7 +56,9 @@ def test_single_program_interleaved_reads():
     async def run():
         async with server(program(2), INPUTS) as db:
             key = ("app.rates", "west")
-            await db.advance([*registration(load(app.build_artifact())), ("rows", Update(key, '{"price":4}'))], 10)
+            await db.advance(
+                [*registration(load(app.build_artifact()), "test", 30), ("rows", Update(key, '{"price":4}'))], 10
+            )
             await db.advance([("blocked_sources", Update("app.rates"))], 11)
             await db.advance(
                 [
@@ -148,7 +151,11 @@ def test_mixed_wait_at_pin(missing):
 
     async def run():
         async with server(PROBE, (*INPUTS, "inject_record")) as db:
-            initial = [*registration(deployed), ("rows", Update(("app.orders", "1"), job.args)), ("slots", Update(1))]
+            initial = [
+                *registration(deployed, "test", 30),
+                ("rows", Update(("app.orders", "1"), job.args)),
+                ("workers", Update(1, deployed.fingerprint)),
+            ]
             for name, record in records.items():
                 if name not in missing:
                     initial.extend(pulse("inject_record", resources[name], record, 10))
@@ -293,7 +300,7 @@ def test_only_the_acquiring_saga_gets_a_grant():
         deployed = load(app.build_artifact())
         bought = resource(deployed, ":".join(owner), target)
         async with server(PROBE, (*INPUTS, "inject_record")) as db:
-            initial = list(registration(deployed))
+            initial = list(registration(deployed, "test", 30))
             for r, name, ok in [(bought, "buy", 1), ("reversal", "buy$compensate", 1), ("declined", "buy", 0)]:
                 initial.extend(pulse("inject_record", r, (owner, COMMIT, name, target, ok, '"a"', 0), 10))
             await db.advance(initial, 10)
@@ -334,7 +341,9 @@ def test_step_and_reactive_call_at_stalled_pin(warm):
     async def run():
         async with server(program(1), INPUTS) as db:
             rate_row = ("rows", Update(("app.rates", "west"), '{"price":4}'))
-            initial = [*registration(load(app.build_artifact())), ("slots", Update(1)), rate_row]
+            deployed = load(app.build_artifact())
+            worker = ("workers", Update(1, deployed.fingerprint))
+            initial = [*registration(deployed, "test", 30), worker, rate_row]
             driver = ("app.orders", "1")
             if warm:
                 earlier = pb.Invoke(fn=job.fn, owner=job.owner, args='{"boxes":0,"zone":"west"}')

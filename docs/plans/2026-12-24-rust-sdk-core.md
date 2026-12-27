@@ -36,7 +36,7 @@ Rust worker core           protocol, state machines, callback selection
 Host binding               registry, native types, scheduling, user code
 ```
 
-Both host boxes belong to the same SDK process. The runtime remains a separate deployment. It continues to install [application artifacts](../contracts.md), validate logical rules, compile them to DDIR terms and check the fact stream. Rust never links the runtime or the private DDIR codec. The [current Python core](../sdk-core.md) and [conformance suite](../conformance.md) provide the initial behavioral reference.
+Both host boxes belong to the same SDK process. The runtime remains a separate deployment. It continues to install [application artifacts](../contracts.md), validate logical rules, compile them to DDIR terms and check the fact stream. Rust never links the runtime or the private DDIR codec. The [conformance suite](../conformance.md) checks the shared core against fixed expectations for worker behavior.
 
 | Concern | Rust owns | Host owns |
 | --- | --- | --- |

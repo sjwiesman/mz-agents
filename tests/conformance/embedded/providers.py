@@ -1,18 +1,15 @@
-"""Check that the async Python SDK and the Java SDK give providers, rules and allocations the same meaning.
+"""Check that the async Python SDK and a second SDK give providers, rules and allocations the same meaning.
 
-This application and sdk-java/example/shipping/Providers.java are written separately. The check compares
-their artifacts, starts both workers and plays the runtime for them. It needs no database.
+This application and the `providers` example of the second SDK are written separately. The check compares
+their artifacts, starts both workers and plays the runtime for them. It needs no database. MZ_SECOND_SDK
+chooses the second SDK as in `paired`.
 
     uv run --locked python -m tests.conformance.embedded.providers
-
-With a path it writes the artifact. With an address as well it serves the application.
 """
 
 import asyncio
-import sys
 from collections.abc import Iterator
 from datetime import timedelta
-from pathlib import Path
 
 from pydantic import BaseModel
 from websockets.asyncio.server import ServerConnection
@@ -30,7 +27,6 @@ from mz_workflows import (
     wait_for,
 )
 from mz_workflows.sdk.policy import Retryable
-from mz_workflows.sdk.worker import serve
 from mz_workflows_contracts import rules_pb2 as rules
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from tests.conformance.embedded.paired import paired
@@ -291,29 +287,14 @@ async def allocations(first: ServerConnection, second: ServerConnection, epochs:
         assert facts == [*declared, ended], facts
 
 
-async def check() -> None:
-    command = (sys.executable, "-m", "tests.conformance.embedded.providers")
+async def main() -> None:
     epochs = iter(range(1, 1000))
-    async with paired(command, "Providers") as (python, java):
+    async with paired("Providers") as (python, other):
         for scenario in (observations, bookings, allocations):
-            await scenario(python, java, epochs)
-            await scenario(java, python, epochs)
+            await scenario(python, other, epochs)
+            await scenario(other, python, epochs)
             print(f"{scenario.__name__.capitalize()} in both directions passed", flush=True)
 
 
-def main() -> None:
-    match sys.argv[1:]:
-        case []:
-            asyncio.run(check())
-        case [path]:
-            Path(path).write_bytes(app.build_artifact())
-        case [path, address]:
-            if app.build_artifact() != Path(path).read_bytes():
-                sys.exit("the artifact is not the one that this application builds")
-            asyncio.run(serve(app, address))
-        case _:
-            sys.exit("usage: providers [<artifact-path> [<websocket-address>]]")
-
-
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())

@@ -1,13 +1,24 @@
 """Inspect wire facts and relay them with scripted, pinned DDIR reads."""
 
 import asyncio
+from typing import Any
 from unittest.mock import AsyncMock
 
 from mz_workflows.sdk.worker import evaluate
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
-from mz_workflows_runtime.deployment import load
 from mz_workflows_runtime.inputs import AssignmentId, Evaluation
+from mz_workflows_runtime.registry import load
 from mz_workflows_runtime.stream import Stream
+
+
+class Reads:
+    """Read from a real server, and keep the staged rows for the test to send, change or drop."""
+
+    def __init__(self, db, rows):
+        self.peek, self.request, self.rows = db.peek, db.request, rows
+
+    async def stage(self, rows):
+        self.rows.extend(rows)
 
 
 class Relay:
@@ -15,14 +26,14 @@ class Relay:
         self.app, self.invoke = app, invoke
         workflow, key = invoke.owner.split(":", 1)
         self.job = Evaluation(AssignmentId(1, epoch), (workflow, key), invoke.fn, invoke.args)
-        self.events = asyncio.Queue()
-        self.db = db or AsyncMock()
-        if db is None:
-            self.db.peek.return_value = []
-        self.deployed = load(app.build_artifact())
-        self.stream = Stream(self.db, self.deployed, self.job, self.events)
         self.facts = []
         self.rows = []
+        self.db: Any = Reads(db, self.rows) if db else AsyncMock()
+        if db is None:
+            self.db.peek.return_value = []
+            self.db.stage.side_effect = self.rows.extend
+        self.deployed = load(app.build_artifact())
+        self.stream = Stream(self.db, self.deployed, self.job, "proposal")
 
     async def exchange(self, batch):
         self.facts.extend(batch.facts)
@@ -35,10 +46,7 @@ class Relay:
 
     async def run(self, batch_size=128):
         result = await evaluate(self.app, self.invoke, self.exchange, self.job.id.epoch, batch_size)
-        completion = await self.stream.finish(result)
-        while not self.events.empty():
-            self.rows.extend(self.events.get_nowait().rows)
-        return completion
+        return await self.stream.finish(result)
 
     def values(self, channel):
         return [row.value[-1] for name, row in self.rows if name == channel and isinstance(row.value, tuple)]

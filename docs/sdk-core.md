@@ -2,19 +2,18 @@
 
 Every SDK runs the same [Rust core](../sdk-core/README.md). The core decides what each request of the user's code means, in what order facts leave and how each call ends. A binding, also called a host, runs the user's code, converts its types and owns the socket.
 
-Read this to write a binding or to change one. To compare what the SDKs offer to an application, see [SDK parity](sdk-parity.md). The [host operations](../sdk-core/proto/README.md) define each message between a host and the core. The [C sample](../sdk-core/example-c/README.md) drives one recorded job without a socket. The [JavaScript sample](../sdk-core/example-js/) is a small worker that serves a real runtime. The [protocol](protocol.md) defines the frames that the host passes through as bytes, and the [contracts](contracts.md) define values and the artifact. The project is alpha software, so names can change.
+Read this to write a binding or to change one. To compare what the SDKs offer to an application, see [SDK parity](sdk-parity.md). The [host operations](../sdk-core/proto/README.md) define each message between a host and the core. The [C sample](../sdk-core/example-c/README.md) drives one recorded job without a socket. The [protocol](protocol.md) defines the frames that the host passes through as bytes, and the [contracts](contracts.md) define values and the artifact. The project is alpha software, so names can change.
 
 ## Which code runs
 
 | Host | Reaches the core through | Use |
 | --- | --- | --- |
-| [Python SDK](../src/mz_workflows/), `mz_workflows` | The PyO3 extension in `mz-sdk-python` | Production Python. Its API is async |
-| [`mz_sdk_python.Worker`](../sdk-core/python/README.md) | The same extension | A synchronous host for conformance checks. Its declarations match the Java ones |
+| [Python SDK](../src/mz_workflows/), `mz_workflows` | The PyO3 extension in [`mz-workflows-host`](../sdk-core/python/README.md) | Python applications. Its API is async |
 | [Java SDK](../sdk-java/README.md), `com.materialize:workflows` | The [C ABI](../sdk-core/ffi/include/mz_sdk_ffi.h), with the Foreign Function and Memory API of JDK 27 | Java applications |
-| [JavaScript sample](../sdk-core/example-js/worker.mjs) | The same ABI in a Wasm module without imports, on Node 24 | A sample with an event loop, promises and protobufjs. It is not an SDK |
+| [TypeScript SDK](../sdk-typescript/README.md), `@materialize/workflows` | The same ABI in a Wasm module without imports | TypeScript applications on Node 24.2 or later. Its API is async |
 | [Wasm test driver](../sdk-core/tests/wasm_host.mjs) | The same module | Comparisons of native and Wasm |
 
-The package [`mz-workflows-core`](../packages/core/) is a second implementation of the core, in Python. It is a [reference for tests](conformance.md#the-reference-core) and a development dependency. No SDK imports it.
+[Rust](../sdk-core/core/) defines worker behavior for every SDK. [Conformance tests](conformance.md) check its native and Wasm builds against fixed examples and wire traces.
 
 ## Who owns what
 
@@ -31,15 +30,14 @@ The package [`mz-workflows-core`](../packages/core/) is a second implementation 
 | --- | --- |
 | `mz-workflows-contracts` | protobuf |
 | `mz-workflows-runtime` | Contracts, psycopg, websockets |
-| `mz-sdk-python` | Contracts, protobuf, pydantic, websockets. It contains the Rust core |
-| `mz-workflows` | `mz-sdk-python`, contracts, protobuf, pydantic, greenlet, websockets |
-| `mz-workflows-core`, for tests only | Contracts |
+| `mz-workflows-host` | Contracts, protobuf. It contains the Rust core |
+| `mz-workflows` | `mz-workflows-host`, contracts, protobuf, pydantic, greenlet, websockets |
 
 [A test](../tests/test_packages.py) checks these imports. `scripts/check_wheels.sh` checks each wheel in an environment of its own.
 
 ## Write a binding
 
-You need [the C header](../sdk-core/ffi/include/mz_sdk_ffi.h), [host.proto](../sdk-core/proto/host.proto) and a protobuf library. Generate the messages as the [host operations](../sdk-core/proto/README.md#generate) show, or load the `.proto` files at run time as [core.mjs](../sdk-core/example-js/core.mjs) does. A binding needs no change to the core or the runtime.
+You need [the C header](../sdk-core/ffi/include/mz_sdk_ffi.h), [host.proto](../sdk-core/proto/host.proto) and a protobuf library. Generate the messages as the [host operations](../sdk-core/proto/README.md#generate) show, or load a descriptor at run time. The build of the TypeScript SDK [writes one](../sdk-typescript/scripts/assets.mjs) from the `.proto` files. A binding needs no change to the core or the runtime.
 
 Load the native library if your language can call C. Use the Wasm module if it has a Wasm engine and you want one file for every platform. Both have the same functions and give the same answers. For Python, use the PyO3 extension.
 
@@ -64,7 +62,7 @@ A first binding can open an artifact that another SDK built, and add declaration
 
 ### 3. Drive a session
 
-1. Open the artifact with `mz_open`, connect to `/connect` and send the frames of the first output.
+1. Open the artifact with `mz_open` and name the language and the code with `introduce`. Connect to `/connect` and send the frames of that output, which replace those of `mz_open`.
 2. After each output, send all `frames` in order. Then do what `transfer` says. The [table of transfers](../sdk-core/proto/README.md#drive-a-session) has the next input for each.
 3. Pass each binary message to the core whole, as `Input.frame`. Accept messages up to 8 MiB.
 4. Return from the native call before you run a callback or wait for anything. The core never calls the host.
@@ -74,7 +72,7 @@ A session runs one job at a time. For parallel work open more connections, each 
 
 ### 4. Run user code
 
-- **Keep the caller suspended while it waits.** A read has to wait for a frame in the middle of user code. The Python SDK uses a greenlet, Java blocks a virtual thread, and the JavaScript sample awaits a promise. In the synchronous Python host the callback drives the session itself, so a nested callback runs on top of its caller.
+- **Keep the caller suspended while it waits.** A read has to wait for a frame in the middle of user code. The Python SDK uses a greenlet, Java blocks a virtual thread, and a TypeScript function awaits a promise.
 - **Resolve objects to names** and reject those of another application. The core sees names only.
 - **Encode before an operation and decode after an answer.** The core checks the targets of actions, the arguments of observables and the values of providers against their schemas. It leaves the arguments and results of functions to the runtime.
 - **Evaluate a policy on a fresh decoding** of the payload in `RunPolicy`, because user code can change its own objects.
@@ -92,7 +90,7 @@ A session runs one job at a time. For parallel work open more connections, each 
 | `validate` | Canonical text and a schema | The same text, or an error |
 | `identify` | A target, its schema and its identity | The key of the action |
 
-Keep the type while you write the text. If the host turns `1.0` into `1` or rounds a large integer first, the core cannot tell. The JavaScript sample refuses every number that is not a safe integer for this reason.
+Keep the type while you write the text. If the host turns `1.0` into `1` or rounds a large integer first, the core cannot tell. For this reason `t.integer` in the TypeScript SDK refuses an integer that a JavaScript number cannot hold safely, and `t.bigint` covers all 64 bits.
 
 ### Call providers
 
@@ -112,8 +110,8 @@ An inverse is applied like any action. Its target has the text fields `operation
 | --- | --- | --- |
 | `returned` | `result` | `result` |
 | `refusal` | `refusal` | `refusal` |
-| `unknown`, `timed_out` or `failed` | `unknown` | `unknown`, which stops the runtime |
-| `retryable` | `retryable`, which stops the runtime. For a lookup it is `unknown` | `retryable`, which stops the runtime |
+| `unknown`, `timed_out` or `failed` | `unknown` | `unknown`, and the runtime asks again later |
+| `retryable` | `retryable`, and the runtime sends it again later. For a lookup it is `unknown` | `retryable`, and the runtime asks again later |
 | `invalid`, or a value that does not match the schema | `unknown` | The session closes with a failure |
 | `returned` or `invalid` with a usage outside 0 to 10^15 | `unknown` without a usage | The session closes with a failure |
 
@@ -155,15 +153,16 @@ cargo build --manifest-path sdk-core/Cargo.toml --locked --release --workspace
 sh sdk-core/example-c/test.sh
 uv run --locked pytest -q sdk-core/python/tests tests/sdk tests/test_packages.py
 sdk-java/test.sh
-uv run --locked python -m tests.conformance.embedded.check --stage recorded reference python java
+uv run --locked python -m tests.conformance.embedded.check --stage recorded python java
 uv run --locked python -m tests.conformance.embedded.paired
 uv run --locked python -m tests.conformance.embedded.providers
 ```
 
-The last three run workers as processes and compare their frames. There `reference` is the async Python SDK and `python` the synchronous host. For a new language, first replay the nested call and the missing receipt of [traces.json](../tests/protocol/traces.json). Then give it a worker command like those in [the embedded checks](../tests/conformance/embedded/README.md#what-a-worker-command-does), and run it beside an existing worker. For the JavaScript sample, build the Wasm module and run
+The last three run workers as processes and compare their frames. There `python` is the `mz_workflows` SDK. For a new language, first replay the nested call and the missing receipt of [traces.json](../tests/protocol/traces.json). Then give it a worker command like those in [the embedded checks](../tests/conformance/embedded/README.md#what-a-worker-command-does), and run it beside an existing worker. The TypeScript worker is named `wasm` in these checks. [Build the Wasm module](../sdk-core/README.md#build-for-wasm) and run
 
 ```sh
-npm ci --prefix sdk-core/example-js --ignore-scripts
+npm ci --prefix sdk-typescript --ignore-scripts
+npm test --prefix sdk-typescript
 uv run --locked python -m tests.conformance.embedded.check --stage recorded wasm
 ```
 
@@ -171,15 +170,15 @@ uv run --locked python -m tests.conformance.embedded.check --stage recorded wasm
 
 ```sh
 eval "$(bash scripts/build_ddir.sh --release)"
-uv run --locked python -m tests.conformance.embedded.check --stage live reference python java wasm
-uv run --locked python -m tests.conformance.embedded.mixed --workers python wasm --async-python sdk-java/build/tests/shipping.pb
+uv run --locked python -m tests.conformance.embedded.check --stage live python java wasm
+uv run --locked python -m tests.conformance.embedded.mixed --workers python wasm sdk-java/build/tests/shipping.pb
 uv run --locked python -m tests.conformance.embedded.live_plans
 uv run --locked python -m tests.conformance.embedded.live_providers
 uv run --locked python -m tests.conformance.embedded.agent_workflow
 MZ_REQUIRED=1 bash scripts/check_standalone.sh
 ```
 
-The [guide to these checks](../tests/conformance/embedded/README.md) says what each one covers.
+Set `MZ_SECOND_SDK=typescript` to run `paired`, `providers`, `live_plans`, `live_providers` or `agent_workflow` with TypeScript instead of Java. The [guide to these checks](../tests/conformance/embedded/README.md) says what each one covers.
 
 The [standalone worker](../tests/conformance/standalone/check.py) of the last command knows only the protobuf messages. It shows that the runtime needs neither an SDK nor the core.
 
@@ -192,17 +191,16 @@ The core handles every kind of assignment in the protocol. The hosts expose diff
 | Host | Coverage |
 | --- | --- |
 | `mz_workflows` and Java | Every kind of declaration, including allocations, observables, decisions over a page, agents over a view, and live, priced and windowed pools. [SDK parity](sdk-parity.md) lists the differences |
-| `mz_sdk_python.Worker` | Views, computes, workflows, decisions, actions, holds, fixed pools, loops, sagas, models and agents. It has no allocations, counters, general observables, pages, or live, priced or windowed pools |
-| JavaScript sample | Workflows and computes that read, call and commit, with policies and lookups. It refuses an artifact with decisions, observables, allocations or actions that can be updated or undone, and it handles only safe integers |
+| TypeScript SDK | The declarations in [its guide](../sdk-typescript/README.md). [SDK parity](sdk-parity.md) compares them with Python and Java |
 
-- **Passing on Wasm means that the core and one small host work there.** Neither SDK runs on Wasm.
+- **Only the TypeScript SDK runs on Wasm.** The Python and Java SDKs load native libraries.
 - **The host interface has no compatibility promise.** The core and its host ship together. The versions of the ABI, the artifact and the protocol are independent.
 - **Hosts write some of the text that a model reads.** The core words how a tool ended. The host still describes invalid arguments and names the type of an unexpected exception. These are part of the next request, so another language can ask the model a different question.
-- **Generated declarations come from one builder.** Both SDKs and the synchronous Python host use the Rust expander for loops, models, sagas and agents. The hosts still register native callbacks for the resulting names. [A test](../sdk-core/tests/test_expansion.py) compares the async SDK’s declarations with a hand-written expansion request and checks that names of finite nested host types do not affect loop settings.
+- **Generated declarations come from one builder.** All three SDKs use the Rust expander for loops, models, sagas and agents. The hosts still register native callbacks for the resulting names. [A test](../sdk-core/tests/test_expansion.py) compares the async SDK’s declarations with a hand-written expansion request and checks that names of finite nested host types do not affect loop settings.
 
 ## Artifact and worker identity
 
-- **The ID of the artifact names the declarations.** It covers schemas, grants, limits, timeouts, versions and the `settings` of a loop or agent. It does not cover the code of functions, policies, handlers or prompts. Two workers with the same declarations and different code both pass the handshake, so change `build` with every change to the code.
+- **The ID of the artifact names the declarations.** It covers schemas, grants, limits, timeouts, versions and the `settings` of a loop or agent. It does not cover the code of functions, policies, handlers or prompts. So change `build` with every change to the code. As a safeguard each worker sends a digest of its handlers with [`introduce`](../sdk-core/proto/README.md#drive-a-session), and the runtime refuses a second digest for the same build and language. Python hashes the source files that define handlers, Java their classes and TypeScript their source text. None of them follows calls into other modules. A deployment can name its code itself, such as by its commit.
 - **The ID is not a credential.** Anyone who can reach the port and knows it can take a slot.
 - **A worker has no identity of its own.** The runtime gives its connection a slot, and `(slot, epoch)` names one assignment. Owners, operations and resources belong to the application, and any worker can take the next step of any of them.
 - **Languages can share an application only if they serve the same bytes.** The core gives equal declarations equal bytes. Schemas come from native types and can differ in a detail, so [compare the exports](../sdk-core/README.md#compare-artifacts-between-languages).
@@ -242,14 +240,14 @@ The [contracts](contracts.md#values) define the one text of each value. The host
 
 `mz_build`, `mz_expand`, `mz_rules` and `mz_plan` return an error as data. Branch on codes and never on messages.
 
-The runtime checks every message. It checks the sequence, the grants, each value against its schema and the shape of the rules. DDIR checks the call tree, the waits and the reason for each suspension. An invalid stream stops the runtime before the invocation publishes anything. A failure stops it too, because an exception in user code has no retry.
+The runtime checks every message. It checks the sequence, the grants, each value against its schema and the shape of the rules. DDIR checks the call tree, the waits and the reason for each suspension. An invalid stream publishes nothing. If a message is wrong, the runtime closes the connection and gives the job to another worker. A binding connects again after that.
 
 ## Cancellation
 
 - **Suspension is not cancellation.** It is a normal end. Nothing of the call survives in the worker, and cleanup in user code runs. A later assignment runs the function from the top, possibly in another language.
 - **Cancellation reaches the worker as a closed socket.** The runtime allows 30 seconds by default for an evaluation, and for a provider at least 5 seconds beyond the longest declared timeout.
-- **A provider call that has started can still take effect** after its timeout or after the socket closes. Nobody sends it again.
-- **A disconnected worker is not replaced.** An idle one loses its slot. One with an open assignment stops the runtime.
+- **A provider call that has started can still take effect** after its timeout or after the socket closes. The runtime sends it again only if the action is idempotent, with the same operation ID.
+- **A worker can come and go at any time.** Each connection is a new worker to the runtime. The [protocol](protocol.md#when-a-worker-or-its-code-fails) says what happens to the job of a lost one.
 
 ## Trust
 
@@ -260,5 +258,5 @@ Run workers that you trust. The checks above catch mistakes in a binding. They c
 | User code is deterministic and does I/O only in handlers | A saved answer differs from what a new run would give |
 | Rules are what the policy yields | A request takes the wrong amounts. The runtime only sees that the rules are well formed |
 | A refusal is definitive, and a receipt is real | An effect can happen twice or not at all |
-| The code belongs to the `build` | Answers of two versions mix |
+| The code belongs to the `build`. The digest catches a changed handler, and not a changed library | Answers of two versions mix |
 | The worker enforces the grants of each tool and the limits of an agent | A tool can use everything that its step lists. The runtime sees only the step |

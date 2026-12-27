@@ -194,7 +194,7 @@ def test_a_hold_brings_the_rules_for_its_release():
     app, _ = shop()
     relay = send(app, "work", declare(rules=take("calls")))
     asyncio.run(relay.stream.flush())
-    rows = [row.value[-1] for name, row in relay.events.get_nowait().rows if name == "rule"]
+    rows = [row.value[-1] for name, row in relay.rows if name == "rule"]
     assert all(isinstance(row, RuleInput) for row in rows)
     held = [(row.kind, term.name) for row in rows for term in row.policy.terms if term.event == "held"]
     assert held == [(MAINTAIN, "calls/a"), (UNDO, "release:calls/a")]
@@ -246,7 +246,7 @@ def test_a_compensation_uses_the_rules_that_the_forward_action_was_sent_with():
         await relay.stream.flush()
 
     asyncio.run(run())
-    rules = [row.value[-1] for name, row in relay.events.get_nowait().rows if name == "rule"]
+    rules = [row.value[-1] for name, row in relay.rows if name == "rule"]
     held = [(term.name, term.units) for rule in rules for term in rule.policy.terms if term.event == "held"]
     assert held == [("slots/b", 2), ("release:slots/b", 2)]
     forged = declare("book$compensate", "commit", payload="{}", rules=take("slots"))

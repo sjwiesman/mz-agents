@@ -9,14 +9,9 @@ from typing import Any
 
 import pytest
 from google.protobuf.json_format import ParseDict
-from mz_sdk_python import ActionContext, Worker
-from mz_sdk_python.declarations import Action
-from mz_sdk_python.values import canonicalize, identify, validate
-from mz_workflows_host import host_pb2 as pb
-from pydantic import BaseModel
-from test_actions import IDLE, drive
 
 from mz_workflows_contracts import ContractError, dumps, schema_pb2
+from mz_workflows_host.values import canonicalize, identify, validate
 
 FIXTURES = Path(__file__).parents[3] / "tests" / "contracts"
 VALUES = json.loads((FIXTURES / "values.json").read_text(encoding="utf-8"))
@@ -105,37 +100,3 @@ def test_a_key_needs_canonical_text_that_fits():
         identify(TEXT, SELF, ' "a"')
     with pytest.raises(ContractError, match="not a valid text"):
         identify(TEXT, SELF, "1")
-
-
-class Seat(BaseModel):
-    """Fields are deliberately out of order so the core must sort them before checking the key."""
-
-    row: str
-    number: int
-    kind: str
-
-
-def test_a_compensator_gets_the_key_of_the_action():
-    book = Action("book", Seat, str, key=("row", "number"), compensate=True)
-    seen: list[ActionContext] = []
-
-    def cancel(ctx: ActionContext, receipt: str) -> None:
-        assert receipt == "r1"
-        seen.append(ctx)
-
-    worker = Worker()
-    worker.action(book, apply=lambda ctx, seat: "r1", compensate=cancel)
-    target = dumps({"kind": "aisle", "number": 7, "row": "a/b~c"})
-    job = pb.RunProvider(
-        token=3,
-        name="book$compensate",
-        kind=pb.RunProvider.APPLY,
-        operation="undo-1",
-        owner="trip",
-        key="op-1",
-        target=dumps({"operation": "op-1", "receipt": '"r1"', "target": target}),
-        timeout_ms=1000,
-    )
-    (ended,) = drive(worker, pb.Output(provider=job), IDLE)
-    assert ended.provider_result.returned == "null"
-    assert seen == [ActionContext("undo-1", "trip", "a~1b~0c/7")]

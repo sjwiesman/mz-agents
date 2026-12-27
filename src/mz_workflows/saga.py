@@ -8,13 +8,13 @@ import inspect
 from functools import wraps
 from typing import Any, Literal, get_type_hints
 
-from mz_sdk_python.protocol import expansion_pb2
 from pydantic import BaseModel, TypeAdapter, create_model
 
 from mz_workflows.sdk.app import Action, ActionCtx, App, EffectFailed, EffectUnknown, View, Workflow
 from mz_workflows.sdk.loops import CallPlan
 from mz_workflows.sdk.schemas import wire
 from mz_workflows.sdk.worker import Ctx, EffectHandle
+from mz_workflows_host import expansion_pb2
 
 
 class Succeeded[T](BaseModel):

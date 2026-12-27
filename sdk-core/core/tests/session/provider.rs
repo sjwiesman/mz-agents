@@ -157,6 +157,11 @@ fn a_request_without_a_handler_ends_the_session() {
         Message::Inquire(send(act())),
         Message::Inquire(undo()),
         Message::Inquire(inverse()),
+        Message::Act(Act {
+            target: None,
+            receipt: Some("null".into()),
+            ..inverse()
+        }),
         Message::Act(without_receipt(update())),
         Message::Act(without_receipt(undo())),
         Message::Act(Act {
@@ -188,6 +193,21 @@ fn an_outcome_says_only_what_is_certain() {
     let most = 10_i64.pow(15);
     for (message, usage, event, status, reported) in [
         (apply(), None, receipt(), done(), None),
+        (apply(), Some(7), receipt(), done(), Some(7)),
+        (
+            Message::Act(undo()),
+            Some(-1),
+            null(),
+            unknown("the usage was invalid"),
+            None,
+        ),
+        (
+            Message::Act(update()),
+            Some(0),
+            Event::Invalid(true),
+            unknown("the receipt was invalid"),
+            Some(0),
+        ),
         // An explicit zero gives the estimate back, and no usage keeps it.
         (apply(), Some(0), receipt(), done(), Some(0)),
         (apply(), Some(most), receipt(), done(), Some(most)),
@@ -285,6 +305,13 @@ fn an_outcome_says_only_what_is_certain() {
         (look(), Some(-1), receipt(), done(), None),
         (
             look(),
+            None,
+            Event::Refusal(String::new()),
+            Status::Refusal(String::new()),
+            None,
+        ),
+        (
+            look(),
             Some(3),
             Event::Invalid(true),
             unknown("the receipt was invalid"),
@@ -331,6 +358,8 @@ fn an_invalid_observation_ends_the_session() {
         (None, Event::Invalid(true)),
         (None, Event::Returned("\"four\"".into())),
         (Some(-1), Event::Returned("4".into())),
+        (Some(10_i64.pow(15) + 1), Event::Returned("4".into())),
+        (Some(-1), Event::Invalid(true)),
     ] {
         let (mut host, _) = start(rate());
         host.closes(provided(1, usage, event), closed::Code::HostFailed, true);

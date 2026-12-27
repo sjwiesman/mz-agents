@@ -29,10 +29,10 @@ CASES: list[tuple[str, Any]] = [
     ("resource", ["purchase", "o/a~1b"]),
     ("resource", ["purchase", "o/a/b"]),
     ("resource", ["charge", "o"]),
-    # The build, owner, observable, version and canonical text of the arguments.
-    ("observe", ["shop-1", "fulfill:o", "model", "scripted-1", '["1.0"]']),
-    ("observe", ["shop-1", "fulfill:o", "model", "scripted-1", '["1.00"]']),
-    ("observe", ["shop-1", "fulfill:p", "model", "scripted-1", '["1.0"]']),
+    # The owner, observable, version and canonical text of the arguments.
+    ("observe", ["fulfill:o", "model", "scripted-1", '["1.0"]']),
+    ("observe", ["fulfill:o", "model", "scripted-1", '["1.00"]']),
+    ("observe", ["fulfill:p", "model", "scripted-1", '["1.0"]']),
 ]
 
 

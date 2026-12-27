@@ -244,7 +244,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "mz-sdk-python"
+name = "mz-workflows-host"
 version = "0.1.0"
 dependencies = [
  "mz-sdk-core",

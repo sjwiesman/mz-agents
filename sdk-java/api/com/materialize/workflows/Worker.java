@@ -62,6 +62,8 @@ public final class Worker implements AutoCloseable {
     private final byte[] artifact;
     private final Connector connector;
     private final int callBudget;
+    /** Null stands for a digest of the handlers. */
+    private String code;
     private volatile boolean closed;
     /** Set once, by {@link #run}. */
     private Thread thread;
@@ -127,6 +129,21 @@ public final class Worker implements AutoCloseable {
     public static Worker over(Application app, byte[] artifact, Connection connection, int callBudget) {
         var adapter = new Adapter(Objects.requireNonNull(connection, "connection"));
         return new Worker(app, artifact, () -> adapter, callBudget);
+    }
+
+    /**
+     * Names the code of this worker, such as the hash of its image or commit. The runtime refuses a worker that
+     * has the build of another one and names other code, because equal builds have to give equal answers.
+     *
+     * <p>Without this the worker hashes the classes that define its handlers. That misses a change in a class
+     * that a handler calls.
+     *
+     * @param code equal for equal code, or empty to skip the check
+     * @return this worker
+     */
+    public Worker identifiedBy(String code) {
+        this.code = Objects.requireNonNull(code, "code");
+        return this;
     }
 
     static int checked(int callBudget) {
@@ -213,6 +230,7 @@ public final class Worker implements AutoCloseable {
             if (core.opened().hasClosed()) {
                 throw Session.closed(core.opened().getClosed());
             }
+            core.introduce(code != null ? code : CodeDigest.of(app.callbacks()));
             app.callbacks().start();
             try (var transport = connector.connect()) {
                 new Session(app, core, transport, () -> closed, callBudget).run();

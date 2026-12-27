@@ -1,0 +1,27 @@
+{
+ "edits": [],
+ "workers": [
+  {
+   "at": 0,
+   "code": 1
+  }
+ ],
+ "faults": [
+  {
+   "worker": 0,
+   "event": "at",
+   "nth": 3,
+   "action": "kill",
+   "ms": 0
+  }
+ ],
+ "moods": [],
+ "slots": 1,
+ "jitter": 0,
+ "restart": 50,
+ "calm": 1000,
+ "clerk": 100,
+ "batch": 128,
+ "tick": 100,
+ "note": "no leaks"
+}

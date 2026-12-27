@@ -10,10 +10,12 @@ from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_contracts.schema_pb2 import Schema
 from mz_workflows_runtime.codec import Update, checked
-from mz_workflows_runtime.deployment import install, load, registration
+from mz_workflows_runtime.deployment import install
 from mz_workflows_runtime.evidence import Policy, final_values
 from mz_workflows_runtime.install import adapter
 from mz_workflows_runtime.providers import finding
+from mz_workflows_runtime.registration import registration
+from mz_workflows_runtime.registry import load
 from mz_workflows_runtime.values import from_sql
 from tests.contracts.test_contracts import named
 from tests.contracts.vectors import application
@@ -41,8 +43,14 @@ def test_load_does_not_trust_the_sdk_to_check_the_graph():
         load(app.SerializeToString(deterministic=True))
 
 
+# A provider can take longer than the code of a workflow, and gets some time to reply.
+LEASES = dict.fromkeys(["", "available", "charge", "charge$compensate", "purchase", "reserve"], 30_000) | {
+    "model": 125_000
+}
+
+
 def test_registration():
-    rows = [change for change in registration(deployed()) if change[0] != "nonce"]
+    rows = [change for change in registration(deployed(), "test", 30) if change[0] != "nonce"]
     assert sorted(rows, key=repr) == sorted(
         [
             ("bindings", Update("app.orders", ("admit", "@admit"))),
@@ -53,6 +61,7 @@ def test_registration():
             ("local_names", Update("reserve")),
             ("inverses", Update("charge$compensate", ("charge", "null"))),
             ("lookups", Update("charge", 30_000)),
+            *(("leases", Update(name, lease)) for name, lease in LEASES.items()),
             ("capabilities", Update((0, "charge"), (1, -1))),
             ("capabilities", Update((0, "charge$compensate"), (0, -1))),
             ("capabilities", Update((0, "purchase"), (0, -1))),
@@ -60,6 +69,9 @@ def test_registration():
             ("capabilities", Update((1, "available"), (0, 30_000))),
             ("capabilities", Update((1, "model"), (0, -1))),
             ("constants", Update("", 1)),
+            ("active", Update((), deployed().fingerprint)),
+            *(("rows", Update(("@code", name), deployed().fingerprint)) for name in deployed().functions),
+            ("tracked", Update("@code")),
             ("tracked", Update("app.accounts")),
             ("tracked", Update("app.batches")),
             ("tracked", Update("app.orders")),
@@ -130,7 +142,7 @@ def test_what_a_person_found_out():
     app = deployed()
 
     def found(name, happened, text, undo=0):
-        change = finding(app, ("by_hand", Update((name, "op"), (happened, text, undo))))
+        change = finding([app], ("by_hand", Update((name, "op"), (happened, text, undo))))
         return change and change[1]
 
     assert found("charge", 1, '"receipt"') == Update("op", (1, '"receipt"'))

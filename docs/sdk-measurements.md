@@ -55,21 +55,6 @@ Run [the socket harness](../tests/conformance/embedded/bench.py) after building 
 uv run --locked python -m tests.conformance.embedded.bench --sessions 1 8 64 --allow-high-concurrency --jobs 6400 --replays 640 --repeat 3
 ```
 
-The nested trace includes a lookup, a read and a repeated call. The replay trace closes the connection during the lookup or read and measures from cancellation through reconnection and completion. One warmup precedes three measured rounds. The table reports the median of each metric across rounds. CPU seconds cover the whole round. RSS is the worker’s resident memory at the end of the round.
+The nested trace includes a lookup, a read and a repeated call. The replay trace closes the connection during the lookup or read and measures from cancellation through reconnection and completion. One warmup precedes three measured rounds. The harness writes one JSON record per measured round. CPU seconds cover the whole round. RSS is the worker’s resident memory at the end of the round.
 
-| Trace | Sessions | Host | Jobs/s | p50 ms | p95 ms | p99 ms | CPU s | RSS MiB | Wall s | Peer CPU s |
-| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| nested | 1 | python | 2173.5 | 0.44 | 0.541 | 0.659 | 1.56 | 44.5 | 2.945 | 1.164 |
-| nested | 1 | java | 3152.9 | 0.298 | 0.37 | 0.456 | 1.36 | 187.9 | 2.03 | 0.863 |
-| nested | 8 | python | 2723.5 | 2.773 | 4.155 | 4.882 | 4.18 | 46.4 | 2.35 | 1.216 |
-| nested | 8 | java | 11166.3 | 0.648 | 0.764 | 0.838 | 1.74 | 371.3 | 0.573 | 0.57 |
-| nested | 64 | python | 2351.8 | 25.864 | 40.72 | 50.137 | 5.3 | 60.8 | 2.721 | 1.404 |
-| nested | 64 | java | 10783.7 | 5.237 | 6.978 | 7.935 | 2.83 | 413.1 | 0.593 | 0.588 |
-| replay | 1 | python | 573.1 | 1.46 | 1.968 | 2.283 | 0.7 | 47.0 | 1.117 | 0.457 |
-| replay | 1 | java | 753.6 | 1.116 | 1.409 | 2.559 | 1.55 | 229.6 | 0.849 | 0.398 |
-| replay | 8 | python | 824.3 | 8.118 | 11.127 | 13.305 | 1.28 | 57.7 | 0.776 | 0.438 |
-| replay | 8 | java | 1499.3 | 4.26 | 6.456 | 9.085 | 2.86 | 359.0 | 0.427 | 0.39 |
-| replay | 64 | python | 714.7 | 74.307 | 98.795 | 109.38 | 1.61 | 100.7 | 0.895 | 0.49 |
-| replay | 64 | java | 1788.8 | 25.815 | 53.854 | 82.45 | 2.86 | 401.7 | 0.358 | 0.313 |
-
-The synchronous Python conformance host uses threads sharing one interpreter lock. The Java worker uses virtual threads in one JVM. The peer itself used almost a full CPU for the Java nested case at 8 and 64 sessions, so these results cannot establish a maximum worker throughput. Builds ran in the background. Treat these as a local starting point for comparison. The harness excludes database scheduling and remote provider latency. No earlier comparable Java run exists to measure a release-to-release regression.
+Python runs one asyncio task per session in a single event loop. Java uses virtual threads in one JVM. Check the peer’s CPU time against wall time before attributing a throughput limit to either worker. A saturated peer can limit both.

@@ -34,7 +34,7 @@ Start with the [resolver theorem](lean/Model.lean) and the [bounded resolver](sp
 - The worker is trusted to send the [rules](../docs/protocol.md#rules) that the registered policy yields for the exact request, and the same ones in every invocation. The runtime checks their names, bounds and shape, and takes limits, prices and windows from the application. It cannot tell a wrong key or amount from the intended one. The claims below hold for the rules as sent. A release or compensation follows the forward rules of the same invocation, so it cannot name other balances.
 - Worker code is deterministic given explicit inputs, recorded reads and children. A read includes absence. Calls with effects are represented by declarations and receipts. The runtime checks provider authorization at delivery. A local allocation validates its covered evidence during resolution.
 - A provider's actual charge is bounded by its quote. An unresolved call can stay unresolved. The finite `Cycle` progress check assumes fair execution and eventual replies. The `Hold` check assumes weak fairness for continuously enabled holds.
-- Failure recovery, resuming subscriptions, mixed code versions and provider internals are outside the model. The [earlier models](https://github.com/sjwiesman/mz-agents/tree/78c90ebb25b1fda406d5b9c1105fc1f590215cb7/formal) are available in Git history.
+- Resuming subscriptions and provider internals are outside the model. The [earlier models](https://github.com/sjwiesman/mz-agents/tree/78c90ebb25b1fda406d5b9c1105fc1f590215cb7/formal) are available in Git history.
 
 ## DDIR assignment and guarded publication
 
@@ -42,7 +42,7 @@ Start with the [resolver theorem](lean/Model.lean) and the [bounded resolver](sp
 
 Start with a closed epoch E. A free slot is either idle or has received its exact completion in this batch. An owner is the pair of workflow and row key, or the separate service identity of a provider job. No two active slots may serve the same owner. Only a completion matching the active slot, pin and owner can supply a proposal. A second completion for the same assignment has no authority. A driver edit or withdrawal leaves the busy slot intact until its worker returns.
 
-**Matching.** Remove held owners from demand. Preserve arrival epochs for continuous waiters. Newly ready owners start at E, including a returning owner that needs to run again. Order owners by arrival epoch then identity, and free slots by number. Join their zero-based ranks. The listener admits at most K slots for its lifetime. The Lean theorem `ranked` shows that taking K from each ordered list and matching by position equals recursively pairing and removing the two heads. Bounding only by currently connected slots at program load would be unsafe when another worker connects.
+**Matching.** Remove held owners from demand. Preserve arrival epochs for continuous waiters. Newly ready owners start at E, including a returning owner that needs to run again. Order owners by arrival epoch then identity, and free slots by number. Join their zero-based ranks. The engine keeps at most K slots open at once, and a slot that closes never returns. The Lean theorem `ranked` shows that taking K from each ordered list and matching by position equals recursively pairing and removing the two heads. Bounding by the slots connected at program load would be unsafe, because another worker can connect.
 
 **Publication.** Apply every source revision first, including withdrawals, readiness changes and changes in E itself. A revision records E even when a later edit restores the earlier value. A returning workflow at pin P writes exactly its owner. It may guard source reads. The guard passes exactly when every source revision it read is at most P. An empty read set passes. A failed guard suppresses the entire ticket. Selections for business identities and debits follow in the separate admission stage.
 
@@ -144,6 +144,14 @@ A read starts without an open application. If an application with reservation ep
 
 Lean checks interval addition, the overlap error bound and equality for clean reads. TLC interleaves two unit purchases, their physical changes and definitive outcomes with two sampling attempts. The accounting invariant checks duplicate releases. The clean-read invariant checks the visible balance against the covered purchases. Both mutations violate their intended invariant. The generic resolver model also includes a signed release with an ordinary key write. The tests cover overlap, partial visibility across partitions, receipt replay, refused delivery, and checkpoint replacement. Permanent identities still require storage.
 
+## Lost workers and upgrades
+
+[Lease](spec/Lease.tla) describes [what the engine does](../docs/protocol.md#when-a-worker-or-its-code-fails) when a worker is lost, and [Upgrade](spec/Upgrade.tla) [what it does](../docs/protocol.md#builds) when another build takes over.
+
+[Lease](spec/Lease.tla) follows one job across workers that crash, or lose their connection and keep running. An evaluation publishes nothing before its finish, so it runs again on another worker and parks after repeated losses. A call that was lost before its request was written goes to another worker. After that the outcome is in doubt, and only an answer from outside settles it. A provider therefore acts at most once, and every job ends as an answer or as a visible failure. That assumes that the answer from outside says no only when the request can no longer arrive. The mutations resend after a loss, accept a late finish, doubt a request that was never written, never park, keep the slot of a lost session or keep its job. Two witnesses show that a request can go to a session that is already dead, and that a provider can act for a worker that the engine has given up on.
+
+[Upgrade](spec/Upgrade.tla) activates a second build while work is under way, and can roll it back. The active build is a row that every evaluation reads. A live answer that cites the other build is stale. The guard rejects a permanent decision if the row changed after its pin, and the workflow runs again. The whole reply is dropped then, because an evaluation that ended without its decision would leave the row without an answer. A provider call belongs to its operation and settles under any build. The mutations ignore the evidence, give work to the wrong build, skip the guard, repeat a call or keep the slot of a retired build.
+
 ## Running the checks
 
 Use Python 3, Java, [Elan](https://github.com/leanprover/elan) with the [pinned Lean toolchain](lean/lean-toolchain), and TLC 1.7.4. [CI](../.github/workflows/ci.yml) pins and verifies the TLC download. From the repository root run the following commands.
@@ -212,6 +220,13 @@ settles even if the owner has left. The resulting hold can then need undo.
 [Dispatch](spec/Dispatch.tla) checks that delayed duplicates cannot free
 a newer assignment. The transport admits one reply per exchange, and the
 outcome of an action can be unknown.
+
+[Repeat](spec/Repeat.tla) sends an idempotent operation again while an earlier
+request can still arrive. The operation takes effect at most once, and a refusal
+means that it never will. That assumes a service that decides each operation once
+and repeats its answer, and a person who says no only when no lost request can
+arrive. The mutations do the work twice, forget a refusal, or believe a person
+while a repeat is under way.
 
 [Unknown](spec/Unknown.tla) lets a request arrive after its caller gave up. Two
 carriers compete for one load, and either request can time out.

@@ -1,39 +1,29 @@
 """Requests for one value get the same answer on every target and from the Python contracts."""
 
 import json
-import os
-import subprocess
-import sys
-from collections.abc import Callable, Iterator
-from importlib import import_module
-from pathlib import Path
+from collections.abc import Callable
 
 import pytest
 
 from mz_workflows_contracts import dumps
 from mz_workflows_contracts.schema_pb2 import Identity
+from mz_workflows_host import _native
 from tests.contracts.test_contracts import IDENTITIES, VALUES, schema
 
-ROOT = Path(__file__).resolve().parents[2]
 TEXT = schema({"root": {"text": {}}}).SerializeToString()
 type Ask = Callable[[bytes], bytes]
 
 
 @pytest.fixture(scope="module")
-def ask(engines) -> Iterator[Ask]:
-    """Send a request to every target and return their one answer. MZ_PLAN_HOSTS adds PyO3."""
-    calls = [engine.value for engine in engines]
-    with pytest.MonkeyPatch.context() as patch:
-        if os.environ.get("MZ_PLAN_HOSTS"):
-            stage = [sys.executable, "sdk-core/python/stage.py"]
-            patch.syspath_prepend(subprocess.check_output(stage, cwd=ROOT, text=True).strip())
-            calls.append(import_module("mz_sdk_python._native").value)
+def ask(engines) -> Ask:
+    """Send a request to every target and return their one answer."""
+    calls = [*(engine.value for engine in engines), _native.value]
 
-        def each(request: bytes) -> bytes:
-            (answer,) = {call(request) for call in calls}
-            return answer
+    def each(request: bytes) -> bytes:
+        (answer,) = {call(request) for call in calls}
+        return answer
 
-        yield each
+    return each
 
 
 def canonicalize(host, ask: Ask, text: str):

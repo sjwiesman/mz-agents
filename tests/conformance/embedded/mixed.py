@@ -6,7 +6,6 @@ README.md has the setup and the contract of a worker command.
     uv run --locked python -m tests.conformance.embedded.mixed sdk-java/build/tests/shipping.pb
 
 The default workers are Python and Java. Choose any two with --workers, for example --workers java wasm.
-With --async-python the Python worker is async_shipping.py, on the async SDK.
 """
 
 import argparse
@@ -27,19 +26,22 @@ import psycopg
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import ServerConnection, serve
 
+from examples.workflows.shipping.app import app
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import VERSION
-from tests.conformance.embedded.async_shipping import shipping
 from tests.conformance.embedded.check import ROOT, START, STEP, scratch
 from tests.conformance.standalone.check import OUTPUT, POOLS, RUNTIME
+from tests.protocol.traces import unnamed
+
+# What each worker calls its language. The digests of its code are only comparable within one.
+LANGUAGES = {"python": "python", "java": "java", "wasm": "typescript"}
 
 # Each takes an artifact, an address and the log of its carrier.
 WORKERS = {
-    "python": ("sdk-core/python/ship.sh",),
+    "python": (sys.executable, "-m", "examples.workflows.shipping.worker"),
     "java": ("sdk-java/ship.sh",),
-    "wasm": ("node", "sdk-core/example-js/shipping.mjs"),
+    "wasm": ("node", "sdk-typescript/build/examples/shipping.js"),
 }
-ASYNC_PYTHON = (sys.executable, "-m", "tests.conformance.embedded.async_shipping")
 MAX_FRAME = 8 << 20
 HISTORY = "SELECT operation, owner, action, subkey, result, status FROM mw.operation_history ORDER BY subkey"
 
@@ -195,7 +197,7 @@ async def serve_orders(
     jobs: list[Job] = []
 
     async def accept(socket: ServerConnection) -> None:
-        # The path tells the workers apart, because their hellos are equal.
+        # The path tells the workers apart.
         assert socket.request
         name = socket.request.path.removeprefix("/")
         hello = await socket.recv()
@@ -224,8 +226,10 @@ async def serve_orders(
             await until(lambda: hosts.keys() == workers.keys(), processes, START, "hello from both workers")
             expected = pb.Hello(manifest=hashlib.sha256(artifact.read_bytes()).hexdigest(), version=VERSION)
             for host in hosts.values():
-                hello = pb.Frame.FromString(host.hello)
+                hello = unnamed(host.hello)
                 assert hello == pb.Frame(hello=expected), f"{host.name} said {hello}, expected {expected}"
+                named = pb.Frame.FromString(host.hello).hello
+                assert (named.language, len(named.code)) == (LANGUAGES[host.name], 32), named
 
             outputs = [(order.id, f"truck-{order.id}/{order.price}") for order in scenario.orders]
             # A relay that fails cancels this block, and its error is the one that is reported.
@@ -306,7 +310,7 @@ async def lookup(commands: Commands, artifact: Path) -> None:
                 launched(*right, str(artifact), address, str(log)) as two,
             ):
                 first, second = await connections.get(), await connections.get()
-                hellos = [pb.Frame.FromString(await socket.recv(decode=False)) for socket in (first, second)]
+                hellos = [unnamed(await socket.recv(decode=False)) for socket in (first, second)]
                 assert hellos[0] == hellos[1] and hellos[0].HasField("hello")
                 for i, (writer, reader) in enumerate(((first, second), (second, first)), start=1):
                     request = pb.Act(
@@ -351,7 +355,6 @@ async def run(commands: Commands, artifact: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(prog="tests.conformance.embedded.mixed", description=__doc__.splitlines()[0])
     parser.add_argument("artifact", type=Path, help="The built shipping application")
-    parser.add_argument("--async-python", action="store_true", help="Run the Python worker on the async SDK")
     parser.add_argument("--workers", nargs=2, choices=WORKERS, default=("python", "java"), help="Two different workers")
     opts = parser.parse_args()
     # The workers run from the root of the repository.
@@ -359,13 +362,8 @@ def main() -> None:
     commands = {name: WORKERS[name] for name in opts.workers}
     if len(commands) != 2:
         parser.error("choose two different workers")
-    if opts.async_python:
-        if "python" not in commands:
-            parser.error("--async-python needs a Python worker")
-        # Declaring the application does not touch the log.
-        if shipping(Path(os.devnull)).build_artifact() != artifact.read_bytes():
-            parser.error(f"the async Python application does not build {opts.artifact}")
-        commands["python"] = ASYNC_PYTHON
+    if "python" in commands and app.build_artifact() != artifact.read_bytes():
+        parser.error(f"the Python application does not build {opts.artifact}")
     asyncio.run(run(commands, artifact))
 
 

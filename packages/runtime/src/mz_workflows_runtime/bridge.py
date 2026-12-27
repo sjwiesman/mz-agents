@@ -19,7 +19,7 @@ class Cut:
     rows: list[Change]
 
 
-async def cuts(stream: AsyncIterator[tuple], initial: tuple[Change, ...] = ()) -> AsyncGenerator[Cut]:
+async def cuts(stream: AsyncIterator[tuple]) -> AsyncGenerator[Cut]:
     """A frontier F closes every native timestamp strictly less than F."""
     pending = defaultdict(list)
     snapshot = None
@@ -47,12 +47,7 @@ async def cuts(stream: AsyncIterator[tuple], initial: tuple[Change, ...] = ()) -
         # Keep distinct timestamps in order. Collapsing them could hide a temporary withdrawal
         # or the first review that resolved a pending decision.
         for closed in sorted(k for k in pending if k < t):
-            rows = pending.pop(closed)
-            # Attach persistent inputs once, without inventing a timestamp for an empty snapshot.
-            if initial:
-                rows[:0] = initial
-                initial = ()
-            yield Cut(closed, rows)
+            yield Cut(closed, pending.pop(closed))
     raise ConnectionError("input subscription ended")
 
 
@@ -72,10 +67,22 @@ class Waiting(NamedTuple):
     place: int
 
 
+class Failure(NamedTuple):
+    """Something that the engine has given up on. failures.ddp says when that happens."""
+
+    kind: str
+    owner: tuple[str, str]
+    name: str
+    args: str
+    reason: str
+    since: int
+
+
+FAILURE = (str, (str, str), str, str, str, int)
 WAITING = ((str, str), str, str, str, str, int, int)
 
 
-async def publish(db: AsyncConnection, epoch: int, changes: dict[str, list[Update]]):
+def mirror_rows(epoch: int, changes: dict[str, list[Update]]) -> list[tuple]:
     """Coalesce a replacement and its retraction into one version per key."""
     batch = {}
     for kind, rows in changes.items():
@@ -92,8 +99,6 @@ async def publish(db: AsyncConnection, epoch: int, changes: dict[str, list[Updat
                 # Release alternatives are immutable events. Only their
                 # insertion is published. Other tails carry replacements.
                 batch.setdefault(key, None)
-    if not batch:
-        return
     records = []
     for (kind, workflow, key), row_value in batch.items():
         binding: tuple = (None,) * 9
@@ -105,14 +110,34 @@ async def publish(db: AsyncConnection, epoch: int, changes: dict[str, list[Updat
                     BINDING, row_value
                 )
                 binding = (admission, start, driver, source, accept, request, status, proof, end)
-            elif kind == "balances":
+            elif kind in ("balances", "builds"):
                 balance = checked(int, row_value)
             elif kind == "waiting":
                 encoded = json.dumps(Waiting(*checked(WAITING, row_value))._asdict())
+            elif kind == "failures":
+                encoded = json.dumps(Failure(*checked(FAILURE, row_value))._asdict())
             else:
                 encoded = row_value
-        records.append((kind, workflow, key, epoch, encoded, *binding, balance))
-    # Keep large pages below the PostgreSQL parameter count limit.
-    for chunk in batched(records, 3000, strict=False):
-        values = sql.SQL(",").join([sql.SQL("({})").format(sql.SQL(",").join([sql.Placeholder()] * 15))] * len(chunk))
-        await db.execute(sql.SQL("INSERT INTO mirror VALUES ") + values, [v for row in chunk for v in row])
+        records.append(storable((kind, workflow, key, epoch, encoded, *binding, balance)))
+    return records
+
+
+def storable(row: tuple) -> tuple:
+    """PostgreSQL text has no NUL. A worker can send one in a reason or in a key."""
+    return tuple(value.replace("\0", "\ufffd") if isinstance(value, str) else value for value in row)
+
+
+async def insert(db: AsyncConnection, rows: list[tuple], history: list[tuple]):
+    """Publish a balance and the operations that changed it atomically."""
+    async with db.transaction():
+        # Keep large pages below the PostgreSQL parameter count limit.
+        for chunk in batched(rows, 3000, strict=False):
+            values = sql.SQL(",").join(
+                [sql.SQL("({})").format(sql.SQL(",").join([sql.Placeholder()] * 15))] * len(chunk)
+            )
+            await db.execute(sql.SQL("INSERT INTO mirror VALUES ") + values, [v for row in chunk for v in row])
+        if history:
+            async with db.cursor() as cur:
+                await cur.executemany(
+                    "INSERT INTO delivery_log VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", history
+                )

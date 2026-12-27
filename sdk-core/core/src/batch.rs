@@ -58,3 +58,53 @@ impl Batches {
         mem::take(&mut self.ready)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use alloc::collections::BTreeMap;
+    use alloc::string::String;
+    use serde::Deserialize;
+
+    use super::*;
+    use crate::proto::mz_workflows_contracts::protocol::{End, end::Outcome};
+
+    #[derive(Deserialize)]
+    struct Case {
+        facts: Vec<(usize, usize)>,
+        batches: Option<Vec<(u64, usize)>>,
+        error: Option<String>,
+    }
+
+    fn emit(facts: &[(usize, usize)]) -> Result<Vec<(u64, usize)>, Error> {
+        let mut batches = Batches::default();
+        for &(count, size) in facts {
+            for _ in 0..count {
+                batches.emit(Site::End(End {
+                    outcome: Some(Outcome::Result("x".repeat(size))),
+                }))?;
+            }
+        }
+        batches.flush();
+        let ready = batches.take();
+        assert!(batches.take().is_empty());
+        Ok(ready
+            .into_iter()
+            .map(|b| (b.first, b.facts.len()))
+            .collect())
+    }
+
+    #[test]
+    fn shared_batch_limits() {
+        let cases: BTreeMap<String, Case> =
+            serde_json::from_str(include_str!("../../../tests/conformance/batches.json")).unwrap();
+        for (name, case) in cases {
+            match emit(&case.facts) {
+                Ok(batches) => assert_eq!(case.batches, Some(batches), "{name}"),
+                Err(Error::Closed(closed::Code::LimitExceeded, reason)) => {
+                    assert_eq!(case.error.as_deref(), Some(reason), "{name}");
+                }
+                Err(_) => panic!("unexpected failure in {name}"),
+            }
+        }
+    }
+}

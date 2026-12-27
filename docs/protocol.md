@@ -1,16 +1,54 @@
 # Pinned function evaluation
 
-This branch uses version 5 of the [worker protocol](../proto/mz_workflows_contracts/protocol/runtime.proto). Upgrade the runtime and workers together. The [SQL reference](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/docs/protocol.md) documents the earlier protocol.
+This branch uses version 6 of the [worker protocol](../proto/mz_workflows_contracts/protocol/runtime.proto). Upgrade the runtime and workers together. The [SQL reference](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/docs/protocol.md) documents the earlier protocol.
 
 Use a trusted local worker. Application code must be deterministic. The protocol can verify granted access and the structure of the supplied evidence. It cannot prove that arbitrary code computed its answer correctly.
 
 ## Worker concurrency
 
-Run one runtime for the installed [artifact](contracts.md). The runtime loads it from the database and never imports application code. Each worker opens one binary WebSocket at `/connect` and sends a `Hello` with the protocol version and, in `manifest`, the fingerprint of its artifact. The runtime rejects mismatches before assigning a slot. A slot belongs to one connection for the session. Configure the number of slots with `mz-workflows run --workers`.
+Run one runtime for the installed [artifacts](contracts.md). The runtime loads them from the database and never imports application code. Each worker opens one binary WebSocket at `/connect` and sends a `Hello` with the protocol version and, in `manifest`, the fingerprint of its artifact. The runtime rejects a [build that is not deployed or has other code](#builds) before assigning a slot. A slot belongs to one connection and ends with it. The next connection gets a new number. `mz-workflows run --workers` limits how many each build can have at once.
 
 [Assignment](../packages/runtime/src/mz_workflows_runtime/ddp/program/assignment.ddp) pairs waiting jobs with free slots. A job occupies one owner or one service resource. The assignment ID consists of the slot and its starting Materialize timestamp. Every response must echo this ID. That timestamp pins all reads and is the workflow's `ctx.read_at`. Later assignments on the same slot have different IDs.
 
-The [pump](../packages/runtime/src/mz_workflows_runtime/engine.py) forwards source edits at their original timestamps. It seals only complete cuts. A single progress message can close several distinct event times. The pump drains tails in timestamp order, retains the oldest active lookup pin and publishes the changes at each timestamp in one Materialize transaction. Public outputs can lag current application inputs.
+The [engine](../packages/runtime/src/mz_workflows_runtime/engine.py) forwards source edits at their original timestamps. It seals only complete cuts. A single progress message can close several distinct event times. The engine drains tails in timestamp order, retains the oldest active lookup pin and publishes the changes at each timestamp in one Materialize transaction. Public outputs can lag current application inputs.
+
+## Sessions
+
+A session is one run of the runtime against an installation. Its receipts, observations and decisions live in the memory of DDIR, so they end with it. A second session on the same database would repeat every completed action. The runtime therefore records its session in the table `sessions` before it sends the first job, and `mz-workflows run` refuses a database that another session has used. A session without a worker has done nothing and leaves no record. Two runtimes that start at the same time cannot both continue, because each one writes its record before it reads the others.
+
+Install the application in a new database to start again. `--allow-repeats` skips the check. Use it only if every action can safely happen twice.
+
+## Builds
+
+A **build** is one artifact, named by its fingerprint. The table `deployment` holds every build of the installation and `activations` says which one runs. Both reach the runtime through its subscription, so an activation has a timestamp like the edit of an order.
+
+**The code of a function is one more row that it reads.** The runtime keeps a row `("@code", function)` whose value is the active build, and each evaluation reads it without asking. The rules for edited rows then cover an upgrade as well.
+
+- A live answer of another build is stale and runs again. An equal answer stops there.
+- The guard refuses a decision, a commit or a freeze if the code changed after its pin.
+- Failures and pauses that depended on the old code are over.
+
+[builds.ddp](../packages/runtime/src/mz_workflows_runtime/ddp/program/builds.ddp) pairs jobs with workers of the active build only. A provider call belongs to its operation, so its result counts whatever build is active when it arrives. If a pending operation belongs to an action that the active build does not have, nothing is sent and the operation ends as a failure or stays unknown.
+
+A worker sends its language and a digest of its code in `Hello`. The first digest for a build and language counts for the session, and the runtime refuses a worker with another one. An empty digest is never compared. A worker can connect before its build is deployed at the timestamp that the runtime has reached, so a hello waits for one fence before it is refused.
+
+`deploy` compares the new build with every build of the installation and not only with the active one, because an activation can go back to any of them. [upgrade.py](../packages/runtime/src/mz_workflows_runtime/upgrade.py) lists what must not change. [Upgrade](../formal/spec/Upgrade.tla) models an activation at every moment.
+
+## One ordered input
+
+The runtime has two parts. The [listener](../packages/runtime/src/mz_workflows_runtime/listener.py) owns everything that waits: sockets, Materialize and one random session ID. It puts what happens into one queue. The [engine](../packages/runtime/src/mz_workflows_runtime/engine.py) takes one entry at a time and answers with effects. It has no clock, no random numbers and no tasks, and a lint rule keeps it that way. It derives every ID from the session ID.
+
+| Entry | What happened | It leads to |
+| --- | --- | --- |
+| `Boot` | The session starts with an artifact and limits | The first inputs of DDIR |
+| `Cut` | Materialize closed a timestamp | Jobs, releases and published rows |
+| `Connected`, `Received`, `Disconnected` | A socket opened, delivered one frame or closed | A slot, a pinned read or staged facts |
+| `Fenced` | A strict serializable read returned a timestamp | Finished work that the next covering cut takes |
+| `Idle` | An embedding test asks when no work is left | An answer once nothing can follow |
+
+`mz-workflows run --journal FILE` writes each entry to a file before the engine takes it. `mz-workflows replay FILE` runs the engine and DDIR on the entries again, without a database, workers or providers. It prints the same frames and the same rows, byte for byte, for any number of DDIR threads. A failure in the engine or the dataflow therefore needs only its journal. Failures of the listener, of user code and of Materialize show only in what reached the engine.
+
+The journal holds application rows, arguments and provider answers. Only its owner can read the file. It stops at `--journal-limit`, and the part before that still replays.
 
 ## Ordered facts
 
@@ -33,13 +71,13 @@ The [relay](../packages/runtime/src/mz_workflows_runtime/stream.py) checks acces
 
 A pinned lookup never waits for the next source cut. A value in `rows` answers directly. On a miss the relay checks the source-wide block at the same pin before reporting absence. An ordinary call uses `reuse`. A step uses `steps`, where a seal takes precedence over a live answer. Only a sealed step lets the calling workflow continue immediately.
 
-The worker flushes before a dependent request, at 64 facts, around 64 KiB or at completion. The runtime streams bounded chunks into the pump and applies backpressure. A frame is limited to 8 MiB. The relay permits up to 512 active grants, 262,144 worker facts, 262,144 projected facts and 64 MiB of projected payload per assignment. A single projected fact can contain up to 8 MiB. Oversized attempts fail. The SDK retains the live stack and at most 128 memoized reads and 128 compute answers per frame. Declaration bindings survive only until their declaring frame closes.
+The worker flushes before a dependent request, at 64 facts, around 64 KiB or at completion. The runtime streams bounded chunks into DDIR and applies backpressure. A frame is limited to 8 MiB. The relay permits up to 512 active grants, 262,144 worker facts, 262,144 projected facts and 64 MiB of projected payload per assignment. A single projected fact can contain up to 8 MiB. Oversized attempts fail. The SDK retains the live stack and at most 128 memoized reads and 128 compute answers per frame. Declaration bindings survive only until their declaring frame closes.
 
 ## The worker's core
 
-The [core](../packages/core/src/mz_workflows_core/invocation.py) is the part of a worker that is the same in every language. It is a state machine over the application, canonical JSON and protocol messages. It orders and batches facts, keeps the call stack, checks grants, remembers reads and answers, groups waits and decides how each call ends. It runs no user code and does no I/O.
+The [Rust core](../sdk-core/core/src/invocation.rs) is the part of a worker that is the same in every language. It is a state machine over the application, canonical JSON and protocol messages. It orders and batches facts, keeps the call stack, checks grants, remembers reads and answers, groups waits and decides how each call ends. It runs no user code and does no I/O.
 
-A binding calls a command for each request of the user's code. The command returns an [event](../packages/core/src/mz_workflows_core/events.py), or nothing if the runtime has to answer first. The binding then sends every staged batch and passes the reply back. [The Python binding](../src/mz_workflows/sdk/worker.py) owns the user's functions, types and policies, the greenlet that lets `ctx.read` wait, and the WebSocket. After an error or a cancellation it closes the core, so user code that unwinds cannot send anything more.
+For each request, the binding passes an [input](../sdk-core/proto/host.proto) to the core. The core returns the frames to send and the next operation for the binding. The binding sends the frames in order, then runs the indicated callback or waits for a reply. [The Python binding](../src/mz_workflows/sdk/worker.py) owns the user's functions, types and policies, the greenlet that lets `ctx.read` wait, and the WebSocket. After an error or a cancellation it closes the core, so user code that unwinds cannot send anything more.
 
 The core also owns each suspension. Once a call has to stop, the core accepts only the command that suspends it, for the original reason. User code that catches the exception of the binding cannot declare more work or return a result instead. An unknown outcome does not stop a call by itself, so user code can catch `EffectUnknown` and go on.
 
@@ -58,11 +96,11 @@ The worker chooses the keys and amounts. The relay can tell that a rule is well 
 
 [Staging](../packages/runtime/src/mz_workflows_runtime/ddp/program/intake.ddp) holds provisional rows by assignment. Trusted projections can expand one worker fact into several rows. The relay numbers those rows separately and checks the worker's final count. No batch needs a new Materialize timestamp. Only a finish can obtain a ticket for evaluation.
 
-After finish the pump reads a strict-serializable Materialize timestamp and waits for a new closed cut covering it. Replies receive tickets in arrival order within the cut. DDIR joins the assignment to its original owner, question and pin, including a compute selected for repair. It combines earlier batches with any facts arriving at the finish cut.
+After finish the runtime reads a strict-serializable Materialize timestamp and waits for a new closed cut covering it. Replies receive tickets in arrival order within the cut. DDIR joins the assignment to its original owner, question and pin, including a compute selected for repair. It combines earlier batches with any facts arriving at the finish cut.
 
 [Validation](../packages/runtime/src/mz_workflows_runtime/ddp/program/validation.ddp) checks sequence coverage, a single assigned root, caller and child links, ordered receipt uses, suspension and reversal order. Occurrence identity distinguishes repeated executions of the same question. When equivalent occurrences agree, the last completion supplies replacement evidence. DDIR supplies the implicit driver read. The [resolver](../packages/runtime/src/mz_workflows_runtime/ddp/program/resolver.ddp) and [graph](../packages/runtime/src/mz_workflows_runtime/ddp/program/graph.ddp) determine whether a valid completion still has authority.
 
-A stale assignment cannot settle a successor. An invalid stream cannot publish a partial decision. Completion clears staging even when a proposal loses. A protocol error, timeout or disconnection during an exchange stops the private runtime. Use a fresh installation for another experiment. This branch has no crash recovery or worker reconnection protocol.
+A stale assignment cannot settle a successor. An invalid stream cannot publish a partial decision. Completion clears staging even when a proposal loses. What a worker does wrong ends its connection and [nothing else](#when-a-worker-or-its-code-fails).
 
 ## Final returns
 
@@ -92,7 +130,7 @@ A saga can reverse its own successful forward commits after a refusal. The worke
 
 ## Observations and seals
 
-Observation identity includes the build, owner, observable, version and canonical arguments. The runtime computes this identity as an [ID](contracts.md#identity) in the namespace `observe`. The value is a list of those five texts in that order. Resource identity is an ID in the namespace `resource` of the list of action and key. The worker receives only the callable and arguments for provider execution. DDIR tracks expiry and compares consumed answers.
+Observation identity includes the owner, observable, version and canonical arguments. It leaves out the build, so new code can use the answers that are there. The runtime computes this identity as an [ID](contracts.md#identity) in the namespace `observe`. The value is a list of those four texts in that order. Resource identity is an ID in the namespace `resource` of the list of action and key. The worker receives only the callable and arguments for provider execution. DDIR tracks expiry and compares consumed answers.
 
 A step first checks for a seal at the pin. A sealed result resumes the workflow immediately. Otherwise the workflow suspends on the requested child. DDIR seals only a valid step with current authority and schedules the continuation. Ordinary calls remain reactive.
 
@@ -114,9 +152,28 @@ DDIR reserves the offer and usage bound when assigning service. The runtime requ
 | `skip` | Acknowledge the withdrawn request without a provider call or delivery record. |
 | `transfer` | Acknowledge promotion without a provider call. DDIR carries forward the original receipt and operation identity. |
 
-All three require a separately fenced settlement. Withdrawal after a send cannot erase the obligation to settle it. For external calls the worker echoes the operation ID and assignment. The runtime validates the receipt or definitive refusal and any reported usage. Omitted usage keeps the estimate. Explicit zero releases the reservation. There is no automatic resend.
+All three require a separately fenced settlement. Withdrawal after a send cannot erase the obligation to settle it. For external calls the worker echoes the operation ID and assignment. The runtime validates the receipt or definitive refusal and any reported usage. Omitted usage keeps the estimate. Explicit zero releases the reservation. Only an [idempotent](#when-a-worker-or-its-code-fails) action is ever sent again.
 
-`Outcome.unknown` says that an action may have happened, and why nobody knows. It frees the worker like any reply, and [doubts.ddp](../packages/runtime/src/mz_workflows_runtime/ddp/program/doubts.ddp) keeps the resource closed. Its evidence is the operation ID with the suffix `:unknown`, so settling the operation under its own ID reruns the reader. `Frame.inquire` carries the original `Act` to a lookup handler. A row in `mw.settlements` has the same effect. The first answer wins, and a person goes before a lookup in the same cut. An unknown or retryable outcome of an observable stops the experiment, and so does a retryable outcome of an action.
+`Outcome.unknown` says that an action may have happened, and why nobody knows. It frees the worker like any reply, and [doubts.ddp](../packages/runtime/src/mz_workflows_runtime/ddp/program/doubts.ddp) keeps the resource closed. Its evidence is the operation ID with the suffix `:unknown`, so settling the operation under its own ID reruns the reader. `Frame.inquire` carries the original `Act` to a lookup handler. A row in `mw.settlements` has the same effect. The first answer wins, and a person goes before a lookup in the same cut. A refusal by a person does not count while a repeat of an [idempotent](#when-a-worker-or-its-code-fails) action is under way, because the repeat can still take effect.
+
+## When a worker or its code fails
+
+[failures.ddp](../packages/runtime/src/mz_workflows_runtime/ddp/program/failures.ddp) decides what follows a failure. The other rows go on in every case.
+
+| What goes wrong | What the engine does |
+| --- | --- |
+| Workflow code raises an error | The call ends with `End.failure`, which holds the type and place of the error and never its message. Its reads stay evidence, so a change to one of them runs it again |
+| The worker is lost during an evaluation | Another worker runs it after a second, and after the next loss in 10 seconds. The third in a row parks it until one of the rows it read changes, and for at least 100 seconds |
+| The worker is lost before a call was sent | The job goes back as it came |
+| The worker is lost after an action was sent | The outcome is unknown, unless the action is idempotent |
+| An observable has no usable answer, or anything says `Outcome.retryable` | The engine asks again after 1 second and after 10. The third time parks it |
+| An undo is refused | The hold stays and nothing is sent |
+
+A worker is **lost** when its connection closes, when it breaks the protocol or when its time is up. The time counts in the timestamps of Materialize, from the assignment of an evaluation and from the send of a call. It is `--timeout` for an evaluation, and at least 5 seconds more than the declared timeout for a call. The runtime closes the connection of a lost worker, and nothing that it still sends counts. A finished reply that contradicts itself also counts as a loss, but its worker stays connected. A worker process that runs on can still finish a provider call, which is why the outcome is unknown.
+
+**Idempotent actions.** An action with `Provider.idempotent` goes out again under the same operation ID until there is a definitive answer. The first pause is as long as the doubt has lasted, at least a second, and at most 5 minutes. So the service must decide each operation once and repeat that answer, whether it was a receipt or a refusal. [Repeat](../formal/spec/Repeat.tla) shows what goes wrong otherwise.
+
+`mw.failures` lists everything that is parked. A row in `mw.retries` asks for one more try of a workflow row. It forgets the failures from before that moment, and a new failure needs a new row.
 
 ## Maintenance
 

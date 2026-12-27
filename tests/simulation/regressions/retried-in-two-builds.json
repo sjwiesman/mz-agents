@@ -1,0 +1,67 @@
+{
+ "edits": [
+  {
+   "at": 0,
+   "table": "app.prices",
+   "key": "a",
+   "row": {
+    "cents": -1
+   }
+  },
+  {
+   "at": 0,
+   "table": "app.orders",
+   "key": "o2",
+   "row": {
+    "kind": "price",
+    "sku": "a",
+    "units": 2
+   }
+  },
+  {
+   "at": 500,
+   "table": "app.prices",
+   "key": "a",
+   "row": {
+    "cents": 2
+   }
+  }
+ ],
+ "workers": [
+  {
+   "at": 0,
+   "code": 1,
+   "build": 1
+  },
+  {
+   "at": 0,
+   "code": 2,
+   "build": 2
+  }
+ ],
+ "faults": [],
+ "moods": [
+  {
+   "site": "fulfil",
+   "key": "o2",
+   "how": "raise",
+   "times": 2,
+   "code": 2
+  }
+ ],
+ "switches": [
+  {
+   "at": 480,
+   "build": 2,
+   "ahead": 0
+  }
+ ],
+ "slots": 1,
+ "jitter": 0,
+ "restart": 50,
+ "calm": 1000,
+ "clerk": 100,
+ "batch": 128,
+ "tick": 100,
+ "note": "progress: a person gave up on a row that failed in two builds for different reasons"
+}

@@ -231,6 +231,8 @@ def _action(action: pb.Action, names: Names):
             check_schema(action.provider.receipt)
             _number(action.provider.timeout_ms, 1)
             _number(action.provider.lookup_ms)
+            if action.provider.idempotent and action.provider.lookup_ms:
+                raise ContractError("an idempotent action is sent again, so it needs no lookup")
             _rules(action.provider, call=True)
         case "allocation":
             if not action.allocation.HasField("rules"):

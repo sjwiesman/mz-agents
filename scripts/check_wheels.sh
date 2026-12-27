@@ -17,18 +17,16 @@ check() {
 
 version=3.13
 check contracts mz_workflows_contracts
-check core mz_workflows_contracts mz_workflows_core
 check runtime mz_workflows_contracts mz_workflows_runtime
-check native mz_workflows_contracts mz_sdk_python
+check native mz_workflows_contracts mz_workflows_host
 # The same abi3 wheel must run on each interpreter.
 for version in ${SDK_PYTHONS:-3.13}; do
-  check sdk mz_workflows_contracts mz_sdk_python mz_workflows
+  check sdk mz_workflows_contracts mz_workflows_host mz_workflows
 done
 
 # If requested, keep an installed SDK for comparison with the Java consumers.
 if [[ -n ${PYTHON_CONSUMER:-} ]]; then
   mkdir "$PYTHON_CONSUMER"
   uv venv --python 3.13 "$PYTHON_CONSUMER"
-  uv pip install --python "$PYTHON_CONSUMER/bin/python" "$dist"/{mz_workflows_contracts,mz_sdk_python,mz_workflows}-*.whl
-  cp -R sdk-core/python/example "$PYTHON_CONSUMER/"
+  uv pip install --python "$PYTHON_CONSUMER/bin/python" "$dist"/{mz_workflows_contracts,mz_workflows_host,mz_workflows}-*.whl
 fi

@@ -3,12 +3,14 @@
 import json
 from typing import Any
 
+from google.protobuf.json_format import MessageToDict
 from pydantic import BaseModel
 
 from mz_workflows import App, Continue, Ctx, Iteration, Saga
 from mz_workflows.agents.testing import Scripted
 from mz_workflows_contracts import decode_application
-from tests.conformance.replay import fixture, result
+from mz_workflows_contracts.application_pb2 import Application
+from tests.conformance import fixture
 
 # The fields that hold a schema.
 SCHEMAS = {"row", "args", "result", "target", "receipt"}
@@ -97,9 +99,13 @@ def selected(settings: str) -> dict[str, Any]:
     }
 
 
-def test_generated_declarations():
-    found = concise(result(decode_application(application().build_artifact())))
+def check_declarations(built: Application) -> None:
+    found = concise(MessageToDict(built, preserving_proto_field_name=True))
     for function in found["functions"]:
         if "settings" in function:
             function["settings"] = selected(function["settings"])
     assert found == fixture("generated")
+
+
+def test_generated_declarations():
+    check_declarations(decode_application(application().build_artifact()))

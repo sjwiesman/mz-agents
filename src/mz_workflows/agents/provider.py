@@ -11,11 +11,10 @@ reason or a status, and the usage.
 
 from typing import Any
 
-from mz_sdk_python.planning import Plan, PlanError
-
 from mz_workflows.agents.model import Reply, Request
 from mz_workflows.sdk.policy import Measured, ObservationFailed
 from mz_workflows_contracts import ContractError
+from mz_workflows_host.planning import Plan, PlanError
 
 
 class ProviderTurn:

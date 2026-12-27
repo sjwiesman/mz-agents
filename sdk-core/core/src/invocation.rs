@@ -19,20 +19,22 @@ use alloc::{
 use crate::application::Application;
 use crate::batch::Batches;
 use crate::proto::mz_workflows::host::{
-    AwaitReply, Call, Complete, Idle, Read, Resume, Run, Sleep, Unwind, closed, output::Transfer,
-    rejected,
+    AwaitReply, Call, Complete, Fail, Idle, Read, Resume, Run, Sleep, Unwind, closed,
+    output::Transfer, rejected,
 };
 use crate::proto::mz_workflows_contracts::protocol::{
     End, Fetch, Found, Invoke, Lookup, Reference, Values, end::Outcome, fact::Site, frame::Message,
 };
 use crate::proto::mz_workflows_contracts::{Function, function::Kind};
-use crate::{Error, inactive, not_granted, protocol_error, unexpected};
-use effects::{Group, Handle, Policy};
+use crate::{Error, inactive, invalid, not_granted, protocol_error, unexpected};
+use effects::{Group, Handle, Policy, Then};
 use tools::Tool;
 
 /// How many further calls one invocation runs. The engine starts a later invocation at the next one.
 const BUDGET: u32 = 128;
 const MEMO: usize = 128;
+/// In characters.
+const MAX_REASON: usize = 1000;
 
 /// The most recent answers by source and key, or by function and arguments. The oldest goes first,
 /// and asking for it again is only slower.
@@ -274,6 +276,26 @@ impl Invocation {
             return Err(unexpected("the callback has seen no unknown outcome"));
         }
         self.end(Outcome::Paused(true))
+    }
+
+    /// End a call whose code raised an error. A policy runs on behalf of the call that waits for it, so
+    /// that call then has to unwind. A decision has already returned when its policy runs.
+    pub fn fail(&mut self, fail: Fail) -> Result<Transfer, Error> {
+        if fail.reason.is_empty() {
+            return Err(invalid("a failure needs a reason"));
+        }
+        let outcome = Outcome::Failure(fail.reason.chars().take(MAX_REASON).collect());
+        match self.policy.take_if(|policy| policy.token == fail.token) {
+            Some(Policy {
+                then: Then::Decide(_),
+                ..
+            }) => self.end(outcome),
+            Some(_) => Ok(top(&mut self.stack).stop(outcome)),
+            None => {
+                self.running(fail.token)?;
+                self.end(outcome)
+            }
+        }
     }
 
     pub fn unwound(&mut self, token: i64) -> Result<Transfer, Error> {

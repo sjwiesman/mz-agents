@@ -3,7 +3,6 @@
 from dataclasses import replace
 from datetime import timedelta
 from random import Random
-from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import BaseModel
@@ -12,10 +11,10 @@ from mz_workflows import App, Ctx, Live, require, wait_for
 from mz_workflows.sdk.rules import Pool
 from mz_workflows_contracts.application import MAX_NUMBER
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
-from mz_workflows_runtime.bridge import publish
+from mz_workflows_runtime.bridge import mirror_rows
 from mz_workflows_runtime.codec import Update
-from mz_workflows_runtime.deployment import load as load_artifact
 from mz_workflows_runtime.evidence import Policy
+from mz_workflows_runtime.registry import load as load_artifact
 from mz_workflows_runtime.rules import UNIT, account
 from tests.rules import allocation_policy, request as supplied
 
@@ -533,7 +532,7 @@ def test_a_pool_and_a_live_field_can_share_a_name():
 async def published(desk):
     """The reasons to wait, once the mirror has accepted them."""
     rows = await desk.db.peek("waiting", desk.db.epoch)
-    await publish(AsyncMock(), desk.db.epoch, {"waiting": [replace(row, time=desk.db.epoch) for row in rows]})
+    mirror_rows(desk.db.epoch, {"waiting": [replace(row, time=desk.db.epoch) for row in rows]})
     return await desk.why()
 
 

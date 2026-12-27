@@ -7,9 +7,11 @@ import pytest
 
 from mz_workflows import App, Ctx, Stop
 from mz_workflows_runtime.codec import Update
-from mz_workflows_runtime.deployment import registration
 from mz_workflows_runtime.engine import INPUTS, program
+from mz_workflows_runtime.inputs import NodeInput
+from mz_workflows_runtime.registration import registration
 from mz_workflows_runtime.server import pulse, server
+from tests.ddir.programs import serving
 from tests.protocol.test_contract import Row
 
 PROBE = (
@@ -27,8 +29,8 @@ async def rejected(relay):
     async with server(PROBE, INPUTS) as db:
         await db.advance(
             [
-                *registration(relay.deployed),
-                ("slots", Update(1)),
+                *registration(relay.deployed, "test", 30),
+                ("workers", Update(1, relay.deployed.fingerprint)),
                 ("rows", Update((driver.name, job.owner[1]), job.args)),
             ]
         )
@@ -59,9 +61,9 @@ def example():
     rows = [
         ("link", "", (0, "1", 0)),
         ("read", "1", (0, "prices", "West", "4", 0)),
-        ("end", "1", (("price", '["West"]'), ("4", 0, 0), 1, 0)),
+        ("end", "1", (("price", '["West"]'), NodeInput("4", 0, 0), 1, 0)),
         ("link", "", (1, "1", 0)),
-        ("end", "", (("quote", ""), ("8", 0, 0), 2, 0)),
+        ("end", "", (("quote", ""), NodeInput("8", 0, 0), 2, 0)),
     ]
     return [(name, Update((1, 10), (i, h, v))) for i, (name, h, v) in enumerate(rows, 1)]
 
@@ -70,7 +72,7 @@ async def start(db):
     await db.advance(
         [
             ("bindings", Update("orders", ("quote", "@quote"))),
-            ("slots", Update(1)),
+            *serving("quote", "price"),
             ("rows", Update(("orders", "A"), "1")),
             ("rows", Update(("prices", "West"), "4")),
         ],
@@ -120,17 +122,17 @@ def test_bad_stream(damage):
             case "cycle":
                 rows[0] = ("link", Update((1, 10), (1, "", (0, "", 0))))
             case "orphan":
-                rows.append(("end", Update((1, 10), (6, "x", (("unused", "[]"), ("1", 0, 0), 0, 0)))))
+                rows.append(("end", Update((1, 10), (6, "x", (("unused", "[]"), NodeInput("1", 0, 0), 0, 0)))))
             case "wrong root":
-                rows[-1] = ("end", Update((1, 10), (5, "", (("other", ""), ("8", 0, 0), 2, 0))))
+                rows[-1] = ("end", Update((1, 10), (5, "", (("other", ""), NodeInput("8", 0, 0), 2, 0))))
             case "forged":
                 rows[3] = ("link", Update((1, 10), (4, "", (1, "fake", 0))))
             case "read":
                 rows[3] = ("reread", Update((1, 10), (4, "", (1, 0))))
             case "conflict":
                 rows[3] = ("link", Update((1, 10), (4, "", (1, "2", 1))))
-                rows.insert(4, ("end", Update((1, 10), (5, "2", (("price", '["West"]'), ("5", 0, 0), 0, 0)))))
-                rows[-1] = ("end", Update((1, 10), (6, "", (("quote", ""), ("8", 0, 0), 2, 0))))
+                rows.insert(4, ("end", Update((1, 10), (5, "2", (("price", '["West"]'), NodeInput("5", 0, 0), 0, 0)))))
+                rows[-1] = ("end", Update((1, 10), (6, "", (("quote", ""), NodeInput("8", 0, 0), 2, 0))))
         async with server(PROBE, INPUTS) as db:
             await start(db)
             await db.stage(rows)
@@ -138,10 +140,13 @@ def test_bad_stream(damage):
             assert await db.peek("invalid", 12) == [Update(1)]
             assert not await db.peek("live", 12)
             assert not await db.peek("edges_at", 12)
-            # Rejection releases the only slot. The retry gets a new read pin.
-            assert await db.peek("evaluate", 12) == [Update((1, 12), (("quote", "A"), ("quote", "1")))]
-            await db.advance()
-            assert not await db.peek("pending_rows", 13)
+            # Rejection releases the only slot. The retry comes after a second and gets a new read pin.
+            assert not await db.peek("evaluate", 12)
+            await db.advance([], 1011)
+            assert not await db.peek("pending_rows", 1011)
+            assert not await db.peek("evaluate", 1011)
+            await db.advance([], 1012)
+            assert await db.peek("evaluate", 1012) == [Update((1, 1012), (("quote", "A"), ("quote", "1")))]
 
     asyncio.run(run())
 
@@ -162,7 +167,6 @@ def test_blocked_final_cannot_supply_a_result():
         )
         await relay.stream.batch(pb.Batch(first=2, facts=[pb.Fact(end=pb.End(final=pb.Final(result="[]")))]))
         await relay.stream.finish(pb.Finish(count=2))
-        relay.rows = relay.events.get_nowait().rows
         await rejected(relay)
 
     asyncio.run(run())
@@ -260,7 +264,6 @@ def test_reject_skipping_an_earned_inverse():
         await relay.exchange(pb.Batch(first=7, facts=[pb.Fact(compensate=1), pb.Fact(fetch=fetch)]))
         await relay.exchange(pb.Batch(first=9, facts=[pb.Fact(end=pb.End(suspended=True))]))
         await relay.stream.finish(pb.Finish(count=9))
-        relay.rows = relay.events.get_nowait().rows
         await rejected(relay)
 
     asyncio.run(run())
@@ -293,15 +296,14 @@ def test_a_pause_needs_an_unknown_outcome(outcome):
         await relay.exchange(pb.Batch(first=1, facts=facts))
         await relay.exchange(pb.Batch(first=3, facts=[pb.Fact(end=pb.End(paused=True))]))
         await relay.stream.finish(pb.Finish(count=3))
-        relay.rows = relay.events.get_nowait().rows
         if outcome == 0:
             await rejected(relay)
             return
         async with server(PROBE, INPUTS) as db:
             await db.advance(
                 [
-                    *registration(relay.deployed),
-                    ("slots", Update(1)),
+                    *registration(relay.deployed, "test", 30),
+                    ("workers", Update(1, relay.deployed.fingerprint)),
                     ("rows", Update(("app.orders", "a"), '{"qty":1}')),
                 ]
             )
@@ -338,7 +340,11 @@ def test_step_deadline_survives_staging():
             job = pb.Invoke(fn="timed_quote", owner="timed_quote:a", args='{"qty":50}')
             relay = Relay(app, job, db=db)
             await db.advance(
-                [*registration(relay.deployed), ("slots", Update(1)), ("rows", Update(("app.orders", "a"), job.args))]
+                [
+                    *registration(relay.deployed, "test", 30),
+                    ("workers", Update(1, relay.deployed.fingerprint)),
+                    ("rows", Update(("app.orders", "a"), job.args)),
+                ]
             )
             finish = await relay.run()
             await db.stage(relay.rows)
@@ -363,14 +369,14 @@ def test_authorization_stream(withdraw):
                 [
                     ("bindings", Update("orders", ("quote", "@quote"))),
                     ("rows", Update(driver, "4")),
-                    ("slots", Update(1)),
+                    *serving("quote"),
                     ("capabilities", Update((0, "hold"), (1, -1))),
                 ]
             )
             await db.stage(
                 [
                     ("intent", Update((1, 1), (1, "", (0, "stock", (1, "hold", "A", "4", 10), 0, "", 0)))),
-                    ("end", Update((1, 1), (2, "", (("quote", ""), ("4", 0, 0), 1, 0)))),
+                    ("end", Update((1, 1), (2, "", (("quote", ""), NodeInput("4", 0, 0), 1, 0)))),
                 ]
             )
             await db.advance(pulse("finish", (1, 1), (1, 2), 2))

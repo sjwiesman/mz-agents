@@ -1,16 +1,17 @@
 """Source progress closes sparse DDIR time, including autonomous assignments."""
 
 import asyncio
-from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import BaseModel
 
 from mz_workflows import App, Live
+from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_runtime.bridge import Cut
 from mz_workflows_runtime.codec import Update
-from mz_workflows_runtime.engine import closed_batches, output_batches
+from mz_workflows_runtime.engine import Replies, output_batches
 from mz_workflows_runtime.inputs import Slot
+from mz_workflows_runtime.journal import Idle
 from mz_workflows_runtime.server import Tail, pulse, server
 from tests.ddir.programs import INPUTS, program
 
@@ -22,36 +23,73 @@ class Item(BaseModel):
 
 
 def test_reply_fences():
-    async def run():
-        mirror = AsyncMock()
-        mirror.execute.return_value.fetchall.side_effect = [[("105",)], [("115",)], [("115",)]]
-        events = asyncio.Queue()
-        slot = Slot(1, asyncio.Queue())
-        first, second, third = [asyncio.get_running_loop().create_future() for _ in range(3)]
-        changed = Cut(105, [("rows", Update(("price", "West"), "5"))])
-        for event in (
-            slot,
-            Cut(100, []),
-            first,
-            second,
-            Cut(100, []),
-            Cut(104, []),
-            changed,
-            Cut(120, []),
-            third,
-            Cut(120, []),
-            Cut(121, []),
-        ):
-            events.put_nowait(event)
-        batches = closed_batches(mirror, events, AsyncMock())
-        assert await anext(batches) == (Cut(100, []), [slot])
-        assert await anext(batches) == (Cut(104, []), [])
-        assert await anext(batches) == (changed, [first])
-        assert await anext(batches) == (Cut(120, []), [second])
-        assert await anext(batches) == (Cut(121, []), [third])
-        await batches.aclose()
+    """A reply counts in the first cut that covers its fence, in the order of arrival."""
+    replies = Replies()
+    slot, first, second, third = Slot(1, "v1"), Idle(1), Idle(2), Idle(3)
+    changed = Cut(105, [("rows", Update(("price", "West"), "5"))])
+    assert replies.add(slot) is None
+    replies.cut(Cut(100, []))
+    assert replies.ready(busy=False) == (Cut(100, []), [slot])
+    assert [replies.add(first), replies.add(second)] == [1, 2]
+    for cut in (Cut(100, []), Cut(104, []), changed, Cut(120, [])):
+        replies.cut(cut)
+    # Every one of these cuts could cover a fence that has no answer yet.
+    assert replies.ready(busy=False) is None
+    replies.fence(1, 105)
+    assert replies.ready(busy=False) is None
+    replies.fence(2, 115)
+    assert replies.ready(busy=False) == (Cut(104, []), [])
+    # The third reply arrives while cuts still wait. They do not wait for its fence.
+    assert replies.add(third) == 3
+    assert replies.ready(busy=False) == (changed, [first])
+    assert replies.ready(busy=False) == (Cut(120, []), [second])
+    assert replies.ready(busy=False) is None
+    replies.fence(3, 115)
+    for cut in (Cut(120, []), Cut(121, [])):
+        replies.cut(cut)
+    assert replies.ready(busy=False) == (Cut(121, []), [third])
+    replies.cut(Cut(121, []))
+    assert replies.ready(busy=False) is None
+    replies.cut(Cut(121, changed.rows))
+    with pytest.raises(ProtocolError, match="closed timestamp"):
+        replies.ready(busy=False)
+    for through in (3, 5):
+        with pytest.raises(ProtocolError, match="fence"):
+            replies.fence(through, 130)
 
-    asyncio.run(run())
+
+def test_an_empty_cut_waits_for_a_busy_worker():
+    """Without this the reply would wait until Materialize reports progress again, up to a second later."""
+    replies = Replies()
+    reply = Idle(1)
+    replies.cut(Cut(100, []))
+    assert replies.ready(busy=True) is None
+    replies.add(reply)
+    replies.fence(1, 100)
+    assert replies.ready(busy=True) == (Cut(100, []), [reply])
+    # A newer cut closes the one that waits. A timer in the dataflow could be due.
+    replies.cut(Cut(101, []))
+    assert replies.ready(busy=True) is None
+    replies.cut(Cut(102, []))
+    assert replies.ready(busy=True) == (Cut(101, []), [])
+    assert replies.ready(busy=True) is None
+    # Nothing holds back a cut that brings rows, or one without a worker to wait for.
+    changed = Cut(103, [("rows", Update(("price", "West"), "5"))])
+    replies.cut(changed)
+    assert replies.ready(busy=True) == (Cut(102, []), [])
+    assert replies.ready(busy=True) == (changed, [])
+    replies.cut(Cut(104, []))
+    assert replies.ready(busy=False) == (Cut(104, []), [])
+
+
+def test_one_fence_answers_several_replies():
+    replies = Replies()
+    assert [replies.add(Idle(n)) for n in (1, 2, 3)] == [1, 2, 3]
+    replies.fence(3, 50)
+    replies.cut(Cut(49, []))
+    replies.cut(Cut(50, []))
+    assert replies.ready(busy=False) == (Cut(49, []), [])
+    assert replies.ready(busy=False) == (Cut(50, []), [Idle(1), Idle(2), Idle(3)])
 
 
 def test_deadlines_inside_a_frontier_jump():
@@ -74,7 +112,7 @@ def test_deadlines_inside_a_frontier_jump():
                 due = start + (500 if owner[1] == "a" else 900)
                 changes.extend(pulse("done", job.key, (), reply))
                 changes.extend(pulse("replies", ticket, owner, reply))
-                changes.extend(pulse("returns", ticket, (("quote", ""), ("", due, 0)), reply))
+                changes.extend(pulse("returns", ticket, (("quote", ""), ("", due, 0, "")), reply))
             await db.advance(changes, reply)
             assert not [r for r in assignments.drain(reply) if r.diff > 0]
 

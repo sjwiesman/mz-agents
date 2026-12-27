@@ -75,7 +75,7 @@ def commands(java_classpath: str) -> dict[str, list[str]]:
     python = [sys.executable, str(HERE / "client.py")]
     return {
         "rust": [str(RELEASE / "examples" / "replay")],
-        "pyo3": [*python, "pyo3", str(RELEASE / f"libmz_sdk_python.{SUFFIX}")],
+        "pyo3": [*python, "pyo3", str(RELEASE / f"libmz_workflows_host.{SUFFIX}")],
         "ctypes": [*python, "ctypes", ffi],
         "java": [
             "java",

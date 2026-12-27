@@ -23,7 +23,6 @@ import threading
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from importlib import import_module
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +30,6 @@ import pytest
 from conftest import NATIVE, Native
 from google.protobuf.json_format import ParseDict
 from google.protobuf.message import Message
-from mz_sdk_python import _native
 from test_decisions import application as deciding
 from test_expansion import described
 from test_plans import cases
@@ -39,6 +37,7 @@ from test_plans import cases
 from mz_workflows_contracts import application_pb2 as app_pb, encode_application
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.rules_pb2 import Rules
+from mz_workflows_host import _native, host_pb2
 from tests.contracts.test_contracts import RULES
 from tests.contracts.vectors import application as shop
 
@@ -252,7 +251,8 @@ class Walk:
         elif frame.HasField("finish"):
             assert frame.finish.count == self.facts
         else:
-            assert frame.WhichOneof("message") in ("outcome", "failure")
+            allowed = ("outcome", "failure") if self.last_token else ("hello",)
+            assert frame.WhichOneof("message") in allowed
 
     def refuse(self, message: Any) -> None:
         output = self.send(message)
@@ -266,6 +266,8 @@ class Walk:
             lambda: rng.choice((b"", b"\xff", b"\x0a\x05a", b"\xfa\x3f\x00")),
             lambda: self.operation(self.any_operation(), self.stale_token()),
         ]
+        if self.last_token:
+            choices.append(self.introduction)
         if self.turn not in ("idle", "await_reply"):
             choices.append(lambda: self.receive(invoke=pb.Invoke(owner="total:A", fn="total", args="{}")))
         if self.turn in RUNNING:
@@ -273,7 +275,9 @@ class Walk:
             choices += [lambda: self.operation(rng.choice(wrong), self.token), self.foreign_handle]
         elif self.turn in ("unwind", "policy", "provider"):
             own = {"unwind": "unwound", "policy": "policy_result", "provider": "provider_result"}[self.turn]
-            choices.append(lambda: self.operation(self.any_operation(but=own), self.token))
+            # The rules of a policy can raise an error, like the code of a function.
+            also = "fail" if self.turn == "policy" else ""
+            choices.append(lambda: self.operation(self.any_operation(own, also), self.token))
         return rng.choice(choices)()
 
     def stale_token(self) -> int:
@@ -301,21 +305,30 @@ class Walk:
     # Inputs that fit the state
 
     def valid(self) -> Any:
+        rng = self.rng
         match self.turn:
+            case "idle" if not self.last_token and rng.random() < 0.3:
+                return self.introduction()
             case "idle":
                 return self.assignment()
             case "await_reply":
                 return self.reply()
             case "unwind":
                 return self.operation("unwound", self.token)
+            case "policy" if rng.random() < 0.1:
+                return self.operation("fail", self.token)
             case "policy" | "provider":
                 return self.operation(f"{self.turn}_result", self.token)
             case _:
-                return self.operation(self.any_operation(but="unwound"), self.token)
+                return self.operation(self.any_operation("unwound"), self.token)
 
     def receive(self, **message: Any) -> Any:
         assignment = pb.AssignmentId(slot=1, epoch=self.epoch)
         return self.host.Input(frame=pb.Frame(assignment=assignment, **message).SerializeToString())
+
+    def introduction(self) -> Any:
+        """Valid until the first assignment, and any number of times."""
+        return self.host.Input(introduce=dict(language=self.rng.choice(("", "python")), code="c"))
 
     def assignment(self) -> Any:
         rng = self.rng
@@ -356,11 +369,11 @@ class Walk:
         known = [pb.Answer(result=RECEIPT, acquired=True)] * 5
         return self.rng.choice([*known, pb.Answer(refusal="full"), pb.Answer(unknown="lost"), pb.Answer()])
 
-    def any_operation(self, but: str = "") -> str:
+    def any_operation(self, *but: str) -> str:
         """Only a sender with control may use one, and the function may still lack the grant."""
-        names = "read call declare declare observe wait wait inspect compensate compensate complete pause"
+        names = "read call declare declare observe wait wait inspect compensate compensate complete pause fail"
         names += " clock sleep decide enter_tool leave_tool unwound"
-        return self.rng.choice([name for name in names.split() if name != but])
+        return self.rng.choice([name for name in names.split() if name not in but])
 
     def operation(self, name: str, token: int) -> Any:
         rng = self.rng
@@ -385,6 +398,8 @@ class Walk:
                 fields = dict(handle=rng.choice(mine))
             case "complete":
                 fields = dict(result=rng.choice(("4", RECEIPT, "null")))
+            case "fail":
+                fields = dict(reason=rng.choice(("KeyError", "")))
             case "sleep":
                 fields = dict(deadline_ms=rng.choice((0, self.epoch, 10**9)))
             case "decide":
@@ -428,9 +443,8 @@ def test_hostile_sessions(host, adapters):
         assert expected <= seen, sorted(expected - seen)
 
 
-def corpus(host: Any, native: Any) -> dict[str, list[Any]]:
+def corpus(native: Any) -> dict[str, list[Any]]:
     """Valid requests to each stateless function, and artifacts to open."""
-    expansion = import_module("mz_workflows_host.expansion_pb2")
     applications = [shop(), app_pb.Application.FromString(application())]
     logical = [ParseDict(data, Rules()) for data in RULES["valid"].values()]
     plans = []
@@ -441,13 +455,13 @@ def corpus(host: Any, native: Any) -> dict[str, list[Any]]:
             event = {name: value for name, value in step.items() if name not in ("gives", "error")}
             plans.append(dict(machine=machine, state=state, event=event))
             state = json.loads(native.plan(json.dumps(plans[-1]).encode())).get("state", state)
-    return dict(build=applications, open=applications, expand=[described(expansion)], rules=logical, plan=plans)
+    return dict(build=applications, open=applications, expand=[described()], rules=logical, plan=plans)
 
 
 def damaged_requests(host: Any, native: Any) -> Iterator[tuple[int, str, bytes]]:
     """Each case damages one request to every function, in its bytes or in its structure."""
     artifact = encode_application(shop())
-    requests = corpus(host, native)
+    requests = corpus(native)
     for seed in seeds():
         rng = random.Random(seed)
         for name, valid in requests.items():
@@ -581,7 +595,6 @@ def test_a_closed_session_of_the_extension_is_safe_to_use():
 
 def record(path: Path) -> None:
     """Write every call as the first letter of its name, two lengths, the input and the expected output."""
-    host = import_module("mz_workflows_host.host_pb2")
     native, artifact = Native(NATIVE), application()
 
     with path.open("wb") as out:
@@ -589,7 +602,7 @@ def record(path: Path) -> None:
         def write(name: str, data: bytes, output: bytes) -> None:
             out.write(struct.pack("<cII", name[0].encode(), len(data), len(output)) + data + output)
 
-        for _, name, data in damaged_requests(host, native):
+        for _, name, data in damaged_requests(host_pb2, native):
             if name == "open":
                 session, output = native.open(data)
                 native.close(session)
@@ -598,7 +611,7 @@ def record(path: Path) -> None:
             else:
                 write(name, data, getattr(native, name)(data))
         for seed in seeds():
-            walk = Walk(host, [native], artifact, seed)
+            walk = Walk(host_pb2, [native], artifact, seed)
             walk.run()
             write("open", artifact, walk.opened)
             for data, output in walk.log:

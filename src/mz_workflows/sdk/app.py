@@ -22,7 +22,6 @@ from typing import (
     overload,
 )
 
-from mz_sdk_python import values
 from pydantic import BaseModel, TypeAdapter
 
 from mz_workflows.sdk.policy import NO_RULES, Measured, Observable, Place, RuleSet, integer, milliseconds, receipt_type
@@ -30,10 +29,9 @@ from mz_workflows.sdk.rules import Counter, Pool, Row, Rule, logical, sources
 from mz_workflows.sdk.schemas import identity, plain, wire
 from mz_workflows_contracts import dumps
 from mz_workflows_contracts.protocol.session import ProtocolError
+from mz_workflows_host import values
 
 if TYPE_CHECKING:
-    from mz_sdk_python.protocol import expansion_pb2
-
     from mz_workflows.agents import Adapter, Agent, Limits, Model, Run, Tool, Turn
     from mz_workflows.sdk.export import Bindings
     from mz_workflows.sdk.loops import Iteration, Loop
@@ -41,6 +39,7 @@ if TYPE_CHECKING:
     from mz_workflows_contracts.application_pb2 import Application
     from mz_workflows_contracts.rules_pb2 import Rules
     from mz_workflows_contracts.schema_pb2 import Identity
+    from mz_workflows_host import expansion_pb2
 
 DEFAULT_TIMEOUT = timedelta(seconds=10)
 
@@ -106,7 +105,7 @@ class EffectFailed(Exception):
     """An action or allocation was refused, and nothing happened.
 
     An await of ctx.maintain or ctx.commit raises it. Catch it and return a result, because an
-    exception that leaves a workflow stops the runtime. The message says why. A commit is refused for
+    exception that leaves a workflow ends the run without one. The message says why. A commit is refused for
     good. A hold that a rule refused is tried again when the numbers change.
 
     Raise it in an action handler if the service refused. Do not raise it after a timeout, because
@@ -186,6 +185,7 @@ class Action[T, R]:
     compensator: Callable | None = None
     finder: Callable | None = None
     lookup_ms: int = 0
+    idempotent: bool = False
     inverse_of: Action | None = None
     applied_by: Action | None = None
     # The key as the specification has it.
@@ -272,6 +272,8 @@ class Action[T, R]:
         wait = milliseconds(every, minimum=1)
 
         def register(body):
+            if self.idempotent:
+                raise ValueError("an idempotent action is sent again, so it needs no lookup")
             self._attach("finder", body)
             self.lookup_ms = wait
             return body
@@ -459,8 +461,9 @@ class App:
     depend on through other functions is checked by build_artifact, and so before a worker starts.
 
     Args:
-        build: Names this version. Change it whenever code or configuration changes, and install the
-            app again. The build is part of the artifact, and a worker must match the installed one.
+        build: Names this version. Change it whenever code or configuration changes, and deploy the
+            app again. The build is part of the artifact. The runtime refuses a worker whose artifact is not
+            deployed, or whose handlers differ from those of the first worker with the same build.
     """
 
     def __init__(self, build: str):
@@ -730,8 +733,8 @@ class App:
         The handler runs in a worker. It takes and returns typed values.
 
         - Raise ObservationFailed if the service has no answer to give. The caller can catch it.
-        - Any other exception, or a timeout, stops the runtime. Retry inside the handler if that can
-          help.
+        - After any other exception or a timeout the engine asks again after a pause, three times in all.
+          The workflow waits, and mw.failures then lists the question.
 
         Args:
             version: Part of every question. Change it to ask them all again.
@@ -785,6 +788,7 @@ class App:
         timeout: timedelta = DEFAULT_TIMEOUT,
         rules: Callable[..., Iterable[Rule]] | None = None,
         place: Place | None = None,
+        idempotent: bool = False,
     ):
         """Register a call to a service that changes something. Use app.allocation if only the engine's own
         numbers change, and app.observable for a call that only reads.
@@ -809,6 +813,7 @@ class App:
         - After a timeout or any other exception nobody knows whether it happened. Do not turn those into
           EffectFailed. The engine sends nothing more for this key until a lookup handler or a person
           finds out. A person adds a row to mw.settlements.
+        - The same goes for a worker that dies during the call.
 
         Args:
             key: Names what the call changes, across all workflows. It is a field of the target, a tuple
@@ -818,6 +823,10 @@ class App:
             rules: Takes the target and yields rules. The call waits while a pool is short or a wait_for
                 fails. A failed require refuses it before anything is sent.
             place: Its place in line while it waits.
+            idempotent: The service does the work once, however often it gets the same ctx.id, and
+                answers each time with the same receipt. The engine then sends the request again when
+                nobody knows whether it happened, so it needs no lookup handler. This includes update, undo
+                and compensate. If the service does not keep that promise, the work happens twice.
         """
         policy = RuleSet.of(rules, place)
         timeout_ms = milliseconds(timeout, minimum=1)
@@ -837,6 +846,7 @@ class App:
                 timeout_ms,
                 policy,
                 (targets[0], receipt),
+                idempotent=idempotent,
             )
             self.actions[name] = action
             return action
@@ -863,6 +873,10 @@ class App:
         The function runs when a row appears and again when something it read changes. Each run says
         everything that should be true now. A hold that a run no longer asks for is undone. When the row
         leaves the view, its result and its holds go away. Commits stay.
+
+        An exception that leaves the function ends the run without a result. The last result and the holds
+        stay, and mw.failures says what went wrong. The other rows go on. The function runs again when
+        something it read changes, or when somebody adds the row to mw.retries.
 
         It must be async and annotate its result. The name of the function names the workflow. Other
         functions read the result with ctx.read(fulfill, key). Return a value and not None if readers have
@@ -978,7 +992,7 @@ class App:
         when the compute no longer asks for it, or when nothing calls the compute any more.
 
         It is async and takes ctx and typed arguments. Catch EffectFailed and ObservationFailed inside it,
-        because an exception that leaves a compute stops the runtime, as in a workflow.
+        because an exception that leaves a compute ends the run without a result, as in a workflow.
 
         Args:
             uses: What the body reads or calls. The caller lists only the compute.

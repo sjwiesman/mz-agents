@@ -32,8 +32,8 @@ import java.util.stream.Stream;
  *
  * <ul>
  *   <li>With {@link Title} on the root, the one of {@code mz_workflows}.
- *   <li>Without it, the one of {@code mz_sdk_python}: records and fields have no derived titles, every record
- *       rejects other fields, and {@code required} is sorted and always present.
+ *   <li>Without it, a plain one: records and fields have no derived titles, every record rejects other
+ *       fields, and {@code required} is sorted and always present.
  * </ul>
  *
  * <p>The {@link ValueType} has already checked the types, so this only follows them. It reads the Java types

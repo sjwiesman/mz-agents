@@ -1,13 +1,11 @@
 [project]
-name = "mz-sdk-python"
+name = "mz-workflows-host"
 version = "0.1.0"
-description = "A Python worker host on the Rust worker core"
+description = "The Rust worker core and its host messages for Python"
 requires-python = ">=3.13"
 dependencies = [
     "mz-workflows-contracts",
     "protobuf>=7.35.1",
-    "pydantic>=2.12",
-    "websockets>=15.0",
 ]
 
 [build-system]
@@ -15,9 +13,9 @@ requires = ["maturin>=1.9,<2"]
 build-backend = "maturin"
 
 [tool.maturin]
-module-name = "mz_sdk_python._native"
-# mz_workflows_host has the generated modules of sdk-core/proto. stage.py generate writes them.
-python-packages = ["mz_sdk_python", "mz_workflows_host"]
+# The extension sits next to the modules that scripts/gen_proto.sh generates from sdk-core/proto.
+module-name = "mz_workflows_host._native"
+python-packages = ["mz_workflows_host"]
 locked = true
 
 [tool.uv]

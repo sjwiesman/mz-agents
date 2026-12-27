@@ -3,7 +3,15 @@ package mz_workflows_contracts.protocol;
 
 import "mz_workflows_contracts/rules.proto";
 
-message Hello { string manifest = 1; uint32 version = 2; }
+// manifest is the fingerprint of the artifact, which includes the build. code identifies the source of the
+// handlers. The runtime refuses a worker whose code differs from that of an earlier worker with the same
+// manifest and language. Either is empty if the worker cannot tell.
+message Hello {
+  string manifest = 1;
+  uint32 version = 2;
+  string language = 3;
+  string code = 4;
+}
 message AssignmentId { uint32 slot = 1; int64 epoch = 2; }
 message Invoke {
   string owner = 1;
@@ -104,6 +112,8 @@ message End {
     Final final = 6;
     // The call read an unknown outcome and stops until someone settles it.
     bool paused = 7;
+    // The code raised an error. The text says what and where, and never holds data.
+    string failure = 8;
   }
 }
 // The current call determines scope. A lookup miss enters the child.

@@ -16,9 +16,8 @@ PACKAGES = {
         ["packages/contracts/src/mz_workflows_contracts"],
         [],
         [
-            "mz_sdk_python",
+            "mz_workflows_host",
             "mz_workflows",
-            "mz_workflows_core",
             "mz_workflows_runtime",
             "greenlet",
             "psycopg",
@@ -26,25 +25,28 @@ PACKAGES = {
             "websockets",
         ],
     ),
-    "core": (
-        ["packages/core/src/mz_workflows_core"],
-        [],
-        ["mz_sdk_python", "mz_workflows", "mz_workflows_runtime", "greenlet", "psycopg", "pydantic", "websockets"],
-    ),
     "runtime": (
         ["packages/runtime/src/mz_workflows_runtime"],
         ["mz-workflows"],
-        ["mz_sdk_python", "mz_workflows", "mz_workflows_core", "greenlet", "pydantic"],
+        ["mz_workflows_host", "mz_workflows", "greenlet", "pydantic"],
     ),
     "native": (
-        ["sdk-core/python/mz_sdk_python", "sdk-core/python/mz_workflows_host"],
+        ["sdk-core/python/mz_workflows_host"],
         [],
-        ["mz_workflows", "mz_workflows_core", "mz_workflows_runtime", "greenlet", "grpc_tools", "psycopg"],
+        [
+            "mz_workflows",
+            "mz_workflows_runtime",
+            "greenlet",
+            "grpc_tools",
+            "psycopg",
+            "pydantic",
+            "websockets",
+        ],
     ),
     "sdk": (
         ["src/mz_workflows"],
         ["mz-workflows-sdk"],
-        ["mz_workflows_core", "mz_workflows_runtime", "anthropic", "grpc_tools", "openai", "psycopg"],
+        ["mz_workflows_runtime", "anthropic", "grpc_tools", "openai", "psycopg"],
     ),
 }
 # Importing these without their extra raises ImportError.
@@ -86,8 +88,8 @@ def check_runtime():
 
 
 def check_native():
-    from mz_sdk_python import _native
-    from mz_sdk_python.planning import Plan
+    from mz_workflows_host import _native
+    from mz_workflows_host.planning import Plan
 
     session, closed = _native.open(b"\xff")
     assert session is None and closed
@@ -102,9 +104,9 @@ async def check_sdk():
     sys.path.append(str(ROOT))
     from mz_workflows.sdk import worker
     from mz_workflows_contracts.protocol import runtime_pb2 as pb
-    from tests.protocol.traces import app, traces
+    from tests.protocol.traces import app, traces, unnamed
 
-    assert "mz_sdk_python._native" in sys.modules, "the SDK does not use the Rust core"
+    assert "mz_workflows_host._native" in sys.modules, "the SDK does not use the Rust core"
     trace = traces()["nested call and repeat"]
     sent: list[pb.Frame] = []
 
@@ -113,7 +115,7 @@ async def check_sdk():
             if side == "runtime":
                 await socket.send(frame.SerializeToString())
             else:
-                sent.append(pb.Frame.FromString(await socket.recv(decode=False)))
+                sent.append(unnamed(await socket.recv(decode=False)))
         await socket.close()
 
     async with asyncio.timeout(10), serve(runtime, "127.0.0.1", 0) as server:

@@ -46,6 +46,11 @@ def main() -> None:
         metavar="CALLS",
         help="The nested calls without a stored answer that one job can run, from 0 to 1024 (default: %(default)s)",
     )
+    command.add_argument(
+        "--code",
+        help="What identifies this version of the code, such as a commit. All workers of one build must agree "
+        "(default: a hash of the files that define the handlers)",
+    )
     opts = parser.parse_args()
     # A console script has its own directory on the import path, where python -m has the working directory.
     sys.path.insert(0, os.getcwd())
@@ -54,7 +59,7 @@ def main() -> None:
     if not isinstance(app, App):
         parser.error("expected an App")
     if opts.command == "serve":
-        asyncio.run(serve(app, opts.connect, batch_size=opts.call_budget))
+        asyncio.run(serve(app, opts.connect, batch_size=opts.call_budget, code=opts.code))
         return
     try:
         raw = app.build_artifact()

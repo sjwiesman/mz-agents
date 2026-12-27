@@ -10,8 +10,6 @@ from dataclasses import asdict, dataclass, field
 from functools import cached_property, partial
 from typing import TYPE_CHECKING, Any, cast
 
-from mz_sdk_python.planning import Plan, PlanError
-from mz_sdk_python.protocol import expansion_pb2
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 
 from mz_workflows.agents.model import Model, Request, Stopped
@@ -25,6 +23,8 @@ from mz_workflows.sdk.worker import Ctx
 from mz_workflows_contracts import dumps
 from mz_workflows_contracts.application_pb2 import Function
 from mz_workflows_contracts.protocol.session import ProtocolError
+from mz_workflows_host import expansion_pb2
+from mz_workflows_host.planning import Plan, PlanError
 
 if TYPE_CHECKING:
     from mz_workflows.sdk.app import App

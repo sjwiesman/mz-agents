@@ -1,6 +1,6 @@
 """Resolve a wait against the receipt arrangement retained by an assignment."""
 
-import asyncio
+import asyncio  # noqa: TID251 - only to release the query when the whole runtime stops
 from collections.abc import Awaitable, Callable, Iterable
 from typing import NamedTuple
 

@@ -57,12 +57,16 @@ let arrivals = needed - (needed(job, ()) * still_waiting(job, _) |- (job, ()));
 -- At 12 A17 can return and immediately need another turn. Even if the free
 -- set and demand are unchanged, reply_time gives us a time to stamp the
 -- next assignment. A deadline can create changes_at between source batches.
+--
+-- A worker that leaves makes no pairing possible. Its slot counts as -1 here, and
+-- distinct drops it before the slots are forgotten. Otherwise one that leaves
+-- would cancel one that joins at 9, and the jobs matched at 9 would get no time.
 let candidates_at = ready_jobs | lift;
 let changes_at = candidates_at - (candidates_at | delay((_, (_, (t))) -> ((t, 1) add)))
     | distinct | map((_, (_, (t))) -> ((), t));
 let slots_at = slots | lift;
 let connections = slots_at - (slots_at | delay((_, (_, (t))) -> ((t, 1) add)))
-    | map((_, (_, (t))) -> ((), t));
+    | distinct | map((_, (_, (t))) -> ((), t));
 
 --   dispatch_time   () -> 9 when slot 2 joins
 --   entering        fresh Job -> 9
@@ -81,7 +85,7 @@ let line = still_waiting + entering;
 --     1             B9                        .
 --
 -- The reduce receives ordered (value, weight) pairs. zip gives each value
--- its rank. The listener bounds the lifetime number of slots by WORKERS.
+-- its rank. The engine never has more than WORKERS slots open at once.
 -- Even with every slot free, no job past that prefix can match. Taking the
 -- same bound on both sides therefore preserves every possible pair.
 let jobs = line | map((job, age) -> ((), (age, job)))
