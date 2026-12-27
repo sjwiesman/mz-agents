@@ -12,6 +12,8 @@ import com.materialize.workflows.internal.host.BuildResult;
 import com.materialize.workflows.internal.host.Input;
 import com.materialize.workflows.internal.host.Introduce;
 import com.materialize.workflows.internal.host.Leave;
+import com.materialize.workflows.internal.host.LinkInput;
+import com.materialize.workflows.internal.host.LinkOutput;
 import com.materialize.workflows.internal.host.Output;
 import java.io.IOException;
 import java.io.InputStream;
@@ -51,6 +53,9 @@ public final class NativeCore implements Core {
     private static final MethodHandle STEP;
     private static final MethodHandle FREE;
     private static final MethodHandle CLOSE;
+    private static final MethodHandle LINK_OPEN;
+    private static final MethodHandle LINK_STEP;
+    private static final MethodHandle LINK_CLOSE;
 
     static {
         String path = System.getProperty(LIBRARY);
@@ -74,10 +79,13 @@ public final class NativeCore implements Core {
         VALUE = linker.downcallHandle(library.findOrThrow("mz_value"), registration);
         OPEN = linker.downcallHandle(
                 library.findOrThrow("mz_open"), FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, ADDRESS));
-        STEP = linker.downcallHandle(
-                library.findOrThrow("mz_step"), FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_LONG, ADDRESS));
+        var step = FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_LONG, ADDRESS);
+        STEP = linker.downcallHandle(library.findOrThrow("mz_step"), step);
         FREE = linker.downcallHandle(library.findOrThrow("mz_free"), FunctionDescriptor.ofVoid(ADDRESS));
         CLOSE = linker.downcallHandle(library.findOrThrow("mz_close"), FunctionDescriptor.ofVoid(ADDRESS));
+        LINK_OPEN = linker.downcallHandle(library.findOrThrow("mz_link_open"), FunctionDescriptor.of(JAVA_INT, ADDRESS));
+        LINK_STEP = linker.downcallHandle(library.findOrThrow("mz_link_step"), step);
+        LINK_CLOSE = linker.downcallHandle(library.findOrThrow("mz_link_close"), FunctionDescriptor.ofVoid(ADDRESS));
     }
 
     /**
@@ -228,17 +236,60 @@ public final class NativeCore implements Core {
 
     @Override
     public Output step(Input input) {
-        byte[] bytes = input.toByteArray();
+        return parse(advance(STEP, session, input.toByteArray()), Output.parser());
+    }
+
+    /** Advances a session or a link by one serialized input. */
+    private static byte[] advance(MethodHandle function, MemorySegment handle, byte[] input) {
         try (var arena = Arena.ofConfined()) {
             var out = arena.allocate(BUFFER);
             int status;
             try {
-                status = (int) STEP.invokeExact(
-                        session, arena.allocateFrom(JAVA_BYTE, bytes), (long) bytes.length, out);
+                status = (int) function.invokeExact(
+                        handle, arena.allocateFrom(JAVA_BYTE, input), (long) input.length, out);
             } catch (Throwable broken) {
                 throw unexpected(broken);
             }
-            return take(status, out, Output.parser());
+            return take(status, out);
+        }
+    }
+
+    /** The connection that the workers of a process share, without its socket. One thread uses it at a time. */
+    public static final class Link implements AutoCloseable {
+        /** Null after {@link #close}. The library then rejects a step. */
+        private MemorySegment link;
+
+        /** Opens a connection without a worker. */
+        public Link() {
+            try (var arena = Arena.ofConfined()) {
+                var handle = arena.allocate(ADDRESS);
+                int status;
+                try {
+                    status = (int) LINK_OPEN.invokeExact(handle);
+                } catch (Throwable broken) {
+                    throw unexpected(broken);
+                }
+                if (status != 0) {
+                    throw new IllegalStateException("the native core failed with status " + status);
+                }
+                link = handle.get(ADDRESS, 0);
+            }
+        }
+
+        /** Applies one input, and returns what there is to do. */
+        public LinkOutput step(LinkInput input) {
+            return parse(advance(LINK_STEP, link, input.toByteArray()), LinkOutput.parser());
+        }
+
+        @Override
+        public void close() {
+            MemorySegment released = link;
+            link = MemorySegment.NULL;
+            try {
+                LINK_CLOSE.invokeExact(released);
+            } catch (Throwable broken) {
+                throw unexpected(broken);
+            }
         }
     }
 

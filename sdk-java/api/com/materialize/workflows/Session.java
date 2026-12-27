@@ -46,6 +46,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
@@ -72,6 +73,10 @@ import mz_workflows_contracts.ApplicationOuterClass;
 final class Session {
     private static final System.Logger LOG = System.getLogger(Session.class.getName());
     private static final String LIBRARY = Session.class.getPackageName() + ".";
+
+    /** Virtual threads share a few cores, so a handler that computes would hold up those of other workers. */
+    private static final ThreadFactory HANDLERS =
+            Thread.ofPlatform().daemon().name("mz-workflows-handler").factory();
 
     /** On the thread of an action handler, the thread of its session. That one waits for the handler. */
     static final ThreadLocal<Thread> SERVED = new ThreadLocal<>();
@@ -159,16 +164,21 @@ final class Session {
      */
     void run() throws IOException {
         owner = Thread.currentThread();
-        try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
+        try (var threads = Executors.newThreadPerTaskExecutor(HANDLERS)) {
             handlers = threads;
             Output output = deliver(core.opened());
+            long jobs = 0;
             while (true) {
                 output = switch (output.getTransferCase()) {
                     case IDLE -> {
+                        if (jobs++ > 0) {
+                            transport.working(false);
+                        }
                         ByteString frame = receive();
                         if (frame == null) {
                             throw end(Abort.Reason.REASON_CANCELLED, null);
                         }
+                        transport.working(true);
                         yield step(callBudget == null
                                 ? frame(frame)
                                 : frame(frame).toBuilder().setCallBudget(callBudget).build());

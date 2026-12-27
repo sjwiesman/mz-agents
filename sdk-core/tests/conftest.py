@@ -42,7 +42,7 @@ class Native:
         ]:
             function = getattr(self.lib, name)
             function.restype, function.argtypes = result, arguments
-        assert self.lib.mz_abi_version() == 1
+        assert self.lib.mz_abi_version() == 2
         self.held: tuple[MzBuffer, bytes] | None = None
 
     def build(self, declarations: bytes) -> bytes:

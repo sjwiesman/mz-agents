@@ -57,4 +57,4 @@ uv run --locked python -m tests.conformance.embedded.bench --sessions 1 8 64 --a
 
 The nested trace includes a lookup, a read and a repeated call. The replay trace closes the connection during the lookup or read and measures from cancellation through reconnection and completion. One warmup precedes three measured rounds. The harness writes one JSON record per measured round. CPU seconds cover the whole round. RSS is the worker’s resident memory at the end of the round.
 
-Python runs one asyncio task per session in a single event loop. Java uses virtual threads in one JVM. Check the peer’s CPU time against wall time before attributing a throughput limit to either worker. A saturated peer can limit both.
+Python runs one asyncio task per session in a single event loop. Java runs one worker process for each session, all in one JVM. Check the peer’s CPU time against wall time before attributing a throughput limit to either worker. A saturated peer can limit both.

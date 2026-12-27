@@ -128,7 +128,7 @@ The TypeScript [test kit](../sdk-typescript/src/testing.ts) exports `WorkerTestK
 - **Model metadata.** [`@SchemaJson`](../sdk-java/api/com/materialize/workflows/SchemaJson.java) supplies additional schema keywords. Validate custom restrictions in the record constructor. The SDK enforces portable types independently of what the model sees.
 - **Token bounds.** The default uses the same Rust planner. A custom adapter can implement `bound` in either language. See [TokenBoundTest](../sdk-java/test/com/materialize/workflows/TokenBoundTest.java).
 - **Declarations and code.** Python registers a function with a decorator. Java declares an immutable constant and binds code to it in an `Application`, which reports all missing code at once.
-- **Waiting.** Python functions are async. Java functions block a virtual thread.
+- **Waiting.** Python functions are async. Java functions block the thread of their worker.
 - **Observables.** Python uses `ctx.call` for computes and observables. In Java `ctx.call` returns the answer of a compute, and `ctx.observe` returns an effect to await.
 - **Failures.** Java uses checked exceptions and can also return an `Outcome` from `effect.outcome()`. Python catches exceptions.
 - **Agent runs.** Java returns `AgentRun.Answered` or `AgentRun.Stopped` for an exhaustive `switch`, and only an answered run has an output and proposals. Python has one `Run` type. If the run stopped, `stopped` has the reason, `output` raises `AgentStopped` and `proposed` returns an empty list.

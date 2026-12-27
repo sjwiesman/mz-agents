@@ -15,7 +15,7 @@ import com.materialize.workflows.Scripted;
 import com.materialize.workflows.Title;
 import com.materialize.workflows.Tool;
 import com.materialize.workflows.View;
-import com.materialize.workflows.Worker;
+import com.materialize.workflows.WorkerProcess;
 import com.materialize.workflows.WorkflowContext;
 import java.net.URI;
 import java.nio.file.Files;
@@ -88,7 +88,7 @@ public final class Dispatch {
                 .prompt(load -> "Find a dock. " + load.notes())
                 .account(Load::account)
                 .tool(HOLD_DOCK, Dispatch::hold);
-        try (var worker = Worker.create(app.build(), Files.readAllBytes(path), URI.create(args[1]))) {
+        try (var worker = WorkerProcess.create(app.build(), Files.readAllBytes(path), URI.create(args[1]))) {
             worker.run();
         }
     }

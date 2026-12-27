@@ -6,7 +6,7 @@ import com.materialize.workflows.Decision;
 import com.materialize.workflows.Pool;
 import com.materialize.workflows.Proposal;
 import com.materialize.workflows.View;
-import com.materialize.workflows.Worker;
+import com.materialize.workflows.WorkerProcess;
 import com.materialize.workflows.Workflow;
 import java.net.URI;
 import java.nio.file.Files;
@@ -43,7 +43,7 @@ public final class Reminders {
         app.bind(APPROVE)
                 .rules(row -> List.of(TRUCKS.take("all", 1)))
                 .handle((ctx, row) -> Proposal.of("yes").otherwise("no"));
-        try (var worker = Worker.create(app.build(), Files.readAllBytes(path), URI.create(args[1]))) {
+        try (var worker = WorkerProcess.create(app.build(), Files.readAllBytes(path), URI.create(args[1]))) {
             worker.run();
         }
     }

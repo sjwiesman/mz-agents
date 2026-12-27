@@ -1,6 +1,6 @@
 package traces;
 
-import com.materialize.workflows.Worker;
+import com.materialize.workflows.WorkerProcess;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -15,7 +15,7 @@ public final class TracesWorker {
             System.exit(2);
         }
         byte[] artifact = Files.readAllBytes(Path.of(args[0]));
-        try (var worker = Worker.create(Traces.application(), artifact, URI.create(args[1]))) {
+        try (var worker = WorkerProcess.create(Traces.application(), artifact, URI.create(args[1]))) {
             worker.run();
         }
     }

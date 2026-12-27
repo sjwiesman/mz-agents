@@ -1,7 +1,7 @@
 package traces;
 
 import com.materialize.workflows.Application;
-import com.materialize.workflows.Worker;
+import com.materialize.workflows.WorkerProcess;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Files;
@@ -13,7 +13,7 @@ import java.util.concurrent.Future;
 /**
  * Serves several connections from one JVM, for tests/conformance/embedded/bench.py.
  *
- * <p>Each session has its own {@link Worker}, and they share one {@link Application}. The path of a
+ * <p>Each session has its own {@link WorkerProcess}, and they share one {@link Application}. The path of a
  * connection is the number of its session. A session connects again after close code 1012, so the peer can
  * cancel a job and replay it. It ends when the peer closes normally.
  */
@@ -45,7 +45,7 @@ public final class TracesSessions {
 
     private static void serve(Application app, byte[] artifact, URI address) throws Exception {
         while (true) {
-            try (var worker = Worker.create(app, artifact, address)) {
+            try (var worker = WorkerProcess.create(app, artifact, address)) {
                 worker.run();
                 return;
             } catch (IOException lost) {

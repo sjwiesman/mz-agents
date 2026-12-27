@@ -6,7 +6,7 @@ import com.materialize.workflows.ApplicationDefinition;
 import com.materialize.workflows.EffectRefusedException;
 import com.materialize.workflows.Key;
 import com.materialize.workflows.View;
-import com.materialize.workflows.Worker;
+import com.materialize.workflows.WorkerProcess;
 import com.materialize.workflows.Workflow;
 import java.net.URI;
 import java.nio.file.Files;
@@ -48,7 +48,7 @@ public final class Holds {
                 throw new IllegalStateException("the receipt is for another seat");
             }
         });
-        try (var worker = Worker.create(app.build(), Files.readAllBytes(path), URI.create(args[1]))) {
+        try (var worker = WorkerProcess.create(app.build(), Files.readAllBytes(path), URI.create(args[1]))) {
             worker.run();
         }
     }

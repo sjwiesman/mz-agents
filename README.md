@@ -869,7 +869,7 @@ To reclaim superseded output mirror rows, run `uv run mz-workflows maintain --li
 
 ### Run several workers in one process
 
-`mz-workflows-sdk serve my_app:app --workers 8` runs eight workers in one worker process. They share its memory, its modules and one connection to the runtime. Each has its own thread and event loop, so a handler that blocks or takes long holds up only its own worker. The default is one worker, which runs in the main thread.
+`mz-workflows-sdk serve my_app:app --workers 8` runs eight workers in one worker process. They share its memory, its modules and one connection to the runtime. Each has its own thread and event loop, so a handler that blocks or takes long holds up only its own worker. The default is one worker, which runs in the main thread. The `serve` command of a [Java application](sdk-java/README.md#run-a-worker) has the same option.
 
 | Several workers in a process | Several processes |
 | --- | --- |

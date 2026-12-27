@@ -4,41 +4,18 @@ import com.google.protobuf.ByteString;
 import com.materialize.workflows.internal.LeavingTransport;
 import com.materialize.workflows.internal.NativeCore;
 import com.materialize.workflows.internal.Transport;
-import com.materialize.workflows.internal.WebSocketTransport;
 import java.io.IOException;
-import java.net.URI;
 import java.util.Objects;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 
 /**
- * One connection to the runtime, which runs the code of an application when the runtime asks for it.
- *
- * {@snippet :
- * try (var worker = Worker.create(app, artifact, URI.create("ws://127.0.0.1:8888/connect"))) {
- *     worker.run();
- * }
- * }
- *
- * <p>A worker handles one job at a time, on a virtual thread of its own. Start several workers to handle
- * more. They can share one {@link Application}.
- *
- * <p>The call budget limits how many nested calls without a stored answer one job runs before it hands the
- * rest back to the runtime. It is 128 unless you set it. With 0 every such call becomes a job of its own.
- *
- * <p>Values keep their precision. A {@code double} is finite, a {@code BigDecimal} has no negative scale, and
- * an {@code Instant} has whole microseconds in the years 1 to 9999. A worker rejects any other value and
- * never rounds it.
+ * One worker on a connection that you supply. A test can pass a script, and so run the code of an application
+ * without a runtime. To serve a runtime, use a {@link WorkerProcess}.
  */
 public final class Worker implements AutoCloseable {
     static final int DEFAULT_CALL_BUDGET = 128;
     static final int MAX_CALL_BUDGET = 1024;
-
-    /** Connects to the runtime. A worker does this once, after the start hooks. */
-    @FunctionalInterface
-    private interface Connector {
-        Transport connect() throws IOException, InterruptedException;
-    }
 
     /** Copies messages between the public interface and the one of the session. */
     private record Adapter(Connection connection) implements Transport {
@@ -61,7 +38,7 @@ public final class Worker implements AutoCloseable {
 
     private final Application app;
     private final byte[] artifact;
-    private final Connector connector;
+    private final Transport connection;
     private final int callBudget;
     /** Null stands for a digest of the handlers. */
     private String code;
@@ -73,38 +50,11 @@ public final class Worker implements AutoCloseable {
     /** Null until the worker has connected. */
     private LeavingTransport open;
 
-    private Worker(Application app, byte[] artifact, Connector connector, int callBudget) {
+    private Worker(Application app, byte[] artifact, Transport connection, int callBudget) {
         this.app = Objects.requireNonNull(app, "app");
         this.artifact = artifact.clone();
-        this.connector = connector;
+        this.connection = connection;
         this.callBudget = checked(callBudget);
-    }
-
-    /**
-     * Prepares a worker with the default call budget. It does not connect yet.
-     *
-     * @param app the code to run
-     * @param artifact the encoded application that is installed in the runtime
-     * @param endpoint the address of the runtime, which starts with {@code ws://} or {@code wss://}
-     * @return the worker
-     */
-    public static Worker create(Application app, byte[] artifact, URI endpoint) {
-        return create(app, artifact, endpoint, DEFAULT_CALL_BUDGET);
-    }
-
-    /**
-     * Prepares a worker. It does not connect yet.
-     *
-     * @param app the code to run
-     * @param artifact the encoded application that is installed in the runtime
-     * @param endpoint the address of the runtime, which starts with {@code ws://} or {@code wss://}
-     * @param callBudget the nested calls that one job can run, from 0 to 1024
-     * @return the worker
-     * @throws IllegalArgumentException if the call budget is out of range
-     */
-    public static Worker create(Application app, byte[] artifact, URI endpoint, int callBudget) {
-        Objects.requireNonNull(endpoint, "endpoint");
-        return new Worker(app, artifact, () -> new WebSocketTransport(endpoint), callBudget);
     }
 
     /**
@@ -120,8 +70,7 @@ public final class Worker implements AutoCloseable {
     }
 
     /**
-     * Prepares a worker on a connection that the caller supplies. A test can pass a script, and so run the
-     * code of an application without a runtime.
+     * Prepares a worker on a connection that the caller supplies.
      *
      * @param app the code to run
      * @param artifact the encoded application that the peer expects
@@ -133,7 +82,7 @@ public final class Worker implements AutoCloseable {
      */
     public static Worker over(Application app, byte[] artifact, Connection connection, int callBudget) {
         var adapter = new Adapter(Objects.requireNonNull(connection, "connection"));
-        return new Worker(app, artifact, () -> adapter, callBudget);
+        return new Worker(app, artifact, adapter, callBudget);
     }
 
     /**
@@ -199,21 +148,6 @@ public final class Worker implements AutoCloseable {
     }
 
     /**
-     * Like {@link #run}, as the whole work of this process. The first SIGTERM or Ctrl+C calls {@link #stop}. The
-     * second one ends the process as usual.
-     *
-     * @throws IOException if there is no connection or it is lost
-     * @throws InterruptedException if the calling thread is interrupted. The worker is then closed
-     */
-    public void runUntilStopped() throws IOException, InterruptedException {
-        StopSignals.onFirst(() -> {
-            System.err.println("Stopping after the current job. Repeat to stop at once.");
-            stop();
-        });
-        run();
-    }
-
-    /**
      * Asks the runtime for no more jobs. The worker finishes the job that it has, and then {@link #run} returns.
      * This does not wait for that. Use it to remove a worker without losing work. After {@link #close} the
      * runtime runs an open job again on another worker, and nobody knows whether an action has happened.
@@ -276,7 +210,7 @@ public final class Worker implements AutoCloseable {
             }
             core.introduce(code != null ? code : CodeDigest.of(app.callbacks()));
             app.callbacks().start();
-            try (var transport = new LeavingTransport(connector.connect(), core.farewell())) {
+            try (var transport = new LeavingTransport(connection, core.farewell())) {
                 boolean late;
                 synchronized (this) {
                     open = transport;

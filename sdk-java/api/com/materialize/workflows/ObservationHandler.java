@@ -1,7 +1,7 @@
 package com.materialize.workflows;
 
 /**
- * Code that asks the service behind an {@link Observable}. It does I/O on a virtual thread of its own, like
+ * Code that asks the service behind an {@link Observable}. It does I/O on a thread of its own, like
  * an {@link ActionHandler}.
  *
  * @param <I> the input

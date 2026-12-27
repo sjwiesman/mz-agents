@@ -26,7 +26,7 @@ The artifact is that of examples/workflows/pricing/app.py, which declares only t
   A Python session also builds its bindings again, as every call of `serve` does.
 
 Each case has one worker process, whatever the number of sessions. The Python sessions are tasks in one
-event loop, and the Java sessions are virtual threads in one JVM. So more sessions measure the capacity of
+event loop, and each Java session is a `WorkerProcess` of the same JVM. So more sessions measure the capacity of
 one process, which for Python is one thread.
 
 The output is one JSON object per line: the environment, then one for each measured round. No timing fails
@@ -67,7 +67,7 @@ WORKERS = {
     "python": (sys.executable, "-m", "examples.workflows.pricing.sessions"),
     "java": ("sdk-java/launch.sh", "example.traces/traces.TracesSessions"),
 }
-SHARING = {"python": "tasks in one event loop", "java": "virtual threads in one JVM"}
+SHARING = {"python": "tasks in one event loop", "java": "platform threads in one JVM"}
 MAX_SESSIONS = 64
 
 # The recorded hello names the larger tests.protocol.traces app. Send the fingerprint of the benchmark app.

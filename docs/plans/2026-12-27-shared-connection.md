@@ -119,7 +119,7 @@ With one worker per process every attempt is alone, so nothing changes. An actio
 
 1. **Load, then blame** in the dataflow, the models and the simulator. Real connections report one worker per process until step 3. Both are done.
 2. **The protocol** in the listener and the core, tested with one to eight workers from the start. Done.
-3. **`serve --workers N`** in Python, then Java, then TypeScript. Python is done.
+3. **`serve --workers N`** in Python, then Java, then TypeScript. Python and Java are done.
 4. **The benchmark** and the guides, which use "worker process" throughout. The log names the process and its jobs when one dies.
 
 ## Limits

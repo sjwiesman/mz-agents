@@ -86,6 +86,9 @@ class End:
     async def close(self, code: int = 1000, reason: str = "") -> None:
         await self.socket.close(code, reason)
 
+    async def wait_closed(self) -> None:
+        await self.socket.wait_closed()
+
     async def __aiter__(self) -> AsyncGenerator[bytes]:
         try:
             while True:

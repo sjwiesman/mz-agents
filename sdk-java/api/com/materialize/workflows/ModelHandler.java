@@ -1,6 +1,6 @@
 package com.materialize.workflows;
 
-/** Code that asks a model provider. It does I/O on a virtual thread of its own, like an {@link ActionHandler}. */
+/** Code that asks a model provider. It does I/O on a thread of its own, like an {@link ActionHandler}. */
 @FunctionalInterface
 public interface ModelHandler {
     /**

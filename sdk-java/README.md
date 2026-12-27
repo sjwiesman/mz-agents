@@ -230,9 +230,11 @@ public static void main(String[] args) throws Exception {
 | Arguments | What it does |
 | --- | --- |
 | `build --out app.pb` | Writes the artifact and prints its fingerprint. It binds no code, so it needs no credentials |
-| `serve --connect ws://127.0.0.1:8888/connect --call-budget 128 --code 9c2e` | Binds the code and runs one worker. `--code` replaces the hash of the handler classes with [an ID of your own](../README.md#deploy-new-code) |
+| `serve --connect ws://127.0.0.1:8888/connect --workers 8 --call-budget 128 --code 9c2e` | Binds the code and runs one worker process. It has one worker unless you set `--workers`. `--code` replaces the hash of the handler classes with [an ID of your own](../README.md#deploy-new-code) |
 
-A [Worker](api/com/materialize/workflows/Worker.java) has one connection and handles one job at a time. Start several to overlap work. `run` returns when the runtime closes the connection normally, and throws if the connection is lost. It does not reconnect. `stop` lets the current job finish and then ends `run`, while `close` ends it at once. `runUntilStopped` calls `stop` on SIGTERM or Ctrl+C, as the command does.
+A [WorkerProcess](api/com/materialize/workflows/WorkerProcess.java) is what the command runs. Its workers share one `Application` and one connection. Each handles one job at a time on a thread of its own, so a handler that blocks holds up nobody else. Several threads call your handlers at once if there are several workers. A crash of the JVM ends the jobs of all of them. [Run several workers in one process](../README.md#run-several-workers-in-one-process) compares that with several processes.
+
+`run` returns when the runtime closes an idle connection normally, and throws if the connection is lost. It does not reconnect. A worker that fails is replaced, and `run` throws if they keep failing. `stop` lets the current jobs finish and then ends `run`, while `close` ends them at once. `runUntilStopped` calls `stop` on SIGTERM or Ctrl+C, as the command does.
 
 From this checkout, [run.sh](run.sh) connects the [price and total functions](worker/traces/Traces.java) to a runtime. [ship.sh](ship.sh) does the same for the [shipping example](example/shipping/ShippingWorker.java). Its scripted carrier accepts every order and appends the operation ID of each booking to a log. Both need the release build of `sdk-core`.
 
@@ -241,7 +243,7 @@ sdk-java/run.sh <artifact-path> ws://127.0.0.1:8888/connect
 sdk-java/ship.sh <artifact-path> ws://127.0.0.1:8888/connect <log-path>
 ```
 
-[Session](api/com/materialize/workflows/Session.java) does what the core asks, on one virtual thread for each connection. A compute that a callback asks for is a nested Java call. The handler of an action has a virtual thread of its own. Once its timeout has passed, the session interrupts it and reports the timeout without waiting for it. All native access is in [NativeCore](api/com/materialize/workflows/internal/NativeCore.java), and no native or protobuf type is in the exported package.
+[Session](api/com/materialize/workflows/Session.java) does what the core asks, on one platform thread for each worker. A compute that a callback asks for is a nested Java call. The handler of an action has a platform thread of its own, because virtual threads share a few cores and one that computes would hold up the others. Once its timeout has passed, the session interrupts it and reports the timeout without waiting for it. All native access is in [NativeCore](api/com/materialize/workflows/internal/NativeCore.java), and no native or protobuf type is in the exported package.
 
 ## Test a workflow without a server
 

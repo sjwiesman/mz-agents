@@ -9,7 +9,7 @@ import { createInterface } from "node:readline";
 const module = new WebAssembly.Module(readFileSync(process.argv[2]));
 assert.deepEqual(WebAssembly.Module.imports(module), []);
 const core = new WebAssembly.Instance(module, {}).exports;
-assert.equal(core.mz_abi_version(), 1);
+assert.equal(core.mz_abi_version(), 2);
 
 // Scratch space for a MzSession* and then a MzBuffer, whose pointer and length have 32 bits each.
 const SCRATCH = 12;
