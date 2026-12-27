@@ -59,6 +59,8 @@ A person takes part as well. They settle unknown outcomes from what the provider
 
 ## When a search finds something
 
+A search shrinks what it found for five minutes. `shrink FILE` makes a schedule smaller that is still long.
+
 1. Read the shrunk schedule. `replay FILE --journal LOG` records the session, and `mz-workflows replay LOG` prints every frame and row.
 2. Decide which side is wrong. A property or the stand-in for Materialize can have a bug too. `random --healthy` checks those.
 3. Move the file to `tests/simulation/regressions/`, with the broken property in its `note`. Every file there runs in the tests.

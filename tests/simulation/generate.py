@@ -91,6 +91,12 @@ SITES = {
     ],
     "claim": [("claim", "raise")],
 }
+# What can go wrong when a saga takes back its charge, because the shipment was refused.
+REFUNDS = ("raise", "refuse", "unknown", "hang", "late", "stray", "crash")
+
+
+def refund(key: str, how: str, times: int = 1) -> tuple[Mood, Mood]:
+    return Mood("ship", key, "refuse"), Mood("undo charge", key, how, times)
 
 
 def enumerate_moods() -> Iterator[Schedule]:
@@ -100,6 +106,9 @@ def enumerate_moods() -> Iterator[Schedule]:
             key = "a" if site == "fee" else "x"
             for times in (1, 0):
                 yield Schedule(PATHS[path], moods=(Mood(site, key, how, times),), note=path)
+    for how in REFUNDS:
+        for times in (1, 0):
+            yield Schedule(PATHS["trip"], moods=refund("x", how, times), note="trip")
 
 
 def enumerate_switches(step: int = 23) -> Iterator[Schedule]:
@@ -207,6 +216,10 @@ def scenario(seed: int) -> Schedule:
         clerk=rng.choice([100, 100, 1000, 3000]),
         note=f"seed {seed}",
     )
+    rng = Random(f"refund {seed}")
+    for path, key in keys:
+        if path == "trip" and rng.random() < 0.2 and key not in {mood.key for mood in moods}:
+            plan = replace(plan, moods=plan.moods + refund(key, rng.choice(REFUNDS), rng.choice([1, 1, 0])))
     if seed % 5 == 1:
         plan = crowded(plan, Random(f"crowd {seed}"), span, skus)
     if seed % 2:

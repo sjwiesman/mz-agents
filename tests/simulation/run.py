@@ -89,6 +89,7 @@ SOMETIMES = frozenset(
         "a job with company was lost twice",
         "a process waited to write",
         "the runtime waited to write",
+        "a person settled an undo",
     }
 )
 
@@ -268,7 +269,7 @@ class World:
             await sleep(self.schedule.clerk)
             while self.provider.flying(operation):
                 await sleep(50)
-            if (row := self.db.unknown().get(operation)) is None:
+            if operation not in self.db.unknown():
                 return
             if self.provider.happened(operation) and (operation, None, NEVER) in self.db.settlements:
                 # The answer did not count, because a repeat was out. That one has arrived since.
@@ -278,15 +279,18 @@ class World:
                 if operation not in self.db.unknown():
                     return
             self.reach("a person settled a call")
-            self.answer(operation, row)
+            self.answer(operation)
 
-    def answer(self, operation: str, row: dict[str, Any]):
+    def answer(self, operation: str):
         if not self.provider.happened(operation):
             self.db.settle(operation, refusal=NEVER)
-        elif row["target"] is None:
+            return
+        [call] = [call for call in self.provider.calls if call.operation == operation][:1]
+        if call.verb == "undo":
+            # The refund of a saga names what it takes back in its target, and has no receipt either.
+            self.reach("a person settled an undo")
             self.db.settle(operation, receipt="null")
         else:
-            [call] = [call for call in self.provider.calls if call.operation == operation][:1]
             self.db.settle(operation, receipt=f'"{THINGS[call.action]} for {call.key.split("/")[-1]}"')
 
     async def retry(self, workflow: str, key: str):

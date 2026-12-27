@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 
 from .clock import execute
-from .generate import order, price, stock
+from .generate import order, price, refund, stock, trip
 from .run import World, run
 from .schedule import Edit, Fault, Mood, Schedule, Worker
 
@@ -122,6 +122,16 @@ def test_a_refused_undo_leaves_the_answer_alone():
     assert not result.broken
     assert {kind for _, kind, _ in seen} == {"refused"}
     assert result.answers[("fulfil", "x")] == "3"
+
+
+@pytest.mark.parametrize("how", ["late", "stray", "crash", "unknown"])
+def test_a_person_settles_a_lost_refund(how):
+    """The shipment is refused and the refund of the charge has no answer. The saga ends once somebody has one."""
+    result, _ = failures(Schedule((trip("x"),), moods=refund("x", how)))
+    assert not result.broken
+    assert result.reached["a person settled a call"]
+    # Only a refund that has happened gets a receipt.
+    assert (result.reached["a person settled an undo"] > 0) == (how in ("late", "stray"))
 
 
 @pytest.mark.parametrize("kind,answer", [("ship", "van for x"), ("mail", "letter for x")])
