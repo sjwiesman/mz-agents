@@ -251,7 +251,8 @@ class Walk:
         elif frame.HasField("finish"):
             assert frame.finish.count == self.facts
         else:
-            assert frame.WhichOneof("message") in ("outcome", "failure")
+            allowed = ("outcome", "failure") if self.last_token else ("hello",)
+            assert frame.WhichOneof("message") in allowed
 
     def refuse(self, message: Any) -> None:
         output = self.send(message)
@@ -265,6 +266,8 @@ class Walk:
             lambda: rng.choice((b"", b"\xff", b"\x0a\x05a", b"\xfa\x3f\x00")),
             lambda: self.operation(self.any_operation(), self.stale_token()),
         ]
+        if self.last_token:
+            choices.append(self.introduction)
         if self.turn not in ("idle", "await_reply"):
             choices.append(lambda: self.receive(invoke=pb.Invoke(owner="total:A", fn="total", args="{}")))
         if self.turn in RUNNING:
@@ -304,6 +307,8 @@ class Walk:
     def valid(self) -> Any:
         rng = self.rng
         match self.turn:
+            case "idle" if not self.last_token and rng.random() < 0.3:
+                return self.introduction()
             case "idle":
                 return self.assignment()
             case "await_reply":
@@ -320,6 +325,10 @@ class Walk:
     def receive(self, **message: Any) -> Any:
         assignment = pb.AssignmentId(slot=1, epoch=self.epoch)
         return self.host.Input(frame=pb.Frame(assignment=assignment, **message).SerializeToString())
+
+    def introduction(self) -> Any:
+        """Valid until the first assignment, and any number of times."""
+        return self.host.Input(introduce=dict(language=self.rng.choice(("", "python")), code="c"))
 
     def assignment(self) -> Any:
         rng = self.rng

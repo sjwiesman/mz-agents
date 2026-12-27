@@ -104,7 +104,7 @@ async def check_sdk():
     sys.path.append(str(ROOT))
     from mz_workflows.sdk import worker
     from mz_workflows_contracts.protocol import runtime_pb2 as pb
-    from tests.protocol.traces import app, traces
+    from tests.protocol.traces import app, traces, unnamed
 
     assert "mz_workflows_host._native" in sys.modules, "the SDK does not use the Rust core"
     trace = traces()["nested call and repeat"]
@@ -115,7 +115,7 @@ async def check_sdk():
             if side == "runtime":
                 await socket.send(frame.SerializeToString())
             else:
-                sent.append(pb.Frame.FromString(await socket.recv(decode=False)))
+                sent.append(unnamed(await socket.recv(decode=False)))
         await socket.close()
 
     async with asyncio.timeout(10), serve(runtime, "127.0.0.1", 0) as server:

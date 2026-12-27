@@ -60,4 +60,12 @@ If you find a bug in another way, such as by reading the dataflow, first change 
 
 ## Limits
 
-The simulator trusts its [model of Materialize](../tests/simulation/materialize.py). It has no real sockets, no process death and no Java or TypeScript workers. The engine tests cover the real database, and [conformance](../tests/conformance/) covers the other languages.
+The simulator trusts its [model of Materialize](../tests/simulation/materialize.py). It has no real sockets, no process death and no Java or TypeScript workers. A [check with real processes](../tests/conformance/embedded/README.md#kill-and-freeze-workers) covers those with a few chosen faults, and the engine tests cover the real database.
+
+## Where it runs
+
+- **Every push.** The saved schedules, the short ones around each fault, the mutants and ten minutes of random search. The check with real processes runs in all three languages.
+- **Every night.** [nightly.yml](../.github/workflows/nightly.yml) strikes at every event, switches builds throughout every path, and searches at random for 90 minutes on each of three machines. GitHub starts it only if the file is also on the default branch.
+- **Before a new DDIR server.** Set `MZ_WORKFLOWS_DDIR_SERVER` to the new binary and run the same commands.
+
+The seeds come from the number of the CI run, so no two searches try the same schedules.

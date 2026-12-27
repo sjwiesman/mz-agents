@@ -233,14 +233,28 @@ The work found these bugs, some by simulation and some by reading:
 
 ### Step 4. Upgrade in place
 
+**Complete.** [For users](../../README.md#deploy-new-code) · [Builds on the wire](../protocol.md#builds) · [Test under load](../../tests/ddir/test_upgrade.py)
+
+An activation is one edit. The code of a function is a row that each evaluation reads, so the rules for changed rows decide what runs again. These things differ from the outline or are limits:
+
+| | |
+| --- | --- |
+| **Names** | A build is the fingerprint of its artifact, which includes the `build` string. The digest covers the files that define the handlers. It tells apart workers of one build and never picks the build |
+| **Cost** | Every activation runs all live functions again, also those whose code is the same. Their calls and decisions stand, so nothing is sent twice |
+| **What cannot change** | The key, columns and readiness of a view, and the types of an action or observable under the same name. `deploy` refuses it. An action that becomes `idempotent` needs a new name |
+| **Removed actions** | `activate` refuses while the old build has an open hold or an unknown outcome for one. With `--force` the hold ends in `mw.failures` until a build that has the action is active again |
+| **Counts** | `mw.builds` keeps the workers of a session that died, because only the session itself updates them |
+
 - Add the code digest, the implicit read, builds on slots, `deploy`, `activate` and the compatibility check. Remove `build` from observation identity.
 
 **Done when** 10,000 schedules pass with activations and rollbacks at arbitrary cuts, and a real deploy under load loses no work and repeats no effect.
 
 ### Step 5. Keep searching
 
-- **Every change:** saved regressions, enumerated short schedules, ten minutes of random search, the double-run check.
-- **Nightly:** long search with fresh seeds, all mutants, `sometimes` checks, the system tests in three languages.
+**Complete on this branch.** [Where it runs](../simulation.md#where-it-runs) · [Real processes](../../tests/conformance/embedded/README.md#kill-and-freeze-workers)
+
+- **Every change:** saved regressions, enumerated short schedules, ten minutes of random search, the double-run check, and real workers in three languages that are killed and frozen.
+- **Nightly:** long search with fresh seeds, all single faults and switches, `sometimes` checks. GitHub starts it only once the workflow file is on `main`.
 - **Before a release or a DDIR update:** the whole corpus on the candidate binary.
 
 ## Decisions

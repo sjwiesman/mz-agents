@@ -214,7 +214,7 @@ def test_a_hold_that_the_new_build_cannot_undo_waits_for_the_old_one():
                 await ready(demo, build)
                 activate(demo.db, build, force=True)
                 await until(demo, "SELECT value FROM workflow_outputs", [("nothing",)])
-                await until(demo, "SELECT kind, name FROM failures", [("lost", "shelf")])
+                await until(demo, "SELECT kind, name FROM failures", [("unanswered", "shelf")])
                 assert shelves == {"A": 1}
                 demo.db.execute("DELETE FROM app.orders")
                 activate(demo.db, one.fingerprint)
