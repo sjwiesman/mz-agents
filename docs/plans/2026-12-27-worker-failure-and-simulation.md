@@ -233,7 +233,7 @@ The work found these bugs, some by simulation and some by reading:
 
 ### Step 4. Upgrade in place
 
-**Complete.** [For users](../../README.md#deploy-new-code) · [Builds on the wire](../protocol.md#builds) · [Test under load](../../tests/ddir/test_upgrade.py)
+**Built. The search of 10,000 schedules is still running.** [For users](../../README.md#deploy-new-code) · [Builds on the wire](../protocol.md#builds) · [Test under load](../../tests/ddir/test_upgrade.py)
 
 An activation is one edit. The code of a function is a row that each evaluation reads, so the rules for changed rows decide what runs again. These things differ from the outline or are limits:
 
