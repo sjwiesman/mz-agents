@@ -6,6 +6,7 @@ the other's limits to check itself against, so most tests here let the two talk.
 
 import random
 from collections import defaultdict, deque
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
@@ -69,6 +70,11 @@ def opened(*workers: int) -> Packets:
     return runtime
 
 
+def brief(frame: bytes) -> tuple[int, str]:
+    """What identifies a frame. In CI pytest explains a failure in full, and never finishes with megabytes."""
+    return len(frame), sha256(frame).hexdigest()
+
+
 def converse(seed: int, runtime: Packets):
     """Two ends talk at random, over two pipes that hold messages for any time."""
     rng = random.Random(seed)
@@ -97,7 +103,7 @@ def converse(seed: int, runtime: Packets):
             case "say" if live:
                 worker, data = rng.choice(live), frame()
                 process.send(worker, data)
-                said[worker].append(data)
+                said[worker].append(brief(data))
             case "leave" if live:
                 worker = rng.choice(live)
                 process.step(end=worker)
@@ -118,12 +124,12 @@ def converse(seed: int, runtime: Packets):
                     runtime.end(event.worker)
                 else:
                     assert event.cost, "a correct process breaks no limit"
-                    heard[event.worker].append(event.frame)
+                    heard[event.worker].append(brief(event.frame))
                     runtime.consumed(event)
             case "tell" if runtime.lanes:
                 worker, data = rng.choice(list(runtime.lanes)), frame()
                 if not runtime.lanes[worker].ending:
-                    told[worker].append(data)
+                    told[worker].append(brief(data))
                 runtime.send(worker, data)
             case "dismiss" if runtime.lanes:
                 worker = rng.choice(list(runtime.lanes))
@@ -136,7 +142,7 @@ def converse(seed: int, runtime: Packets):
             case "hear" if down:
                 output = process.step(received=down.popleft())
                 if output.HasField("frame"):
-                    got[output.frame.worker].append(output.frame.frame)
+                    got[output.frame.worker].append(brief(output.frame.frame))
                 elif output.HasField("over"):
                     over[output.over.worker] = output.over
                 else:

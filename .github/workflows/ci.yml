@@ -238,6 +238,7 @@ jobs:
 
   workflows:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     services:
       materialize:
         image: materialize/materialized:v26.47.0
