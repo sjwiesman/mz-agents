@@ -247,7 +247,7 @@ The runtime checks every message. It checks the sequence, the grants, each value
 - **Suspension is not cancellation.** It is a normal end. Nothing of the call survives in the worker, and cleanup in user code runs. A later assignment runs the function from the top, possibly in another language.
 - **Cancellation reaches the worker as a closed socket.** The runtime allows 30 seconds by default for an evaluation, and for a provider at least 5 seconds beyond the longest declared timeout.
 - **A provider call that has started can still take effect** after its timeout or after the socket closes. Nobody sends it again.
-- **A disconnected worker is not replaced.** An idle one loses its slot. One with an open assignment stops the runtime.
+- **A disconnected worker is not replaced.** Its slot is not given to another worker. One with an open assignment stops the runtime. After an idle one disconnects, the runtime stops when it gives that slot its next job.
 
 ## Trust
 

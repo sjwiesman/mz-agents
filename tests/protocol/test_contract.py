@@ -306,17 +306,13 @@ def test_limits_and_backpressure():
         with pytest.raises(ProtocolError, match="sequence"):
             await stream.batch(pb.Batch(first=1, facts=[fetch] * (MAX_BATCH + 1)))
         relay.db.peek.assert_not_called()
-        stream.events = asyncio.Queue(maxsize=1)
         await stream.batch(pb.Batch(first=1, facts=[fetch]))
         repeat = pb.Fact(reread=1)
+        assert not relay.rows
         await stream.batch(pb.Batch(first=2, facts=[repeat] * (MAX_BATCH - 1)))
-        assert stream.events.full()
-        pending = asyncio.create_task(stream.batch(pb.Batch(first=MAX_BATCH + 1, facts=[repeat] * MAX_BATCH)))
-        await asyncio.sleep(0)
-        assert not pending.done()
-        assert len(stream.events.get_nowait().rows) == MAX_BATCH
-        await pending
-        assert len(stream.events.get_nowait().rows) == MAX_BATCH
+        assert len(relay.rows) == MAX_BATCH
+        await stream.batch(pb.Batch(first=MAX_BATCH + 1, facts=[repeat] * MAX_BATCH))
+        assert len(relay.rows) == 2 * MAX_BATCH and relay.db.stage.await_count == 2
         stream.count = MAX_FACTS
         with pytest.raises(ProtocolError, match="too many"):
             await stream.emit("read", ())

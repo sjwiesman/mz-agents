@@ -181,13 +181,17 @@ The simulator comes before the fixes, so each fix starts from a failing schedule
 
 ### Step 0. Write down the contract and stop the worst case
 
-- Add the tables of parts 2 and 3 to the [protocol](../protocol.md) as the target, and correct the claim about idle workers.
+**Complete.** [Sessions](../protocol.md#sessions) · [Models](../../formal/MODEL.md#lost-workers-and-upgrades)
+
+- Say in the [protocol](../protocol.md) what happens today when a worker is lost, and correct the claim about idle workers. The tables of parts 2 and 3 move there with the steps that make them true.
 - Make `run` refuse a database that has a delivery log from an earlier session, unless told otherwise. **Do this first.** When a runtime stops, starting it again is the natural reaction, and today that repeats completed commits.
 - Add TLC models `Lease` (loss, late replies, parking) and `Upgrade` (activation with work in flight), with mutations.
 
 **Done when** the models hold, each mutation breaks its named property, and a second `run` fails with a clear message.
 
 ### Step 1. Make the runtime deterministic
+
+**Complete.** [One ordered input](../protocol.md#one-ordered-input) · [Tests](../../tests/ddir/test_replay.py)
 
 - Split `engine.py` into a core and a shell with a sequencer. Fix every row of the table in part 1 except leases, which come in step 3.
 - Add the lint rule and the double-run check.
@@ -196,14 +200,14 @@ The simulator comes before the fixes, so each fix starts from a failing schedule
 
 ### Step 2. Build the simulator
 
-- Add the virtual clock, simulated Materialize, network and providers, the raw-frame worker, the properties, replay and shrinking under `tests/simulation/`.
+- Add the virtual clock, simulated Materialize, network and providers, the properties, replay and shrinking under `tests/simulation/`.
 - Use the timing of each fault as the first dimension to enumerate.
 
 **Done when** it finds every failure in [Where we are](#where-we-are) that the step 0 guard has not fixed, on unmodified code, and each shrinks to at most two orders and two workers.
 
 ### Step 3. Survive lost workers and failing code
 
-- Retract slots, number sessions, add leases, the "never sent" outcome, delays, parking and `mw.failures`. Isolate malformed frames.
+- Retract slots, number sessions, add leases, the "never sent" outcome, delays, parking and `mw.failures`. Isolate malformed frames, and add a worker to the simulator that sends raw frames without an SDK.
 - Update `MODEL.md`, TLC and Lean, including the slot limit.
 
 **Done when** 10,000 schedules pass with every fault except upgrades, every mutant is caught and every `sometimes` check is reached.
@@ -220,12 +224,14 @@ The simulator comes before the fixes, so each fix starts from a failing schedule
 - **Nightly:** long search with fresh seeds, all mutants, `sometimes` checks, the system tests in three languages.
 - **Before a release or a DDIR update:** the whole corpus on the candidate binary.
 
-## Decisions for you
+## Decisions
 
-| Question | Recommendation | Why |
+Approved on December 27, 2026.
+
+| Question | Decision | Why |
 | --- | --- | --- |
-| Can a lost call be sent again? | Unknown by default. Add `idempotent=True` to let an action resend with **the same operation ID** | Many providers accept an idempotency key. Without this, every crash during such a call needs a lookup or a person |
+| Can a lost call be sent again? | Unknown by default. `idempotent=True` lets an action resend with **the same operation ID** | Many providers accept an idempotency key. Without this, every crash during such a call needs a lookup or a person |
 | Does an exception in workflow code retry? | No. Park until its evidence or code changes | Workflow code does no I/O, so a retry repeats the error. The cost is that a rare transient error, such as running out of memory in Python, also parks |
 | Does a deploy switch everything at once? | Yes, at one cut | A gradual rollout means two versions deciding over shared balances. Comparing v2 answers before activation is a safer later step |
 | Should we buy Antithesis? | Not now. Use its style of properties and revisit after step 4 | Our nondeterminism is small enough to remove, and replay in our own process is faster to debug. Its strength would be the parts the simulator fakes: real Materialize, sockets and processes |
-| Is this branch still separate from `main`? | Decide before step 1 | `CLAUDE.md` and the README call it research that never merges. That conflicts with taking it to production |
+| Is this branch still separate from `main`? | Yes. It goes to production without merging | `main` keeps the SQL reference |

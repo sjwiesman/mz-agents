@@ -34,7 +34,7 @@ Start with the [resolver theorem](lean/Model.lean) and the [bounded resolver](sp
 - The worker is trusted to send the [rules](../docs/protocol.md#rules) that the registered policy yields for the exact request, and the same ones in every invocation. The runtime checks their names, bounds and shape, and takes limits, prices and windows from the application. It cannot tell a wrong key or amount from the intended one. The claims below hold for the rules as sent. A release or compensation follows the forward rules of the same invocation, so it cannot name other balances.
 - Worker code is deterministic given explicit inputs, recorded reads and children. A read includes absence. Calls with effects are represented by declarations and receipts. The runtime checks provider authorization at delivery. A local allocation validates its covered evidence during resolution.
 - A provider's actual charge is bounded by its quote. An unresolved call can stay unresolved. The finite `Cycle` progress check assumes fair execution and eventual replies. The `Hold` check assumes weak fairness for continuously enabled holds.
-- Failure recovery, resuming subscriptions, mixed code versions and provider internals are outside the model. The [earlier models](https://github.com/sjwiesman/mz-agents/tree/78c90ebb25b1fda406d5b9c1105fc1f590215cb7/formal) are available in Git history.
+- [Lost workers and upgrades](#lost-workers-and-upgrades) have models that the implementation does not follow yet. Resuming subscriptions and provider internals are outside the model. The [earlier models](https://github.com/sjwiesman/mz-agents/tree/78c90ebb25b1fda406d5b9c1105fc1f590215cb7/formal) are available in Git history.
 
 ## DDIR assignment and guarded publication
 
@@ -143,6 +143,14 @@ An applied allocation commits a charge. A matching provider may begin after the 
 A read starts without an open application. If an application with reservation epoch at or before publication has not settled by P, it might already be reflected. SQL suppresses both positive admission and shortage until the ambiguity clears. A later reservation cannot have reached the provider before publication. The source must expose completed debits to subsequent reads. Other external writers may still change stock after sampling.
 
 Lean checks interval addition, the overlap error bound and equality for clean reads. TLC interleaves two unit purchases, their physical changes and definitive outcomes with two sampling attempts. The accounting invariant checks duplicate releases. The clean-read invariant checks the visible balance against the covered purchases. Both mutations violate their intended invariant. The generic resolver model also includes a signed release with an ordinary key write. The tests cover overlap, partial visibility across partitions, receipt replay, refused delivery, and checkpoint replacement. Permanent identities still require storage.
+
+## Lost workers and upgrades
+
+These two models state the [intended behavior](../docs/plans/2026-12-27-worker-failure-and-simulation.md). Today the runtime stops when a busy worker is lost, and an installation has one build.
+
+[Lease](spec/Lease.tla) follows one job across workers that crash, or lose their connection and keep running. An evaluation publishes nothing before its finish, so it runs again on another worker and parks after repeated losses. A call that was lost before its request was written goes to another worker. After that the outcome is in doubt, and only an answer from outside settles it. A provider therefore acts at most once, and every job ends as an answer or as a visible failure. That assumes that the answer from outside says no only when the request can no longer arrive. The mutations resend after a loss, accept a late finish, doubt a request that was never written, never park, keep the slot of a lost session or keep its job. Two witnesses show that a request can go to a session that is already dead, and that a provider can act for a worker that the engine has given up on.
+
+[Upgrade](spec/Upgrade.tla) activates a second build while work is under way, and can roll it back. The active build is a row that every evaluation reads. A live answer that cites the other build is stale. The guard rejects a permanent decision if the row changed after its pin, and the workflow runs again. The whole reply is dropped then, because an evaluation that ended without its decision would leave the row without an answer. A provider call belongs to its operation and settles under any build. The mutations ignore the evidence, give work to the wrong build, skip the guard, repeat a call or keep the slot of a retired build.
 
 ## Running the checks
 

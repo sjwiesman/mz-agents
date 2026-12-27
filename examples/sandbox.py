@@ -14,7 +14,7 @@ from psycopg.conninfo import make_conninfo
 from mz_workflows.sdk.worker import serve
 from mz_workflows_runtime.cli import DEFAULT_URL
 from mz_workflows_runtime.deployment import install, prepare
-from mz_workflows_runtime.engine import Drain, listen
+from mz_workflows_runtime.listener import Drain, listen
 
 
 @dataclass

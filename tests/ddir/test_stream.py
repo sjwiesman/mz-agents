@@ -27,7 +27,7 @@ async def rejected(relay):
     async with server(PROBE, INPUTS) as db:
         await db.advance(
             [
-                *registration(relay.deployed),
+                *registration(relay.deployed, "test"),
                 ("slots", Update(1)),
                 ("rows", Update((driver.name, job.owner[1]), job.args)),
             ]
@@ -162,7 +162,6 @@ def test_blocked_final_cannot_supply_a_result():
         )
         await relay.stream.batch(pb.Batch(first=2, facts=[pb.Fact(end=pb.End(final=pb.Final(result="[]")))]))
         await relay.stream.finish(pb.Finish(count=2))
-        relay.rows = relay.events.get_nowait().rows
         await rejected(relay)
 
     asyncio.run(run())
@@ -260,7 +259,6 @@ def test_reject_skipping_an_earned_inverse():
         await relay.exchange(pb.Batch(first=7, facts=[pb.Fact(compensate=1), pb.Fact(fetch=fetch)]))
         await relay.exchange(pb.Batch(first=9, facts=[pb.Fact(end=pb.End(suspended=True))]))
         await relay.stream.finish(pb.Finish(count=9))
-        relay.rows = relay.events.get_nowait().rows
         await rejected(relay)
 
     asyncio.run(run())
@@ -293,14 +291,13 @@ def test_a_pause_needs_an_unknown_outcome(outcome):
         await relay.exchange(pb.Batch(first=1, facts=facts))
         await relay.exchange(pb.Batch(first=3, facts=[pb.Fact(end=pb.End(paused=True))]))
         await relay.stream.finish(pb.Finish(count=3))
-        relay.rows = relay.events.get_nowait().rows
         if outcome == 0:
             await rejected(relay)
             return
         async with server(PROBE, INPUTS) as db:
             await db.advance(
                 [
-                    *registration(relay.deployed),
+                    *registration(relay.deployed, "test"),
                     ("slots", Update(1)),
                     ("rows", Update(("app.orders", "a"), '{"qty":1}')),
                 ]
@@ -338,7 +335,11 @@ def test_step_deadline_survives_staging():
             job = pb.Invoke(fn="timed_quote", owner="timed_quote:a", args='{"qty":50}')
             relay = Relay(app, job, db=db)
             await db.advance(
-                [*registration(relay.deployed), ("slots", Update(1)), ("rows", Update(("app.orders", "a"), job.args))]
+                [
+                    *registration(relay.deployed, "test"),
+                    ("slots", Update(1)),
+                    ("rows", Update(("app.orders", "a"), job.args)),
+                ]
             )
             finish = await relay.run()
             await db.stage(relay.rows)

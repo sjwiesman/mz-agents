@@ -2,12 +2,12 @@
 
 from collections.abc import Iterator
 from typing import LiteralString, cast
-from uuid import uuid4
 
 import psycopg
 
 from mz_workflows_contracts import application_id
 from mz_workflows_contracts.protocol.session import ProtocolError
+from mz_workflows_contracts.values import digest
 
 from .codec import Change, Update
 from .install import adapter
@@ -84,8 +84,11 @@ async def installed(db: psycopg.AsyncConnection) -> Deployed:
     return load(artifact)
 
 
-def registration(deployed: Deployed) -> Iterator[Change]:
-    """Persistent inputs installed at the timestamp of the first closed snapshot."""
+def registration(deployed: Deployed, session: str) -> Iterator[Change]:
+    """Persistent inputs installed at the timestamp of the first closed snapshot.
+
+    The nonce tells a refusal by a rule from the refusals of a provider. It differs between sessions.
+    """
     app = deployed.specification
     for fn in app.functions:
         if over := driver(fn):
@@ -120,4 +123,4 @@ def registration(deployed: Deployed) -> Iterator[Change]:
             if fn.decision.HasField("page"):
                 yield "pages", Update(fn.name, fn.decision.page.limit)
     if app.actions:
-        yield "nonce", Update((), (uuid4().hex, "a rule failed: "))
+        yield "nonce", Update((), (digest("nonce", session)[:32], "a rule failed: "))

@@ -28,14 +28,14 @@ LOAD = """
 from pathlib import Path
 from mz_workflows_runtime.deployment import load, registration
 deployed = load(Path(sys.argv[1]).read_bytes())
-assert list(registration(deployed))
+assert list(registration(deployed, "test"))
 print(deployed.fingerprint, *deployed.functions)
 """
 
 
 @asynccontextmanager
-async def command(*args):
-    process = await asyncio.create_subprocess_exec(sys.executable, *args, stdout=asyncio.subprocess.PIPE)
+async def command(*args, stderr=None):
+    process = await asyncio.create_subprocess_exec(sys.executable, *args, stdout=subprocess.PIPE, stderr=stderr)
     try:
         yield process
     finally:
@@ -44,8 +44,8 @@ async def command(*args):
         await process.wait()
 
 
-def runtime(*args):
-    return command("-c", RUNTIME, *args)
+def runtime(*args, stderr=None):
+    return command("-c", RUNTIME, *args, stderr=stderr)
 
 
 def sdk(*args):
@@ -73,7 +73,7 @@ def test_the_runtime_never_imports_the_sdk(tmp_path):
 
     usage = python("-c", RUNTIME, "--help")
     assert usage.returncode == 0, usage.stderr
-    assert all(name in usage.stdout for name in ("install", "run", "maintain"))
+    assert all(name in usage.stdout for name in ("install", "run", "replay", "maintain"))
 
 
 def test_quote_cli(mz, tmp_path):
@@ -102,5 +102,13 @@ def test_quote_cli(mz, tmp_path):
                             assert await maintenance.wait() == 0
                         await wait(db, "SELECT count(*) FROM mw.obsolete", [(0,)])
                         await wait(db, OUTPUT, [("A17", 15)])
+
+                # The receipts of the first session are gone, so a second one must not start by accident.
+                async with runtime("run", "--port", "0", "--url", url, stderr=subprocess.PIPE) as second:
+                    _, error = await second.communicate()
+                    assert second.returncode == 1 and error.startswith(b"An earlier session has used this database")
+                async with runtime("run", "--port", "0", "--url", url, "--allow-repeats") as engine:
+                    assert engine.stdout
+                    assert (await engine.stdout.readline()).startswith(b"ws://")
 
     asyncio.run(run())

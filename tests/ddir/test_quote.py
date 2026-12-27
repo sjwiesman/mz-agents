@@ -13,7 +13,7 @@ from mz_workflows.sdk import worker
 from mz_workflows_runtime.bridge import Cut, cuts
 from mz_workflows_runtime.codec import Update
 from mz_workflows_runtime.deployment import install, load, registration
-from mz_workflows_runtime.engine import listen
+from mz_workflows_runtime.listener import listen
 from tests.reference.db import scratch
 
 
@@ -176,7 +176,7 @@ def test_closed_source_cuts():
         yield 2000, True, None, None, None, None, None, None, None, None
 
     async def run():
-        initial = tuple(registration(load(quotes([]).build_artifact())))
+        initial = tuple(registration(load(quotes([]).build_artifact()), "test"))
         assert initial == (("bindings", Update("app.orders", ("quote", "@quote"))), ("constants", Update("", 1)))
         stream = cuts(events(), initial)
         first = await anext(stream)
@@ -207,7 +207,7 @@ def test_empty_snapshot_registration():
         yield 82, True, None, None, None, None, None, None, None, None
 
     async def run():
-        initial = tuple(registration(load(quotes([]).build_artifact())))
+        initial = tuple(registration(load(quotes([]).build_artifact()), "test"))
         stream = cuts(events(), initial)
         assert await anext(stream) == Cut(79, list(initial))
         assert await anext(stream) == Cut(81, [])
@@ -222,7 +222,7 @@ def test_disconnect_discards_staged_facts(mz):
     from websockets.exceptions import ConnectionClosed
 
     from mz_workflows_contracts.protocol import runtime_pb2 as pb
-    from mz_workflows_contracts.protocol.session import MAX_BATCH, VERSION, decode, reply
+    from mz_workflows_contracts.protocol.session import MAX_BATCH, VERSION, ProtocolError, decode, reply
 
     async def run():
         app = quotes([])
@@ -249,7 +249,7 @@ def test_disconnect_discards_staged_facts(mz):
                         await socket.send(reply(pin, batch=batch))
                         decode(await socket.recv(), "values", pin=pin)
                     await asyncio.sleep(5)
-            except* ConnectionClosed:
+            except* ProtocolError:
                 disconnected = True
             assert disconnected
             assert db.execute(OUTPUT).fetchall() == []

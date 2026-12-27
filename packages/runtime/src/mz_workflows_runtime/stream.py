@@ -1,15 +1,11 @@
 """Relay ordered sites under the live call grants of a single assignment."""
 
-import asyncio
 from dataclasses import dataclass, field
-from uuid import uuid4
-
-from websockets.asyncio.server import ServerConnection
 
 from mz_workflows_contracts import dumps
 from mz_workflows_contracts.application_pb2 import Function
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
-from mz_workflows_contracts.protocol.session import MAX_BATCH, MAX_FACTS, ProtocolError, decode, reply
+from mz_workflows_contracts.protocol.session import MAX_BATCH, MAX_FACTS, ProtocolError
 
 from .codec import Change, Term, Update, checked
 from .evidence import Policies, Policy, canonical, canonical_result, final_values
@@ -26,7 +22,6 @@ from .inputs import (
     Reference,
     RowAnswer,
     RuleInput,
-    Stage,
     StepAnswer,
     UseSite,
     WaitGroup,
@@ -69,8 +64,13 @@ class Grant:
 class Stream:
     """Only the current call can request data. A return retires its grant."""
 
-    def __init__(self, db: Server, deployed: Deployed, job: Evaluation, events: asyncio.Queue):
-        self.db, self.deployed, self.job, self.events = db, deployed, job, events
+    def __init__(self, db: Server, deployed: Deployed, job: Evaluation, proposal: str):
+        # A final workflow makes one proposal in each assignment, under this ID.
+        self.db, self.deployed, self.job, self.proposal = db, deployed, job, proposal
+        self.pin = pb.Frame(
+            assignment=pb.AssignmentId(slot=job.id.slot, epoch=job.id.epoch),
+            invoke=pb.Invoke(owner=":".join(job.owner), fn=job.fn, args=job.args),
+        )
         self.policy = Policy(deployed, ":".join(job.owner))
         # The rules of every request so far, by resource, operation and target.
         self.quoted: dict[tuple[str, int, str], Compiled | None] = {}
@@ -95,7 +95,7 @@ class Stream:
 
     async def flush(self):
         if self.rows:
-            await self.events.put(Stage(self.rows))
+            await self.db.stage(self.rows)
             self.rows = []
             self.buffered = 0
 
@@ -329,32 +329,11 @@ class Stream:
         policy = self.policy.decision(frame.fn, final)
         pending = final.pending
         site = (pending.source, pending.accept, final.otherwise, final.deadline_ms, pending.timeout_ms)
-        await self.emit("proposal", (uuid4().hex, len(values), *site))
+        await self.emit("proposal", (self.proposal, len(values), *site))
         for i, value in enumerate(values, 1):
             await self.emit("item", (i, value))
         if policy:
             await self.emit("rule", RuleInput.of("", COMMIT, "", policy))
-        for branch in pending.release.items():
+        # A protobuf map has no order of its own.
+        for branch in sorted(pending.release.items()):
             await self.emit("branch", branch)
-
-
-async def invoke(
-    db: Server, socket: ServerConnection, deployed: Deployed, events: asyncio.Queue, job: Evaluation
-) -> Completion:
-    pin = pb.Frame(
-        assignment=pb.AssignmentId(slot=job.id.slot, epoch=job.id.epoch),
-        invoke=pb.Invoke(owner=":".join(job.owner), fn=job.fn, args=job.args),
-    )
-    stream = Stream(db, deployed, job, events)
-    await socket.send(pin.SerializeToString())
-    while True:
-        frame = decode(await socket.recv(), "batch", "finish", "failure", pin=pin)
-        if frame.HasField("failure"):
-            raise ProtocolError(f"worker failed: {frame.failure}")
-        if frame.HasField("finish"):
-            return await stream.finish(frame.finish)
-        answer = await stream.batch(frame.batch)
-        if isinstance(answer, pb.Values):
-            await socket.send(reply(pin, values=answer))
-        elif isinstance(answer, pb.Found):
-            await socket.send(reply(pin, found=answer))

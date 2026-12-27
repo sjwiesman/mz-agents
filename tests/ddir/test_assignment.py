@@ -1,27 +1,31 @@
 """Compare DDIR matching to an oldest-waiting-first queue."""
 
 import asyncio
+from dataclasses import replace
 from datetime import timedelta
 from random import Random
+from unittest.mock import AsyncMock
 
 import pytest
 
 from mz_workflows.sdk.app import App
 from mz_workflows_contracts.protocol.session import ProtocolError
-from mz_workflows_runtime import inputs
 from mz_workflows_runtime.codec import Update
-from mz_workflows_runtime.engine import dispatch
+from mz_workflows_runtime.deployment import load
+from mz_workflows_runtime.engine import Engine, Fence, Send, Timer, Worker
 from mz_workflows_runtime.inputs import (
     COMMIT,
     MAINTAIN,
+    OBSERVE,
     AssignmentId,
+    Authorize,
     DeclarationInput,
     Intent,
     NodeInput,
     ProviderReply,
     Question,
     RuleInput,
-    Slot,
+    Settlement,
 )
 from mz_workflows_runtime.providers import History
 from mz_workflows_runtime.server import pulse, server
@@ -76,24 +80,52 @@ def test_parallel_assignment():
 
 
 def test_exact_completion():
-    slot = Slot(1)
-    slots = {1: slot}
-    assigned = {"evaluate": [Update((1, 3), (("quote", "a"), ("price", "4")))]}
-    dispatch(slots, 3, assigned.copy())
-    assert slot.epoch == 3 and slot.jobs.get_nowait().id == AssignmentId(1, 3)
-    with pytest.raises(ProtocolError):
-        dispatch(slots, 3, assigned.copy())
-    with pytest.raises(ProtocolError):
-        dispatch(slots, 4, {"skip": [Update((1, 2))]})
-    slot.epoch = None
-    dispatch(slots, 4, {"service": [Update((1, 4), "r")]})
-    assert slot.jobs.get_nowait() == inputs.Service(AssignmentId(1, 4))
-    for disposition in ("skip", "transfer"):
-        dispatch(slots, 5, {disposition: [Update((1, 4))]})
-        assert slot.delivery.get_nowait() == disposition
-    slot.closed = True
-    with pytest.raises(ProtocolError):
-        dispatch(slots, 5, {"transfer": [Update((1, 4))]})
+    async def run():
+        app = App("exact")
+
+        @app.observable()
+        async def ask(zone: str) -> str:
+            return zone
+
+        effects = []
+
+        async def emit(effect):
+            effects.append(effect)
+
+        engine = Engine(AsyncMock(), load(app.build_artifact()), "session", 1, 30, emit)
+        worker = engine.sockets[7] = engine.slots[1] = Worker(1, 7)
+        assigned = {"evaluate": [Update((1, 3), (("quote", "a"), ("price", "4")))]}
+        with pytest.raises(ProtocolError):
+            await engine.dispatch(4, assigned.copy())
+        command = Update((1, 4), ("op", ("quote", "a"), OBSERVE, "ask", "", '["West"]', "", "", "", -1))
+        await engine.dispatch(4, {"service": [Update((1, 4), "r")]})
+        assert worker.epoch == 4 and effects == [Timer(7, 4, 30), Fence(1)]
+        [asked] = engine.replies.waiting
+        assert isinstance(asked.event, Authorize) and asked.event.id == AssignmentId(1, 4)
+        for wrong in (
+            {"service": [Update((1, 5), "r")]},
+            {"skip": [Update((1, 2))]},
+            {"send": [replace(command, key=(1, 2))]},
+            {"skip": [Update((2, 4))]},
+        ):
+            with pytest.raises(ProtocolError):
+                await engine.dispatch(5, wrong)
+        await engine.dispatch(5, {"send": [command]})
+        assert isinstance(effects[-1], Send) and effects[-1].socket == 7
+        # One authorization leads to one request.
+        with pytest.raises(ProtocolError):
+            await engine.dispatch(5, {"send": [command]})
+        for epoch, disposition in ((6, "skip"), (7, "transfer")):
+            worker.epoch = worker.exchange = None
+            await engine.dispatch(epoch, {"service": [Update((1, epoch), "r")]})
+            await engine.dispatch(epoch + 1, {disposition: [Update((1, epoch))]})
+            assert engine.replies.waiting[-1].event == Settlement(AssignmentId(1, epoch))
+        worker.epoch = worker.exchange = None
+        worker.closed = True
+        with pytest.raises(ProtocolError):
+            await engine.dispatch(9, {"service": [Update((1, 9), "r")]})
+
+    asyncio.run(run())
 
 
 def test_late_connections():

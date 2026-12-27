@@ -10,7 +10,30 @@ Run one runtime for the installed [artifact](contracts.md). The runtime loads it
 
 [Assignment](../packages/runtime/src/mz_workflows_runtime/ddp/program/assignment.ddp) pairs waiting jobs with free slots. A job occupies one owner or one service resource. The assignment ID consists of the slot and its starting Materialize timestamp. Every response must echo this ID. That timestamp pins all reads and is the workflow's `ctx.read_at`. Later assignments on the same slot have different IDs.
 
-The [pump](../packages/runtime/src/mz_workflows_runtime/engine.py) forwards source edits at their original timestamps. It seals only complete cuts. A single progress message can close several distinct event times. The pump drains tails in timestamp order, retains the oldest active lookup pin and publishes the changes at each timestamp in one Materialize transaction. Public outputs can lag current application inputs.
+The [engine](../packages/runtime/src/mz_workflows_runtime/engine.py) forwards source edits at their original timestamps. It seals only complete cuts. A single progress message can close several distinct event times. The engine drains tails in timestamp order, retains the oldest active lookup pin and publishes the changes at each timestamp in one Materialize transaction. Public outputs can lag current application inputs.
+
+## Sessions
+
+A session is one run of the runtime against an installation. Its receipts, observations and decisions live in the memory of DDIR, so they end with it. A second session on the same database would repeat every completed action. The runtime therefore records its session in the table `sessions` before it sends the first job, and `mz-workflows run` refuses a database that another session has used. A session without a worker has done nothing and leaves no record. Two runtimes that start at the same time cannot both continue, because each one writes its record before it reads the others.
+
+Install the application in a new database to start again. `--allow-repeats` skips the check. Use it only if every action can safely happen twice.
+
+## One ordered input
+
+The runtime has two parts. The [listener](../packages/runtime/src/mz_workflows_runtime/listener.py) owns everything that waits: sockets, Materialize, timers and one random session ID. It puts what happens into one queue. The [engine](../packages/runtime/src/mz_workflows_runtime/engine.py) takes one entry at a time and answers with effects. It has no clock, no random numbers and no tasks, and a lint rule keeps it that way. It derives every ID from the session ID.
+
+| Entry | What happened | It leads to |
+| --- | --- | --- |
+| `Boot` | The session starts with an artifact and limits | The first inputs of DDIR |
+| `Cut` | Materialize closed a timestamp | Jobs, releases and published rows |
+| `Connected`, `Received`, `Disconnected` | A socket opened, delivered one frame or closed | A slot, a pinned read or staged facts |
+| `Fenced` | A strict serializable read returned a timestamp | Finished work that the next covering cut takes |
+| `Expired` | An evaluation or a provider call ran out of time | The end of the session |
+| `Idle` | An embedding test asks when no work is left | An answer once nothing can follow |
+
+`mz-workflows run --journal FILE` writes each entry to a file before the engine takes it. `mz-workflows replay FILE` runs the engine and DDIR on the entries again, without a database, workers or providers. It prints the same frames and the same rows, byte for byte, for any number of DDIR threads. A failure in the engine or the dataflow therefore needs only its journal. Failures of the listener, of user code and of Materialize show only in what reached the engine.
+
+The journal holds application rows, arguments and provider answers. Only its owner can read the file. It stops at `--journal-limit`, and the part before that still replays.
 
 ## Ordered facts
 
@@ -33,7 +56,7 @@ The [relay](../packages/runtime/src/mz_workflows_runtime/stream.py) checks acces
 
 A pinned lookup never waits for the next source cut. A value in `rows` answers directly. On a miss the relay checks the source-wide block at the same pin before reporting absence. An ordinary call uses `reuse`. A step uses `steps`, where a seal takes precedence over a live answer. Only a sealed step lets the calling workflow continue immediately.
 
-The worker flushes before a dependent request, at 64 facts, around 64 KiB or at completion. The runtime streams bounded chunks into the pump and applies backpressure. A frame is limited to 8 MiB. The relay permits up to 512 active grants, 262,144 worker facts, 262,144 projected facts and 64 MiB of projected payload per assignment. A single projected fact can contain up to 8 MiB. Oversized attempts fail. The SDK retains the live stack and at most 128 memoized reads and 128 compute answers per frame. Declaration bindings survive only until their declaring frame closes.
+The worker flushes before a dependent request, at 64 facts, around 64 KiB or at completion. The runtime streams bounded chunks into DDIR and applies backpressure. A frame is limited to 8 MiB. The relay permits up to 512 active grants, 262,144 worker facts, 262,144 projected facts and 64 MiB of projected payload per assignment. A single projected fact can contain up to 8 MiB. Oversized attempts fail. The SDK retains the live stack and at most 128 memoized reads and 128 compute answers per frame. Declaration bindings survive only until their declaring frame closes.
 
 ## The worker's core
 
@@ -58,11 +81,11 @@ The worker chooses the keys and amounts. The relay can tell that a rule is well 
 
 [Staging](../packages/runtime/src/mz_workflows_runtime/ddp/program/intake.ddp) holds provisional rows by assignment. Trusted projections can expand one worker fact into several rows. The relay numbers those rows separately and checks the worker's final count. No batch needs a new Materialize timestamp. Only a finish can obtain a ticket for evaluation.
 
-After finish the pump reads a strict-serializable Materialize timestamp and waits for a new closed cut covering it. Replies receive tickets in arrival order within the cut. DDIR joins the assignment to its original owner, question and pin, including a compute selected for repair. It combines earlier batches with any facts arriving at the finish cut.
+After finish the runtime reads a strict-serializable Materialize timestamp and waits for a new closed cut covering it. Replies receive tickets in arrival order within the cut. DDIR joins the assignment to its original owner, question and pin, including a compute selected for repair. It combines earlier batches with any facts arriving at the finish cut.
 
 [Validation](../packages/runtime/src/mz_workflows_runtime/ddp/program/validation.ddp) checks sequence coverage, a single assigned root, caller and child links, ordered receipt uses, suspension and reversal order. Occurrence identity distinguishes repeated executions of the same question. When equivalent occurrences agree, the last completion supplies replacement evidence. DDIR supplies the implicit driver read. The [resolver](../packages/runtime/src/mz_workflows_runtime/ddp/program/resolver.ddp) and [graph](../packages/runtime/src/mz_workflows_runtime/ddp/program/graph.ddp) determine whether a valid completion still has authority.
 
-A stale assignment cannot settle a successor. An invalid stream cannot publish a partial decision. Completion clears staging even when a proposal loses. A protocol error, timeout or disconnection during an exchange stops the private runtime. Use a fresh installation for another experiment. This branch has no crash recovery or worker reconnection protocol.
+A stale assignment cannot settle a successor. An invalid stream cannot publish a partial decision. Completion clears staging even when a proposal loses. A protocol error, timeout or disconnection during an exchange stops the runtime, and so does a slot whose idle worker disconnects. The next [session](#sessions) needs a new installation. The [plan for worker failure](plans/2026-12-27-worker-failure-and-simulation.md) replaces this behavior.
 
 ## Final returns
 

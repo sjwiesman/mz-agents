@@ -42,7 +42,7 @@ def test_load_does_not_trust_the_sdk_to_check_the_graph():
 
 
 def test_registration():
-    rows = [change for change in registration(deployed()) if change[0] != "nonce"]
+    rows = [change for change in registration(deployed(), "test") if change[0] != "nonce"]
     assert sorted(rows, key=repr) == sorted(
         [
             ("bindings", Update("app.orders", ("admit", "@admit"))),

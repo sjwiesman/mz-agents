@@ -1,15 +1,12 @@
-"""Serve pinned provider reads and deliver one authorized external operation."""
+"""Serve pinned provider reads, and turn one authorized operation into a frame and its reply into facts."""
 
-import asyncio
 import logging
 from typing import Literal, NamedTuple
-
-from websockets.asyncio.server import ServerConnection
 
 from mz_workflows_contracts import dumps
 from mz_workflows_contracts.application import MAX_NUMBER
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
-from mz_workflows_contracts.protocol.session import ProtocolError, decode
+from mz_workflows_contracts.protocol.session import ProtocolError
 
 from .codec import Change, Update, checked
 from .evidence import canonical
@@ -21,14 +18,12 @@ from .inputs import (
     SAMPLE,
     UNDO,
     UNKNOWN,
-    Authorize,
+    AssignmentId,
+    Command,
     ProviderReply,
-    Service,
-    Settlement,
-    Slot,
 )
 from .registry import Deployed
-from .server import Server, point
+from .server import Server, points
 from .values import from_sql
 
 log = logging.getLogger(__name__)
@@ -65,35 +60,23 @@ ANSWER = (str, range(3), str, (str, str))
 async def receipt(
     db: Server, epoch: int, owner: tuple[str, str], resource: str, target: str, kind: int
 ) -> Answer | None:
-    shared, private = await asyncio.gather(
-        *(point(db, "receipts", epoch, (resource, target, kind, scope)) for scope in (("", ""), owner))
-    )
+    keys = [(resource, target, kind, scope) for scope in (("", ""), owner)]
+    shared, private = await points(db, "receipts", epoch, keys)
     if shared is not None and private is not None:
         raise ProtocolError("ambiguous receipt scope")
     value = private if shared is None else shared
     return None if value is None else Answer(*checked(ANSWER, value))
 
 
-async def deliver(
-    socket: ServerConnection, deployed: Deployed, events: asyncio.Queue, job: Service, slot: Slot
-) -> Settlement:
-    await events.put(Authorize(job.id))
-    command = await slot.delivery.get()
-    if isinstance(command, str):
-        # Both a skip and a transfer need a fresh acknowledgment fence.
-        return Settlement(job.id)
-    operation, owner, kind, name, key, target, old, previous, prior, limit = command
-    who = ":".join(owner)
-    usage = -1
+def request(deployed: Deployed, id: AssignmentId, command: Command) -> pb.Frame:
+    """The frame that asks a worker for one authorized operation."""
+    operation, owner, kind, name, key, target, old, previous, prior, _ = command
     if kind in (OBSERVE, SAMPLE):
-        frame = pb.Frame(
-            id=operation,
-            observe=pb.Observe(query=pb.Query(name=name, args=dumps([target]) if kind == SAMPLE else target)),
-        )
-        schema = deployed.observables[name].result
+        query = pb.Query(name=name, args=dumps([target]) if kind == SAMPLE else target)
+        frame = pb.Frame(id=operation, observe=pb.Observe(query=query))
     else:
         act = pb.Act(
-            owner=who,
+            owner=":".join(owner),
             action=name,
             key=key,
             operation=prior if kind == LOOKUP else operation,
@@ -102,30 +85,35 @@ async def deliver(
             receipt=previous or None,
         )
         frame = pb.Frame(id=operation, inquire=act) if kind == LOOKUP else pb.Frame(id=operation, act=act)
-        schema = deployed.outcome(name, kind == UNDO)
-    frame.assignment.CopyFrom(pb.AssignmentId(slot=job.id.slot, epoch=job.id.epoch))
-    await socket.send(frame.SerializeToString())
-    outcome = decode(await socket.recv(), "outcome", pin=frame).outcome
+    frame.assignment.CopyFrom(pb.AssignmentId(slot=id.slot, epoch=id.epoch))
+    return frame
+
+
+def settle(deployed: Deployed, command: Command, outcome: pb.Outcome) -> ProviderReply | int:
+    """What the dataflow records about a reply. A sample becomes a count, or -1 if rules cannot use it."""
+    kind, name = command.kind, command.name
+    usage = -1
     # No usage figure leaves the estimate in place. An explicit zero gives all of it back.
     if outcome.HasField("usage"):
         usage = outcome.usage
-        if usage < 0 or (limit >= 0 and usage > limit):
+        if usage < 0 or (command.limit >= 0 and usage > command.limit):
             raise ProtocolError("provider exceeded its declared reservation")
     ok = outcome.HasField("result")
     if ok:
         result = outcome.result
+        observed = kind in (OBSERVE, SAMPLE)
+        schema = deployed.observables[name].result if observed else deployed.outcome(name, kind == UNDO)
         canonical(schema, result, f"result of {name}")
     elif outcome.HasField("refusal"):
         result = outcome.refusal
     elif outcome.HasField("unknown") and kind not in (OBSERVE, SAMPLE):
         # Nothing may send this request again. doubts.ddp waits until somebody finds out.
-        return Settlement(job.id, ProviderReply(UNKNOWN, outcome.unknown, usage))
+        return ProviderReply(UNKNOWN, outcome.unknown, usage)
     else:
         raise ProtocolError(f"provider {name} needs a definitive reply")
     if kind == SAMPLE:
-        # A count that rules cannot use is no count at all.
-        return Settlement(job.id, count if ok and abs(count := int(result)) <= MAX_NUMBER else -1)
-    return Settlement(job.id, ProviderReply(DONE if ok else REFUSED, result, usage))
+        return count if ok and abs(count := int(result)) <= MAX_NUMBER else -1
+    return ProviderReply(DONE if ok else REFUSED, result, usage)
 
 
 def finding(deployed: Deployed, change: Change) -> Change | None:

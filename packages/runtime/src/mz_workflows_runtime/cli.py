@@ -6,22 +6,40 @@ No command imports application code. mz-workflows-sdk builds the artifact and se
 import argparse
 import asyncio
 import os
+import sys
 from pathlib import Path
 
 import psycopg
 
 from mz_workflows_runtime.deployment import install
-from mz_workflows_runtime.engine import listen
+from mz_workflows_runtime.engine import Effect
+from mz_workflows_runtime.listener import SessionError, listen
 from mz_workflows_runtime.maintenance import can_retract, maintain
 from mz_workflows_runtime.prefix import connect
+from mz_workflows_runtime.replay import Fingerprint, replay
 
 DEFAULT_URL = "postgresql://materialize@localhost:16875/materialize"
 
 
-async def run(url: str, port: int, workers: int) -> None:
-    async with listen(url, port=port, workers=workers) as address:
+async def run(url: str, port: int, workers: int, allow_repeats: bool, journal: Path | None, limit: int) -> None:
+    async with listen(
+        url, port=port, workers=workers, allow_repeats=allow_repeats, journal=journal, journal_limit=limit
+    ) as address:
         print(address, flush=True)
         await asyncio.Event().wait()
+
+
+async def rerun(path: Path, workers: int) -> None:
+    fingerprint = Fingerprint()
+
+    def see(effect: Effect):
+        fingerprint.see(effect)
+        print(effect)
+
+    try:
+        await replay(path, see, workers)
+    finally:
+        print(fingerprint, file=sys.stderr)
 
 
 async def cleanup(url: str, limit: int) -> None:
@@ -48,6 +66,23 @@ def main() -> None:
     command.add_argument(
         "--workers", type=int, default=1, help="Maximum active worker connections (default: %(default)s)"
     )
+    command.add_argument(
+        "--allow-repeats",
+        action="store_true",
+        help="Run on a database that an earlier session has used. Actions that it completed can happen again",
+    )
+    command.add_argument(
+        "--journal",
+        type=Path,
+        help="Record every input in this new file, so that replay can repeat the session. "
+        "It holds application rows and provider answers",
+    )
+    command.add_argument(
+        "--journal-limit", type=int, default=256, help="Stop recording after this many MiB (default: %(default)s)"
+    )
+    command = actions.add_parser("replay", help="Run a journal again, without a database, workers or providers")
+    command.add_argument("journal", type=Path, help="The file that run --journal wrote")
+    command.add_argument("--dataflow-workers", type=int, default=1, help="DDIR threads (default: %(default)s)")
     command = actions.add_parser("maintain", parents=[database], help="Reclaim superseded output mirror rows")
     command.add_argument("--limit", type=int, default=128, help="Rows to reclaim in each batch (default: %(default)s)")
     opts = parser.parse_args()
@@ -57,7 +92,13 @@ def main() -> None:
             with psycopg.connect(opts.url, autocommit=True) as conn:
                 install(conn, artifact)
         case "run":
-            asyncio.run(run(opts.url, opts.port, opts.workers))
+            limit = opts.journal_limit << 20
+            try:
+                asyncio.run(run(opts.url, opts.port, opts.workers, opts.allow_repeats, opts.journal, limit))
+            except* SessionError as group:
+                sys.exit(str(group.exceptions[0]))
+        case "replay":
+            asyncio.run(rerun(opts.journal, opts.dataflow_workers))
         case "maintain":
             asyncio.run(cleanup(opts.url, opts.limit))
 

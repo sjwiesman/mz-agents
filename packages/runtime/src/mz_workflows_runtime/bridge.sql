@@ -4,6 +4,10 @@ CREATE TABLE deployment (artifact bytea, fingerprint text);
 CREATE VIEW installed AS SELECT fingerprint FROM deployment;
 CREATE DEFAULT INDEX ON installed;
 
+-- Every session that got a worker. The runtime keeps its receipts in memory, so
+-- a second session would repeat what the first one completed.
+CREATE TABLE sessions (session text);
+
 -- One append-only stream conveys both live answers and diagnostic values.
 -- A null encoded payload removes a key. JSON null is the text 'null'.
 CREATE TABLE mirror (

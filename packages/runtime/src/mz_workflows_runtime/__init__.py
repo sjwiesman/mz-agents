@@ -1,6 +1,6 @@
 """A workflow engine over the vendored differential dataflow interpreter."""
 
-# engine.pump feeds source changes and worker replies into one dataflow. Read ddp/types.ddp for the
+# engine.py feeds source changes and worker replies into one dataflow. Read ddp/types.ddp for the
 # shared vocabulary and programs.PARTS for the files that form the program. A rule can use a fact
 # defined in another file. File order is no guarantee of execution order.
 #

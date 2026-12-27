@@ -32,9 +32,9 @@ from pydantic import BaseModel
 from mz_workflows import App, Ctx
 from mz_workflows.sdk.worker import evaluate
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
-from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.codec import Change, Update
 from mz_workflows_runtime.deployment import load
-from mz_workflows_runtime.inputs import AssignmentId, Evaluation, NodeInput, Question, Stage
+from mz_workflows_runtime.inputs import AssignmentId, Evaluation, NodeInput, Question
 from mz_workflows_runtime.stream import Stream
 
 
@@ -98,8 +98,8 @@ class Engine:
         self.peeks.append([] if result is None else [Update(key, result)])
         return self.peeks[-1]
 
-    async def put(self, stage: Stage):
-        for channel, row in stage.rows:
+    async def stage(self, rows: list[Change]):
+        for channel, row in rows:
             if channel == "end":
                 _, _, (question, node, *_) = cast(Any, row.value)
                 self.ends.append((question, node))
@@ -125,12 +125,12 @@ class Script:
     async def peek(self, *_: Any) -> list[Update]:
         return next(self.peeks)
 
-    async def put(self, stage: Stage):
+    async def stage(self, rows: list[Change]):
         pass
 
 
 def relay_of(run: Run, engine: Engine | Script) -> Stream:
-    return Stream(engine, DEPLOYED, run.job, engine)  # ty: ignore[invalid-argument-type]
+    return Stream(engine, DEPLOYED, run.job, "proposal")  # ty: ignore[invalid-argument-type]
 
 
 async def record(children: int, budget: int = BUDGET, *, complete: bool = True) -> list[Run]:

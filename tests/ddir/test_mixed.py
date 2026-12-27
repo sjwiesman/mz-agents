@@ -8,13 +8,12 @@ from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from random import Random
 from typing import NamedTuple
-from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import BaseModel
 
 from mz_workflows import App, Live, require, wait_for
-from mz_workflows_runtime.bridge import publish
+from mz_workflows_runtime.bridge import mirror_rows
 from mz_workflows_runtime.inputs import DONE, REFUSED, UNKNOWN
 
 from .desk import drive
@@ -863,7 +862,7 @@ async def compare(desk, model, t, old, busy):
     assert {row.key[1]: row.value for row in balances if row.key[0] == "used"} == model.used(), t
     # The mirror takes every row.
     for kind, found in ("balances", balances), ("waiting", await peek("waiting")), ("bindings", []):
-        await publish(AsyncMock(), t, {kind: [replace(row, time=t) for row in found]})
+        mirror_rows(t, {kind: [replace(row, time=t) for row in found]})
 
 
 def model_resource(model, name):

@@ -17,7 +17,7 @@ def test_the_benchmark_follows_the_engine():
         found = []
         async with server(program(1), INPUTS) as db:
             driver = Update(("app.rows", OWNER[1]), '{"count":5}')
-            await db.advance([*registration(DEPLOYED), ("slots", Update(1)), ("rows", driver)])
+            await db.advance([*registration(DEPLOYED, "test"), ("slots", Update(1)), ("rows", driver)])
             while assigned := await db.peek("evaluate", db.epoch):
                 [row] = assigned
                 _, epoch = checked(ASSIGNMENT, row.key)

@@ -75,7 +75,7 @@ class Waiting(NamedTuple):
 WAITING = ((str, str), str, str, str, str, int, int)
 
 
-async def publish(db: AsyncConnection, epoch: int, changes: dict[str, list[Update]]):
+def mirror_rows(epoch: int, changes: dict[str, list[Update]]) -> list[tuple]:
     """Coalesce a replacement and its retraction into one version per key."""
     batch = {}
     for kind, rows in changes.items():
@@ -92,8 +92,6 @@ async def publish(db: AsyncConnection, epoch: int, changes: dict[str, list[Updat
                 # Release alternatives are immutable events. Only their
                 # insertion is published. Other tails carry replacements.
                 batch.setdefault(key, None)
-    if not batch:
-        return
     records = []
     for (kind, workflow, key), row_value in batch.items():
         binding: tuple = (None,) * 9
@@ -112,7 +110,20 @@ async def publish(db: AsyncConnection, epoch: int, changes: dict[str, list[Updat
             else:
                 encoded = row_value
         records.append((kind, workflow, key, epoch, encoded, *binding, balance))
-    # Keep large pages below the PostgreSQL parameter count limit.
-    for chunk in batched(records, 3000, strict=False):
-        values = sql.SQL(",").join([sql.SQL("({})").format(sql.SQL(",").join([sql.Placeholder()] * 15))] * len(chunk))
-        await db.execute(sql.SQL("INSERT INTO mirror VALUES ") + values, [v for row in chunk for v in row])
+    return records
+
+
+async def insert(db: AsyncConnection, rows: list[tuple], history: list[tuple]):
+    """Publish a balance and the operations that changed it atomically."""
+    async with db.transaction():
+        # Keep large pages below the PostgreSQL parameter count limit.
+        for chunk in batched(rows, 3000, strict=False):
+            values = sql.SQL(",").join(
+                [sql.SQL("({})").format(sql.SQL(",").join([sql.Placeholder()] * 15))] * len(chunk)
+            )
+            await db.execute(sql.SQL("INSERT INTO mirror VALUES ") + values, [v for row in chunk for v in row])
+        if history:
+            async with db.cursor() as cur:
+                await cur.executemany(
+                    "INSERT INTO delivery_log VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", history
+                )

@@ -1,9 +1,7 @@
 """Encode signed source rows and worker events in DDP declaration order."""
 
-import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Literal, NamedTuple
-from uuid import uuid4
 
 from .codec import Change, Items, Update
 from .rules import Compiled, fact
@@ -31,11 +29,6 @@ class Evaluation:
     args: str
 
 
-@dataclass(frozen=True)
-class Service:
-    id: AssignmentId
-
-
 class Command(NamedTuple):
     operation: str
     owner: tuple[str, str]
@@ -49,26 +42,22 @@ class Command(NamedTuple):
     limit: int
 
 
-@dataclass
+@dataclass(frozen=True)
 class Slot:
+    """A worker connected."""
+
     number: int
-    jobs: asyncio.Queue[Evaluation | Service] = field(default_factory=asyncio.Queue)
-    delivery: asyncio.Queue[Command | str] = field(default_factory=lambda: asyncio.Queue(1))
-    epoch: int | None = None
-    closed: bool = False
 
 
-@dataclass
+@dataclass(frozen=True)
 class Authorize:
+    """Ask whether the offer still stands, and name the operation in case it does."""
+
     id: AssignmentId
+    operation: str
 
 
-@dataclass
-class Stage:
-    rows: list[Change]
-
-
-@dataclass
+@dataclass(frozen=True)
 class Completion:
     id: AssignmentId
     count: int
@@ -80,7 +69,7 @@ class ProviderReply(NamedTuple):
     usage: int
 
 
-@dataclass
+@dataclass(frozen=True)
 class Settlement:
     """A provider reply, a stock count or no outcome for a skipped delivery."""
 
@@ -123,8 +112,8 @@ def changes(event: WorkerEvent, ticket: int, epoch: int):
     match event:
         case Slot(number):
             yield "slots", Update(number)
-        case Authorize(key):
-            yield from pulse("authorize", key, uuid4().hex, epoch)
+        case Authorize(key, operation):
+            yield from pulse("authorize", key, operation, epoch)
         case Completion(key, count):
             yield from pulse("finish", key, (ticket, count), epoch)
         case Settlement(key, outcome):

@@ -19,6 +19,7 @@ class Deployed:
     """The declarations of one checked artifact by name. They hold no code and no reference to any."""
 
     def __init__(self, artifact: bytes):
+        self.artifact = artifact
         self.specification = decode_application(artifact)
         self.fingerprint = application_id(artifact)
         self.compiler = Compiler(self.specification)

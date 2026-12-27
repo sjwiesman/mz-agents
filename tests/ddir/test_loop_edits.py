@@ -86,7 +86,7 @@ def test_random_edits(batch_size, seed):
         async with server(program(1), INPUTS) as db:
             await db.advance(
                 [
-                    *registration(load(app.build_artifact())),
+                    *registration(load(app.build_artifact()), "test"),
                     ("slots", Update(1)),
                     ("rows", Update(("app.orders", "a"), '{"id":"a"}')),
                     *(change(i, price, 1) for i, price in prices.items()),

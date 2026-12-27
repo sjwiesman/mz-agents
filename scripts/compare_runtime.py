@@ -96,17 +96,17 @@ async def main():
         # The sandbox of each checkout imports its own engine. Both can be installed in this environment.
         ddir = "mz_workflows_runtime" in sys.modules
         if ddir:
-            from mz_workflows_runtime import engine
+            from mz_workflows_runtime import listener
             from mz_workflows_runtime.server import Server
 
-            publish = engine.publish
+            publish = listener.insert
             advance = Server.advance
             peek = Server.peek
 
             async def export(*args):
                 begin = time.perf_counter()
                 await publish(*args)
-                if any(args[-1].values()):
+                if args[1]:
                     delays.append(time.perf_counter() - begin)
 
             async def close(*args):
@@ -119,7 +119,7 @@ async def main():
                 stats["peeks"] += 1
                 return await peek(*args)
 
-            stack.enter_context(patch.object(engine, "publish", export))
+            stack.enter_context(patch.object(listener, "insert", export))
             stack.enter_context(patch.object(Server, "advance", close))
             stack.enter_context(patch.object(Server, "peek", lookup))
 
