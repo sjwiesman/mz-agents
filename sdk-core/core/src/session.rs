@@ -10,11 +10,11 @@ use crate::proto::mz_workflows::host::{
     Closed, Idle, Input, Introduce, Output, Rejected, abort::Reason, closed, input::Operation,
     output::Transfer, rejected,
 };
-use crate::proto::mz_workflows_contracts::protocol::{Finish, Frame, Hello, frame::Message};
+use crate::proto::mz_workflows_contracts::protocol::{Finish, Frame, Hello, Leave, frame::Message};
 use crate::provider::Handler;
 use crate::{Error, protocol_error, unexpected};
 
-const PROTOCOL_VERSION: u32 = 6;
+const PROTOCOL_VERSION: u32 = 7;
 /// The runtime and its workers accept no larger message.
 const MAX_FRAME: usize = 8 << 20;
 
@@ -129,6 +129,13 @@ impl Session {
                 Operation::Introduce(who) if !self.greeted => {
                     let transfer = Transfer::Idle(Idle {});
                     return Ok((vec![hello(&self.app, who)], transfer));
+                }
+                Operation::Leave(_) => {
+                    let leave = Frame {
+                        message: Some(Message::Leave(Leave {})),
+                        ..Default::default()
+                    };
+                    return Ok((vec![leave.encode_to_vec()], Transfer::Idle(Idle {})));
                 }
                 _ => return Err(unexpected("the session waits for an assignment")),
             },
@@ -284,7 +291,10 @@ fn token(operation: &Operation) -> i64 {
         Operation::Compensate(request) => request.token,
         Operation::EnterTool(enter) => enter.token,
         Operation::LeaveTool(leave) => leave.token,
-        Operation::Frame(_) | Operation::Abort(_) | Operation::Introduce(_) => 0,
+        Operation::Frame(_)
+        | Operation::Abort(_)
+        | Operation::Introduce(_)
+        | Operation::Leave(_) => 0,
     }
 }
 

@@ -7,12 +7,11 @@ The worker refuses an artifact that differs from its own. Write one with
     uv run --locked mz-workflows-sdk build examples.workflows.shipping.app --out <artifact-path>
 """
 
-import asyncio
 import sys
 from pathlib import Path
 
 from examples.workflows.shipping.app import shipping
-from mz_workflows.sdk.worker import serve
+from mz_workflows.sdk.worker import serve_until_stopped
 
 
 def main() -> None:
@@ -22,7 +21,7 @@ def main() -> None:
     app = shipping(Path(log))
     if app.build_artifact() != Path(path).read_bytes():
         sys.exit("the artifact is not the one that this application builds")
-    asyncio.run(serve(app, url))
+    serve_until_stopped(app, url)
 
 
 if __name__ == "__main__":

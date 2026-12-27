@@ -252,6 +252,13 @@ export class Session {
     this.first = this.step({ introduce: { language: "typescript", code } });
   }
 
+  /** The frame that asks the runtime for no more jobs. Take it before the first job, and send it at any time. */
+  farewell(): Uint8Array {
+    const [frame] = this.step({ leave: {} }).frames;
+    if (!frame) throw new Error("the core has no farewell");
+    return frame;
+  }
+
   /** Apply one operation, such as `{ frame }` or `{ complete: { token, result } }`. */
   step(input: object): Output {
     if (!this.#close) throw new Error("the session is closed");

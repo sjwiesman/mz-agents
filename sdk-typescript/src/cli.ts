@@ -2,7 +2,7 @@
 import { writeFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import type { Application, Artifact, Bindings } from "./application.js";
-import { serve } from "./worker.js";
+import { type serve, serveUntilStopped } from "./worker.js";
 
 const ENDPOINT = "ws://127.0.0.1:8888/connect";
 const MAX_CALL_BUDGET = 1024;
@@ -44,7 +44,8 @@ export interface CommandHost {
  * node worker.js build --out app.pb
  * ```
  *
- * `serve` runs one worker until the runtime closes the connection. The address is
+ * `serve` runs one worker until the runtime closes the connection. The first SIGTERM or Ctrl+C lets the
+ * current job finish, and the second one ends the process at once. The address is
  * `ws://127.0.0.1:8888/connect` by default. The call budget is the number of nested calls without a stored
  * answer that one job can run, from 0 to 1024. `--code` identifies the code, see `WorkerOptions.code`.
  *
@@ -77,12 +78,12 @@ export async function runCommandLine(
   process.exit(0);
 }
 
-/** Like `runCommandLine`, but leaves the process alone and rejects with a `UsageError`. */
+/** Like `runCommandLine`, but does not end the process, and rejects with a `UsageError`. */
 export async function execute(
   definition: Application,
   bind: () => Bindings | Promise<Bindings>,
   args: readonly string[],
-  host: CommandHost = { print: console.log, serve },
+  host: CommandHost = { print: console.log, serve: serveUntilStopped },
 ): Promise<void> {
   const [command, ...rest] = args;
   switch (command) {

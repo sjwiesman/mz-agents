@@ -1,6 +1,7 @@
 package com.materialize.workflows;
 
 import com.google.protobuf.ByteString;
+import com.materialize.workflows.internal.LeavingTransport;
 import com.materialize.workflows.internal.NativeCore;
 import com.materialize.workflows.internal.Transport;
 import com.materialize.workflows.internal.WebSocketTransport;
@@ -67,6 +68,10 @@ public final class Worker implements AutoCloseable {
     private volatile boolean closed;
     /** Set once, by {@link #run}. */
     private Thread thread;
+    /** Set by {@link #stop}. */
+    private boolean stopping;
+    /** Null until the worker has connected. */
+    private LeavingTransport open;
 
     private Worker(Application app, byte[] artifact, Connector connector, int callBudget) {
         this.app = Objects.requireNonNull(app, "app");
@@ -156,7 +161,8 @@ public final class Worker implements AutoCloseable {
 
     /**
      * Runs the start hooks of the application, connects and handles jobs. It returns when the runtime
-     * closes the connection normally or {@link #close} is called. A worker runs once.
+     * closes the connection normally, which it does after {@link #stop}, or when {@link #close} is called. A
+     * worker runs once.
      *
      * @throws IOException if there is no connection or it is lost
      * @throws InterruptedException if the calling thread is interrupted. The worker is then closed
@@ -172,7 +178,7 @@ public final class Worker implements AutoCloseable {
             if (thread != null) {
                 throw new IllegalStateException("a worker runs once");
             }
-            if (closed) {
+            if (closed || stopping) {
                 return;
             }
             thread = Thread.ofVirtual().name("mz-workflows-worker").start(session);
@@ -193,7 +199,45 @@ public final class Worker implements AutoCloseable {
     }
 
     /**
-     * Stops the worker and waits until it has released its connection. A running handler is interrupted and
+     * Like {@link #run}, as the whole work of this process. The first SIGTERM or Ctrl+C calls {@link #stop}. The
+     * second one ends the process as usual.
+     *
+     * @throws IOException if there is no connection or it is lost
+     * @throws InterruptedException if the calling thread is interrupted. The worker is then closed
+     */
+    public void runUntilStopped() throws IOException, InterruptedException {
+        StopSignals.onFirst(() -> {
+            System.err.println("Stopping after the current job. Repeat to stop at once.");
+            stop();
+        });
+        run();
+    }
+
+    /**
+     * Asks the runtime for no more jobs. The worker finishes the job that it has, and then {@link #run} returns.
+     * This does not wait for that. Use it to remove a worker without losing work. After {@link #close} the
+     * runtime runs an open job again on another worker, and nobody knows whether an action has happened.
+     */
+    public void stop() {
+        LeavingTransport transport;
+        synchronized (this) {
+            stopping = true;
+            transport = open;
+        }
+        if (transport == null) {
+            return;
+        }
+        try {
+            transport.leave();
+        } catch (IOException lost) {
+            // The worker finds out by itself, and run() reports it.
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * Stops the worker at once and waits until it has released its connection. A running handler is interrupted and
      * unwinds at its next operation, so this waits for a handler that ignores the interrupt, even if the
      * timeout of its action has passed. Closing a worker again does nothing.
      */
@@ -232,7 +276,15 @@ public final class Worker implements AutoCloseable {
             }
             core.introduce(code != null ? code : CodeDigest.of(app.callbacks()));
             app.callbacks().start();
-            try (var transport = connector.connect()) {
+            try (var transport = new LeavingTransport(connector.connect(), core.farewell())) {
+                boolean late;
+                synchronized (this) {
+                    open = transport;
+                    late = stopping;
+                }
+                if (late) {
+                    transport.leave();
+                }
                 new Session(app, core, transport, () -> closed, callBudget).run();
             }
         } catch (InterruptedException interrupted) {

@@ -1,6 +1,6 @@
 # Pinned function evaluation
 
-This branch uses version 6 of the [worker protocol](../proto/mz_workflows_contracts/protocol/runtime.proto). Upgrade the runtime and workers together. The [SQL reference](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/docs/protocol.md) documents the earlier protocol.
+This branch uses version 7 of the [worker protocol](../proto/mz_workflows_contracts/protocol/runtime.proto). Upgrade the runtime and workers together. The [SQL reference](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/docs/protocol.md) documents the earlier protocol.
 
 Use a trusted local worker. Application code must be deterministic. The protocol can verify granted access and the structure of the supplied evidence. It cannot prove that arbitrary code computed its answer correctly.
 
@@ -11,6 +11,10 @@ Run one runtime for the installed [artifacts](contracts.md). The runtime loads t
 [Assignment](../packages/runtime/src/mz_workflows_runtime/ddp/program/assignment.ddp) pairs waiting jobs with free slots. A job occupies one owner or one service resource. The assignment ID consists of the slot and its starting Materialize timestamp. Every response must echo this ID. That timestamp pins all reads and is the workflow's `ctx.read_at`. Later assignments on the same slot have different IDs.
 
 The [engine](../packages/runtime/src/mz_workflows_runtime/engine.py) forwards source edits at their original timestamps. It seals only complete cuts. A single progress message can close several distinct event times. The engine drains tails in timestamp order, retains the oldest active lookup pin and publishes the changes at each timestamp in one Materialize transaction. Public outputs can lag current application inputs.
+
+## How a worker leaves
+
+A worker that wants to stop sends `Leave`, at any time after its `Hello` and also in the middle of a job. The runtime closes its slot and gives it no other job. The job that it has goes on, with every reply and permission that it needs, and its answer counts. A job can cross the `Leave` on the wire. It belongs to the worker as well. When the worker has nothing left the runtime closes the connection with code 1000, and it uses 1008 for a worker that it turns away. A leaving worker does not count towards `--workers`, so its replacement can connect at once. If the connection ends earlier, the worker is lost like any other.
 
 ## Sessions
 
@@ -169,7 +173,7 @@ All three require a separately fenced settlement. Withdrawal after a send cannot
 | An observable has no usable answer, or anything says `Outcome.retryable` | The engine asks again after 1 second and after 10. The third time parks it |
 | An undo is refused | The hold stays and nothing is sent |
 
-A worker is **lost** when its connection closes, when it breaks the protocol or when its time is up. The time counts in the timestamps of Materialize, from the assignment of an evaluation and from the send of a call. It is `--timeout` for an evaluation, and at least 5 seconds more than the declared timeout for a call. The runtime closes the connection of a lost worker, and nothing that it still sends counts. A finished reply that contradicts itself also counts as a loss, but its worker stays connected. A worker process that runs on can still finish a provider call, which is why the outcome is unknown.
+A worker is **lost** when its connection closes before the runtime has let it [leave](#how-a-worker-leaves), when it breaks the protocol or when its time is up. The time counts in the timestamps of Materialize, from the assignment of an evaluation and from the send of a call. It is `--timeout` for an evaluation, and at least 5 seconds more than the declared timeout for a call. The runtime closes the connection of a lost worker, and nothing that it still sends counts. A finished reply that contradicts itself also counts as a loss, but its worker stays connected. A worker process that runs on can still finish a provider call, which is why the outcome is unknown.
 
 **Idempotent actions.** An action with `Provider.idempotent` goes out again under the same operation ID until there is a definitive answer. The first pause is as long as the doubt has lasted, at least a second, and at most 5 minutes. So the service must decide each operation once and repeat that answer, whether it was a receipt or a refusal. [Repeat](../formal/spec/Repeat.tla) shows what goes wrong otherwise.
 

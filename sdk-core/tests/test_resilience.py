@@ -251,7 +251,8 @@ class Walk:
         elif frame.HasField("finish"):
             assert frame.finish.count == self.facts
         else:
-            allowed = ("outcome", "failure") if self.last_token else ("hello",)
+            # An idle worker can ask for its farewell at any time.
+            allowed = ("outcome", "failure", "leave") if self.last_token else ("hello", "leave")
             assert frame.WhichOneof("message") in allowed
 
     def refuse(self, message: Any) -> None:
@@ -268,6 +269,8 @@ class Walk:
         ]
         if self.last_token:
             choices.append(self.introduction)
+        if self.turn != "idle":
+            choices.append(lambda: self.host.Input(leave=self.host.Leave()))
         if self.turn not in ("idle", "await_reply"):
             choices.append(lambda: self.receive(invoke=pb.Invoke(owner="total:A", fn="total", args="{}")))
         if self.turn in RUNNING:
@@ -309,6 +312,8 @@ class Walk:
         match self.turn:
             case "idle" if not self.last_token and rng.random() < 0.3:
                 return self.introduction()
+            case "idle" if rng.random() < 0.1:
+                return self.host.Input(leave=self.host.Leave())
             case "idle":
                 return self.assignment()
             case "await_reply":

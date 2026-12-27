@@ -13,7 +13,7 @@ import {
   application,
   compute,
   pool,
-  serve,
+  serveUntilStopped,
   t,
   view,
   workflow,
@@ -88,7 +88,7 @@ if (import.meta.main) {
     if (!path || (address && !log)) throw new Error("usage: shipping.js ARTIFACT [WS_URL LOG]");
     const { artifact, fingerprint } = definition.build();
     if (address && log) {
-      await serve(shipping(log), await readArtifact(path, artifact), address);
+      await serveUntilStopped(shipping(log), await readArtifact(path, artifact), address);
     } else {
       // An existing file is only compared, so an export never replaces another artifact.
       if (!existsSync(path)) await writeFile(path, artifact);

@@ -108,7 +108,7 @@ public final class CommandLine {
             if (code != null) {
                 worker.identifiedBy(code);
             }
-            worker.run();
+            worker.runUntilStopped();
         }
     }
 

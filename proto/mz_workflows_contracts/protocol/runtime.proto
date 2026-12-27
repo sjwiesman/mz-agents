@@ -12,6 +12,10 @@ message Hello {
   string language = 3;
   string code = 4;
 }
+// The worker is about to stop and wants no more jobs. It can say so at any time after its hello, also during a
+// job, and once. The runtime lets the open job end, and one that is already on its way. Then it closes the
+// connection normally. The frame has no ID, because it belongs to no job.
+message Leave {}
 message AssignmentId { uint32 slot = 1; int64 epoch = 2; }
 message Invoke {
   string owner = 1;
@@ -150,5 +154,6 @@ message Frame {
     Observe observe = 13;
     // Ask what became of an earlier Act, with the same terms and operation.
     Act inquire = 15;
+    Leave leave = 16;
   }
 }

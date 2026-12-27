@@ -59,6 +59,18 @@ async def stop(self, worker, reason):
     raise RuntimeError(reason)
 
 
+CLOSE = engine.Engine.close
+
+
+async def hurry(self, *cut):
+    """End the connection of a leaving worker without waiting for its job."""
+    await CLOSE(self, *cut)
+    for worker in self.slots.values():
+        if worker.leaving and worker.retired and not worker.closed:
+            await self.part(worker.socket)
+            await self.lose(worker, "it left")
+
+
 def anew(deployed, id, command):
     """Send a repeat as if it were another operation."""
     frame = request(deployed, id, command)
@@ -127,6 +139,9 @@ CROWD = Schedule(
     slots=2,
     tick=20,
 )
+
+# The first worker is asked to leave during its job, and the second one stays.
+SWAP = replace(CROWD, workers=(Worker(until=25), Worker()))
 
 # The worker of the last build is just about to finish.
 LATE = upgrade("claim", 40)
@@ -229,6 +244,12 @@ MUTANTS = {
         ),
         CROWD,
         "in order",
+    ),
+    "close on a leaving worker before its job ends": Mutant(
+        patch.object(engine.Engine, "close", hurry), SWAP, "clean leave"
+    ),
+    "keep the slot of a leaving worker": Mutant(
+        queued(lambda event: not (isinstance(event, Slot) and not event.open)), SWAP, "clean leave", 3_000
     ),
 }
 

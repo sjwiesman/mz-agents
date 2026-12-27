@@ -191,7 +191,7 @@ async def speak(socket: ServerConnection, frames: asyncio.Queue[Send | Close]):
         while isinstance(effect := await frames.get(), Send):
             await socket.send(effect.data)
         # The protocol has room for 123 bytes.
-        await socket.close(1008, effect.reason.encode()[:123].decode(errors="ignore"))
+        await socket.close(effect.code, effect.reason.encode()[:123].decode(errors="ignore"))
     except ConnectionClosed:
         pass  # The reader reports it.
 

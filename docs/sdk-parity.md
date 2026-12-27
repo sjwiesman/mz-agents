@@ -110,7 +110,7 @@ The live and scripted applications use only some of these types. [StructuralTest
 
 All three SDKs build an artifact without connecting, print its fingerprint and serve it from code or a command line. [ServingTest](../sdk-java/test/com/materialize/workflows/ServingTest.java) covers the Java commands and [test_export](../tests/sdk/test_export.py) covers the Python build command. Equal declarations give equal bytes, which `providers`, `paired`, `agent_workflow` and `mixed` check for their applications.
 
-All three commands accept `serve --call-budget` and `serve --code`. Each worker can run a startup hook for an observable. Handlers can report that an attempt definitely did nothing with `Retryable` in Python or TypeScript, or `RetryableException` in Java. An indeterminate result needs an unknown outcome instead.
+All three commands accept `serve --call-budget` and `serve --code`. The first SIGTERM or Ctrl+C lets the current job finish, which `faults` checks with real processes in every language. Each worker can run a startup hook for an observable. Handlers can report that an attempt definitely did nothing with `Retryable` in Python or TypeScript, or `RetryableException` in Java. An indeterminate result needs an unknown outcome instead.
 
 ### Testing without a server
 

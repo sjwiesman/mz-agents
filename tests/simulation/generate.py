@@ -204,7 +204,26 @@ def scenario(seed: int) -> Schedule:
     )
     if seed % 5 == 1:
         plan = crowded(plan, Random(f"crowd {seed}"), span, skus)
-    return upgraded(plan, Random(f"upgrade {seed}"), span) if seed % 2 else plan
+    if seed % 2:
+        plan = upgraded(plan, Random(f"upgrade {seed}"), span)
+    return scaled(plan, Random(f"scale {seed}"), span) if seed % 3 == 0 else plan
+
+
+def scaled(plan: Schedule, rng: Random, span: int) -> Schedule:
+    """Add workers for a while and remove others. An equal one always stays, so that the work can end."""
+    workers = list(plan.workers)
+    for _ in range(rng.randint(1, 5)):
+        at = rng.randrange(span)
+        like = rng.choice(plan.workers)
+        workers.append(replace(like, at=at, until=at + rng.randint(1, span), killed=rng.random() < 0.3))
+    if rng.random() < 0.5:
+        # An early worker goes, and a late one takes its place.
+        i = rng.randrange(len(plan.workers))
+        at = rng.randrange(1, span)
+        workers.append(replace(workers[i], at=max(at + rng.randint(-50, 50), 0)))
+        workers[i] = replace(workers[i], until=workers[i].at + at, killed=rng.random() < 0.3)
+    calm = max(plan.calm, *(worker.until + 500 for worker in workers))
+    return replace(plan, workers=tuple(workers), slots=rng.randint(plan.slots, len(workers)), calm=calm)
 
 
 def crowded(plan: Schedule, rng: Random, span: int, skus: list[str]) -> Schedule:

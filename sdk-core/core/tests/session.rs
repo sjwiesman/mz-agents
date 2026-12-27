@@ -21,8 +21,8 @@ use proto::mz_workflows::host::{
 };
 use proto::mz_workflows_contracts as contracts;
 use proto::mz_workflows_contracts::protocol::{
-    Act, AssignmentId, Batch, End, Fact, Fetch, Finish, Found, Frame, Invoke, Lookup, Reference,
-    Values, end::Outcome, fact::Site, frame::Message,
+    Act, AssignmentId, Batch, End, Fact, Fetch, Finish, Found, Frame, Invoke, Leave, Lookup,
+    Reference, Values, end::Outcome, fact::Site, frame::Message,
 };
 
 const MAX_FRAME: usize = 8 << 20;
@@ -274,7 +274,7 @@ impl Host {
         };
         assert_eq!(
             (frames.len(), hello.version, hello.manifest.len()),
-            (1, 6, 64)
+            (1, 7, 64)
         );
         assert!(matches!(transfer, Transfer::Idle(_)));
         Self(session.unwrap())
@@ -848,10 +848,30 @@ fn a_worker_can_say_which_code_it_runs_before_the_first_frame() {
             (hello.language.as_str(), hello.code.as_str()),
             ("rust", code)
         );
-        assert_eq!((hello.version, hello.manifest.len()), (6, 64));
+        assert_eq!((hello.version, hello.manifest.len()), (7, 64));
         assert!(matches!(transfer, Transfer::Idle(_)));
     }
     host.expect(receive(&invoke("root", "{}")), vec![], run(1, "root", "{}"));
     let (_, transfer) = host.step(introduce("c"));
+    assert!(matches!(transfer, Transfer::Rejected(_)), "{transfer:?}");
+}
+
+#[test]
+fn a_worker_asks_for_its_farewell_between_jobs() {
+    let ask = || Operation::Leave(proto::mz_workflows::host::Leave {});
+    let mut host = Host::open();
+    let farewell = Frame {
+        message: Some(Message::Leave(Leave {})),
+        ..Default::default()
+    };
+    // It changes nothing, so the host can ask before the first job and send the frame much later.
+    for _ in 0..2 {
+        let (frames, transfer) = host.step(ask());
+        assert_eq!(frames, vec![farewell.clone()]);
+        assert!(matches!(transfer, Transfer::Idle(_)));
+    }
+    host.expect(receive(&invoke("root", "{}")), vec![], run(1, "root", "{}"));
+    let (frames, transfer) = host.step(ask());
+    assert!(frames.is_empty());
     assert!(matches!(transfer, Transfer::Rejected(_)), "{transfer:?}");
 }

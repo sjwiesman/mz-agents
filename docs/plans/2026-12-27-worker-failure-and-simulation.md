@@ -252,7 +252,7 @@ An activation is one edit. The code of a function is a row that each evaluation 
 
 ### Step 5. Keep searching
 
-**Complete on this branch.** [Where it runs](../simulation.md#where-it-runs) · [Real processes](../../tests/conformance/embedded/README.md#kill-and-freeze-workers)
+**Complete on this branch.** [Where it runs](../simulation.md#where-it-runs) · [Real processes](../../tests/conformance/embedded/README.md#kill-freeze-and-stop-workers)
 
 - **Every change:** saved regressions, enumerated short schedules, ten minutes of random search, the double-run check, and real workers in three languages that are killed and frozen.
 - **Nightly:** long search with fresh seeds, all single faults and switches, `sometimes` checks. GitHub starts it only once the workflow file is on `main`.

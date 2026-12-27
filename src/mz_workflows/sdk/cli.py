@@ -4,14 +4,13 @@ Both commands import the application, so they run where its code is installed. N
 """
 
 import argparse
-import asyncio
 import os
 import sys
 from importlib import import_module
 from pathlib import Path
 
 from mz_workflows.sdk.app import App
-from mz_workflows.sdk.worker import serve
+from mz_workflows.sdk.worker import serve_until_stopped
 from mz_workflows_contracts import application_id
 
 
@@ -59,7 +58,7 @@ def main() -> None:
     if not isinstance(app, App):
         parser.error("expected an App")
     if opts.command == "serve":
-        asyncio.run(serve(app, opts.connect, batch_size=opts.call_budget, code=opts.code))
+        serve_until_stopped(app, opts.connect, batch_size=opts.call_budget, code=opts.code)
         return
     try:
         raw = app.build_artifact()

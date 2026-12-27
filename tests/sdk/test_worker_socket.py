@@ -4,6 +4,9 @@ The traces cover the frames of a job that succeeds. These tests cover the ways i
 """
 
 import asyncio
+import signal
+import subprocess
+import sys
 from collections.abc import Callable
 from contextlib import suppress
 from typing import Any
@@ -157,3 +160,79 @@ def test_a_close_during_a_job_unwinds_it(code: int):
         asyncio.run(converse(pricing(log), sent, invoke(), code=code))
     assert log == ["cleanup"]
     assert kinds(sent) == ["hello", "batch"]
+
+
+def test_a_worker_that_stops_finishes_its_job_and_the_one_on_its_way():
+    log: list[str] = []
+    sent: list[pb.Frame] = []
+
+    async def run() -> None:
+        stop = asyncio.Event()
+
+        async def peer(socket: ServerConnection) -> None:
+            async def receive(count: int) -> None:
+                for _ in range(count):
+                    sent.append(pb.Frame.FromString(await socket.recv(decode=False)))
+
+            found = pb.Values(read_id=1, payload='{"price":4}')
+            await receive(1)
+            await socket.send(invoke().SerializeToString())
+            await receive(1)
+            # The worker waits for a row, so it is in the middle of a job.
+            stop.set()
+            await receive(1)
+            await socket.send(frame(values=found).SerializeToString())
+            await receive(2)
+            # The runtime had assigned this one before it heard.
+            await socket.send(invoke(11).SerializeToString())
+            await receive(1)
+            await socket.send(frame(11, values=found).SerializeToString())
+            await receive(2)
+            await socket.close()
+
+        async with asyncio.timeout(10), serve(peer, "127.0.0.1", 0) as server:
+            address = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/connect"
+            await worker.serve(pricing(log), address, stop=stop)
+
+    asyncio.run(run())
+    job = ["batch", "batch", "finish"]
+    assert kinds(sent) == ["hello", "batch", "leave", *job[1:], *job]
+    assert log == ["price 4", "cleanup"] * 2
+
+
+SCRIPT = """
+import sys
+from mz_workflows.sdk.worker import serve_until_stopped
+from tests.sdk.test_worker_socket import pricing
+serve_until_stopped(pricing([]), sys.argv[1])
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs POSIX signals")
+@pytest.mark.parametrize("patient", [True, False])
+def test_the_first_signal_waits_for_the_runtime_and_the_second_does_not(patient):
+    async def run() -> int:
+        connected, left = asyncio.Event(), asyncio.Event()
+
+        async def peer(socket: ServerConnection) -> None:
+            with suppress(ConnectionClosed):
+                async for raw in socket:
+                    if pb.Frame.FromString(raw).HasField("leave"):
+                        left.set()
+                        if patient:
+                            return
+                    connected.set()
+
+        async with asyncio.timeout(30), serve(peer, "127.0.0.1", 0) as server:
+            address = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/connect"
+            process = await asyncio.create_subprocess_exec(
+                sys.executable, "-c", SCRIPT, address, stderr=subprocess.DEVNULL
+            )
+            await connected.wait()
+            process.send_signal(signal.SIGTERM)
+            await left.wait()
+            if not patient:
+                process.send_signal(signal.SIGTERM)
+            return await process.wait()
+
+    assert asyncio.run(run()) == (0 if patient else 128 + signal.SIGTERM)

@@ -133,7 +133,7 @@ export {
   type Type,
   t,
 } from "./schema.js";
-export { type Connection, ConnectionClosed, type WorkerOptions, runWorker, serve } from "./worker.js";
+export { type Connection, ConnectionClosed, type WorkerOptions, runWorker, serve, serveUntilStopped } from "./worker.js";
 export {
   type Agent,
   type AgentHandlers,

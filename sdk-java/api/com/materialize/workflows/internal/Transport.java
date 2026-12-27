@@ -3,7 +3,7 @@ package com.materialize.workflows.internal;
 import com.google.protobuf.ByteString;
 import java.io.IOException;
 
-/** A connection that carries whole binary messages. One thread uses it. */
+/** A connection that carries whole binary messages. One thread uses it at a time. */
 public interface Transport extends AutoCloseable {
     /** Sends one message, and returns once the connection has taken it. So messages leave in order. */
     void send(ByteString message) throws IOException, InterruptedException;

@@ -19,6 +19,10 @@ class Hello(_message.Message):
     code: str
     def __init__(self, manifest: _Optional[str] = ..., version: _Optional[int] = ..., language: _Optional[str] = ..., code: _Optional[str] = ...) -> None: ...
 
+class Leave(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
+
 class AssignmentId(_message.Message):
     __slots__ = ("slot", "epoch")
     SLOT_FIELD_NUMBER: _ClassVar[int]
@@ -255,7 +259,7 @@ class Finish(_message.Message):
     def __init__(self, count: _Optional[int] = ...) -> None: ...
 
 class Frame(_message.Message):
-    __slots__ = ("id", "assignment", "hello", "invoke", "batch", "values", "finish", "found", "failure", "act", "outcome", "observe", "inquire")
+    __slots__ = ("id", "assignment", "hello", "invoke", "batch", "values", "finish", "found", "failure", "act", "outcome", "observe", "inquire", "leave")
     ID_FIELD_NUMBER: _ClassVar[int]
     ASSIGNMENT_FIELD_NUMBER: _ClassVar[int]
     HELLO_FIELD_NUMBER: _ClassVar[int]
@@ -269,6 +273,7 @@ class Frame(_message.Message):
     OUTCOME_FIELD_NUMBER: _ClassVar[int]
     OBSERVE_FIELD_NUMBER: _ClassVar[int]
     INQUIRE_FIELD_NUMBER: _ClassVar[int]
+    LEAVE_FIELD_NUMBER: _ClassVar[int]
     id: str
     assignment: AssignmentId
     hello: Hello
@@ -282,4 +287,5 @@ class Frame(_message.Message):
     outcome: Outcome
     observe: Observe
     inquire: Act
-    def __init__(self, id: _Optional[str] = ..., assignment: _Optional[_Union[AssignmentId, _Mapping]] = ..., hello: _Optional[_Union[Hello, _Mapping]] = ..., invoke: _Optional[_Union[Invoke, _Mapping]] = ..., batch: _Optional[_Union[Batch, _Mapping]] = ..., values: _Optional[_Union[Values, _Mapping]] = ..., finish: _Optional[_Union[Finish, _Mapping]] = ..., found: _Optional[_Union[Found, _Mapping]] = ..., failure: _Optional[str] = ..., act: _Optional[_Union[Act, _Mapping]] = ..., outcome: _Optional[_Union[Outcome, _Mapping]] = ..., observe: _Optional[_Union[Observe, _Mapping]] = ..., inquire: _Optional[_Union[Act, _Mapping]] = ...) -> None: ...
+    leave: Leave
+    def __init__(self, id: _Optional[str] = ..., assignment: _Optional[_Union[AssignmentId, _Mapping]] = ..., hello: _Optional[_Union[Hello, _Mapping]] = ..., invoke: _Optional[_Union[Invoke, _Mapping]] = ..., batch: _Optional[_Union[Batch, _Mapping]] = ..., values: _Optional[_Union[Values, _Mapping]] = ..., finish: _Optional[_Union[Finish, _Mapping]] = ..., found: _Optional[_Union[Found, _Mapping]] = ..., failure: _Optional[str] = ..., act: _Optional[_Union[Act, _Mapping]] = ..., outcome: _Optional[_Union[Outcome, _Mapping]] = ..., observe: _Optional[_Union[Observe, _Mapping]] = ..., inquire: _Optional[_Union[Act, _Mapping]] = ..., leave: _Optional[_Union[Leave, _Mapping]] = ...) -> None: ...

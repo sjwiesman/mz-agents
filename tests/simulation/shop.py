@@ -121,7 +121,7 @@ class Provider:
     async def ask(self, site: str, key: str, refusal: type[Exception], call: Call | None = None) -> str | None:
         """Take a while, take effect, and take a while to answer."""
         process = PROCESS.get()
-        how = self.mood(site, key, process.code)
+        how = self.mood(site, key, process.peer.code)
         try:
             await sleep(self.jitter.ms(site, 1, 40))
             if call and call.operation in self.decided:
