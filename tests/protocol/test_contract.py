@@ -14,8 +14,8 @@ from mz_workflows_contracts import digest, encode_application
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError, decode
 from mz_workflows_contracts.rules_pb2 import Rules
-from mz_workflows_runtime.deployment import load
 from mz_workflows_runtime.evidence import Policy
+from mz_workflows_runtime.registry import load
 from tests.contracts.vectors import application
 from tests.protocol import fixtures, vectors
 from tests.protocol.relay import Relay, terminal
@@ -59,7 +59,7 @@ def test_runtime_keys_match_the_vectors() -> None:
     for args in ('["1.0"]', '["1.00"]'):
         query = pb.Query(name="model", args=args, rules=Rules())
         found = policy.question(deployed.functions["quote"], query)
-        value = json.dumps(["shop-1", "fulfill:o", "model", "scripted-1", args], separators=(",", ":"))
+        value = json.dumps(["fulfill:o", "model", "scripted-1", args], separators=(",", ":"))
         assert found.fingerprint == ids["observe", value]
 
 

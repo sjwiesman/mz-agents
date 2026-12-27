@@ -7,10 +7,11 @@ import pytest
 
 from mz_workflows import App, Ctx, Stop
 from mz_workflows_runtime.codec import Update
-from mz_workflows_runtime.deployment import registration
 from mz_workflows_runtime.engine import INPUTS, program
 from mz_workflows_runtime.inputs import NodeInput
+from mz_workflows_runtime.registration import registration
 from mz_workflows_runtime.server import pulse, server
+from tests.ddir.programs import serving
 from tests.protocol.test_contract import Row
 
 PROBE = (
@@ -29,7 +30,7 @@ async def rejected(relay):
         await db.advance(
             [
                 *registration(relay.deployed, "test", 30),
-                ("slots", Update(1)),
+                ("workers", Update(1, relay.deployed.fingerprint)),
                 ("rows", Update((driver.name, job.owner[1]), job.args)),
             ]
         )
@@ -71,7 +72,7 @@ async def start(db):
     await db.advance(
         [
             ("bindings", Update("orders", ("quote", "@quote"))),
-            ("slots", Update(1)),
+            *serving("quote", "price"),
             ("rows", Update(("orders", "A"), "1")),
             ("rows", Update(("prices", "West"), "4")),
         ],
@@ -302,7 +303,7 @@ def test_a_pause_needs_an_unknown_outcome(outcome):
             await db.advance(
                 [
                     *registration(relay.deployed, "test", 30),
-                    ("slots", Update(1)),
+                    ("workers", Update(1, relay.deployed.fingerprint)),
                     ("rows", Update(("app.orders", "a"), '{"qty":1}')),
                 ]
             )
@@ -341,7 +342,7 @@ def test_step_deadline_survives_staging():
             await db.advance(
                 [
                     *registration(relay.deployed, "test", 30),
-                    ("slots", Update(1)),
+                    ("workers", Update(1, relay.deployed.fingerprint)),
                     ("rows", Update(("app.orders", "a"), job.args)),
                 ]
             )
@@ -368,7 +369,7 @@ def test_authorization_stream(withdraw):
                 [
                     ("bindings", Update("orders", ("quote", "@quote"))),
                     ("rows", Update(driver, "4")),
-                    ("slots", Update(1)),
+                    *serving("quote"),
                     ("capabilities", Update((0, "hold"), (1, -1))),
                 ]
             )

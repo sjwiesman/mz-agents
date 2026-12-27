@@ -45,10 +45,21 @@ class Command(NamedTuple):
 
 @dataclass(frozen=True)
 class Slot:
-    """A worker connected, or its connection is over."""
+    """A worker of this build connected, or its connection is over."""
 
     number: int
+    build: str
     open: bool = True
+
+
+@dataclass(frozen=True)
+class Greeting:
+    """A worker says which build it has. code identifies its source, and is empty if the worker cannot tell."""
+
+    socket: int
+    build: str
+    language: str
+    code: str
 
 
 @dataclass(frozen=True)
@@ -93,7 +104,7 @@ class Question(NamedTuple):
     args: str
 
 
-type WorkerEvent = Slot | Authorize | Completion | Lost | Settlement
+type WorkerEvent = Slot | Greeting | Authorize | Completion | Lost | Settlement
 
 
 def source_change(
@@ -111,7 +122,9 @@ def source_change(
             value = (fact(source, label, key), n)
         case "labels" if label is not None:
             value = (label, payload)
-        case "retries":
+        case "builds":
+            value = payload
+        case "retries" | "active":
             value = ()
         case "by_hand" if n is not None and p is not None:
             # providers.finding checks these before they reach the dataflow.
@@ -121,10 +134,10 @@ def source_change(
     return channel, Update((source, key), value, diff)
 
 
-def changes(event: WorkerEvent, ticket: int, epoch: int):
+def changes(event: Slot | Authorize | Completion | Lost | Settlement, ticket: int, epoch: int):
     match event:
-        case Slot(number, is_open):
-            yield "slots", Update(number, (), 1 if is_open else -1)
+        case Slot(number, build, is_open):
+            yield "workers", Update(number, build, 1 if is_open else -1)
         case Lost(key, started, reason):
             yield from pulse("lost", key, (int(started), reason), epoch)
         case Authorize(key, operation):

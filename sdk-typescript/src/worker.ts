@@ -38,6 +38,13 @@ export interface WorkerOptions {
    * ends, and the runtime starts it again with their answers. Without it the core chooses.
    */
   readonly callBudget?: number;
+  /**
+   * What identifies the code of this worker, such as the hash of its image or commit. The runtime refuses a
+   * worker that has the build of another one and other code, because equal builds have to give equal answers.
+   * Without it the worker hashes the source of its handlers, which misses a change in a function that they
+   * call. An empty string skips the check.
+   */
+  readonly code?: string;
   /** Whether `runWorker` runs the `start` handlers, which is the default. `serve` always runs them. */
   readonly startProviders?: boolean;
   /**
@@ -114,7 +121,7 @@ interface Opened {
   readonly rethrow: boolean;
 }
 
-function open(bindings: Bindings, artifact: Uint8Array, { callBudget, rethrow = false }: WorkerOptions): Opened {
+function open(bindings: Bindings, artifact: Uint8Array, { callBudget, code, rethrow = false }: WorkerOptions): Opened {
   // The messages of the core would truncate a budget that does not fit.
   if (callBudget !== undefined && whole("callBudget", callBudget, 0) > MAX_CALL_BUDGET) {
     throw new RangeError(`callBudget is at most ${MAX_CALL_BUDGET}`);
@@ -127,6 +134,7 @@ function open(bindings: Bindings, artifact: Uint8Array, { callBudget, rethrow = 
     if (Buffer.compare(expected, artifact) !== 0) {
       throw new Error("the artifact is not the one that this application builds");
     }
+    session.introduce(code ?? app.digest);
     const reader = new ArtifactReader(artifact);
     return { app, advanced: app.advanced(reader), artifact: reader, core, session, callBudget, rethrow };
   } catch (error) {

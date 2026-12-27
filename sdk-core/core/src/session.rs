@@ -7,7 +7,7 @@ use prost::Message as _;
 use crate::application::Application;
 use crate::invocation::Invocation;
 use crate::proto::mz_workflows::host::{
-    Closed, Idle, Input, Output, Rejected, abort::Reason, closed, input::Operation,
+    Closed, Idle, Input, Introduce, Output, Rejected, abort::Reason, closed, input::Operation,
     output::Transfer, rejected,
 };
 use crate::proto::mz_workflows_contracts::protocol::{Finish, Frame, Hello, frame::Message};
@@ -23,6 +23,8 @@ pub struct Session {
     app: Application,
     /// The last token given out. A session never uses one twice.
     last_token: i64,
+    /// Whether the runtime has answered the hello.
+    greeted: bool,
     /// The ID and the assignment of the open job, which each of its frames repeats. It has no message.
     pin: Option<Frame>,
     state: State,
@@ -33,6 +35,21 @@ enum State {
     Function(Box<Invocation>),
     Provider(Box<Handler>),
     Closed(Closed),
+}
+
+/// The first frame of a session. It names the application and the code behind it.
+fn hello(app: &Application, who: Introduce) -> Vec<u8> {
+    let hello = Hello {
+        manifest: app.fingerprint.clone(),
+        version: PROTOCOL_VERSION,
+        language: who.language,
+        code: who.code,
+    };
+    Frame {
+        message: Some(Message::Hello(hello)),
+        ..Default::default()
+    }
+    .encode_to_vec()
 }
 
 impl Session {
@@ -46,20 +63,15 @@ impl Session {
                 return (None, output(Vec::new(), Transfer::Closed(closed)));
             }
         };
-        let hello = Frame {
-            message: Some(Message::Hello(Hello {
-                manifest: app.fingerprint.clone(),
-                version: PROTOCOL_VERSION,
-            })),
-            ..Default::default()
-        };
+        let hello = hello(&app, Introduce::default());
         let session = Self {
             app,
             last_token: 0,
+            greeted: false,
             pin: None,
             state: State::Idle,
         };
-        let opened = output(vec![hello.encode_to_vec()], Transfer::Idle(Idle {}));
+        let opened = output(vec![hello], Transfer::Idle(Idle {}));
         (Some(session), opened)
     }
 
@@ -114,6 +126,10 @@ impl Session {
         let (messages, transfer) = match &mut self.state {
             State::Idle => match operation {
                 Operation::Frame(raw) => (Vec::new(), self.assign(&raw, call_budget)?),
+                Operation::Introduce(who) if !self.greeted => {
+                    let transfer = Transfer::Idle(Idle {});
+                    return Ok((vec![hello(&self.app, who)], transfer));
+                }
                 _ => return Err(unexpected("the session waits for an assignment")),
             },
             State::Function(invocation) => {
@@ -178,6 +194,7 @@ impl Session {
 
     /// Open the job of an assignment. Once it has a pin, an error can reach the runtime.
     fn assign(&mut self, raw: &[u8], call_budget: Option<u32>) -> Result<Transfer, Error> {
+        self.greeted = true;
         let frame = decode(raw)?;
         let message = match frame.message {
             Some(
@@ -267,7 +284,7 @@ fn token(operation: &Operation) -> i64 {
         Operation::Compensate(request) => request.token,
         Operation::EnterTool(enter) => enter.token,
         Operation::LeaveTool(leave) => leave.token,
-        Operation::Frame(_) | Operation::Abort(_) => 0,
+        Operation::Frame(_) | Operation::Abort(_) | Operation::Introduce(_) => 0,
     }
 }
 

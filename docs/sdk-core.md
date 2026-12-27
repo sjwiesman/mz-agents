@@ -62,7 +62,7 @@ A first binding can open an artifact that another SDK built, and add declaration
 
 ### 3. Drive a session
 
-1. Open the artifact with `mz_open`, connect to `/connect` and send the frames of the first output.
+1. Open the artifact with `mz_open` and name the language and the code with `introduce`. Connect to `/connect` and send the frames of that output, which replace those of `mz_open`.
 2. After each output, send all `frames` in order. Then do what `transfer` says. The [table of transfers](../sdk-core/proto/README.md#drive-a-session) has the next input for each.
 3. Pass each binary message to the core whole, as `Input.frame`. Accept messages up to 8 MiB.
 4. Return from the native call before you run a callback or wait for anything. The core never calls the host.
@@ -200,7 +200,7 @@ The core handles every kind of assignment in the protocol. The hosts expose diff
 
 ## Artifact and worker identity
 
-- **The ID of the artifact names the declarations.** It covers schemas, grants, limits, timeouts, versions and the `settings` of a loop or agent. It does not cover the code of functions, policies, handlers or prompts. Two workers with the same declarations and different code both pass the handshake, so change `build` with every change to the code.
+- **The ID of the artifact names the declarations.** It covers schemas, grants, limits, timeouts, versions and the `settings` of a loop or agent. It does not cover the code of functions, policies, handlers or prompts. So change `build` with every change to the code. As a safeguard each worker sends a digest of its handlers with [`introduce`](../sdk-core/proto/README.md#drive-a-session), and the runtime refuses a second digest for the same build and language. Python hashes the source files that define handlers, Java their classes and TypeScript their source text. None of them follows calls into other modules. A deployment can name its code itself, such as by its commit.
 - **The ID is not a credential.** Anyone who can reach the port and knows it can take a slot.
 - **A worker has no identity of its own.** The runtime gives its connection a slot, and `(slot, epoch)` names one assignment. Owners, operations and resources belong to the application, and any worker can take the next step of any of them.
 - **Languages can share an application only if they serve the same bytes.** The core gives equal declarations equal bytes. Schemas come from native types and can differ in a detail, so [compare the exports](../sdk-core/README.md#compare-artifacts-between-languages).
@@ -258,5 +258,5 @@ Run workers that you trust. The checks above catch mistakes in a binding. They c
 | User code is deterministic and does I/O only in handlers | A saved answer differs from what a new run would give |
 | Rules are what the policy yields | A request takes the wrong amounts. The runtime only sees that the rules are well formed |
 | A refusal is definitive, and a receipt is real | An effect can happen twice or not at all |
-| The code belongs to the `build` | Answers of two versions mix |
+| The code belongs to the `build`. The digest catches a changed handler, and not a changed library | Answers of two versions mix |
 | The worker enforces the grants of each tool and the limits of an agent | A tool can use everything that its step lists. The runtime sees only the step |

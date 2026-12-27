@@ -156,8 +156,8 @@ class Network:
         """What a segmentation fault or an endless allocation in user code does. No frame leaves after it."""
         self.processes[number].act(Fault(number, "code", 0, "kill"))
 
-    def start(self, number: int, app: App, faults: tuple[Fault, ...]):
-        process = Process(self, number, app, faults)
+    def start(self, number: int, app: App, code: int, faults: tuple[Fault, ...]):
+        process = Process(self, number, app, code, faults)
         self.processes.append(process)
         process.task = asyncio.create_task(process.run())
         self.tasks.append(asyncio.create_task(process.watch()))
@@ -191,8 +191,8 @@ class Socket:
 class Process:
     """One worker that a supervisor starts again whenever it ends."""
 
-    def __init__(self, network: Network, number: int, app: App, faults: tuple[Fault, ...]):
-        self.network, self.number, self.app, self.faults = network, number, app, faults
+    def __init__(self, network: Network, number: int, app: App, code: int, faults: tuple[Fault, ...]):
+        self.network, self.number, self.app, self.code, self.faults = network, number, app, code, faults
         self.counts: dict[str, int] = {}
         self.wire: Wire | None = None
         self.sent: list[bytes] = []
@@ -203,7 +203,9 @@ class Process:
         PROCESS.set(self)
         while True:
             self.killed = False
-            life = asyncio.create_task(serve(self.app, "sim", batch_size=self.network.schedule.batch))
+            life = asyncio.create_task(
+                serve(self.app, "sim", batch_size=self.network.schedule.batch, code=str(self.code))
+            )
             self.life = life
             await asyncio.wait([life])
             if not life.cancelled() and (error := life.exception()):

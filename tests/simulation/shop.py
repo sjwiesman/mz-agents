@@ -104,10 +104,10 @@ class Provider:
     decided: dict[str, bool] = field(default_factory=dict)
     observed: int = 0
 
-    def mood(self, site: str, key: str) -> str | None:
+    def mood(self, site: str, key: str, code: int) -> str | None:
         """How this piece of code behaves this time."""
         for mood in self.moods:
-            if (mood.site, mood.key) == (site, key):
+            if (mood.site, mood.key) == (site, key) and mood.code in (0, code):
                 n = self.used[site, key] = self.used.get((site, key), 0) + 1
                 if not mood.times or n <= mood.times:
                     self.reached(f"{mood.how} in {site}")
@@ -117,7 +117,7 @@ class Provider:
     async def ask(self, site: str, key: str, refusal: type[Exception], call: Call | None = None) -> str | None:
         """Take a while, take effect, and take a while to answer."""
         process = PROCESS.get()
-        how = self.mood(site, key)
+        how = self.mood(site, key, process.code)
         try:
             await sleep(self.jitter.ms(site, 1, 40))
             if call and call.operation in self.decided:
@@ -165,9 +165,9 @@ class Provider:
         return any(call.acted is not None for call in self.calls if call.operation == operation)
 
 
-def shop(provider: Provider, code: int = 1, number: int = 0) -> App:
-    """The application as one version of the code and one worker have it."""
-    app = App("shop")
+def shop(provider: Provider, code: int = 1, number: int = 0, build: int = 1) -> App:
+    """The application as one version of the code and one worker have it. Each version has other prices."""
+    app = App(f"shop {build}")
     orders = app.view("app.orders", "id", Order)
     prices = app.view("app.prices", "id", Price)
     trips = app.view("app.trips", "id", Trip)
@@ -235,7 +235,7 @@ def shop(provider: Provider, code: int = 1, number: int = 0) -> App:
 
     @app.workflow(over=orders, uses=[total, fee], maintain=[room, reserve], commit=[ship, mail])
     async def fulfil(ctx: Ctx, order: Order) -> str:
-        match provider.mood("fulfil", order.id):
+        match provider.mood("fulfil", order.id, code):
             case "raise":
                 raise KeyError(order.id)
             case "crash":
@@ -264,7 +264,7 @@ def shop(provider: Provider, code: int = 1, number: int = 0) -> App:
 
     @app.saga(over=trips, actions=[charge, ship])
     async def travel(saga: Saga, trip: Trip) -> str:
-        if provider.mood("travel", trip.id) == "raise":
+        if provider.mood("travel", trip.id, code) == "raise":
             raise KeyError(trip.id)
         await saga.commit(charge, trip.id)
         return await saga.commit(ship, Parcel(order=trip.id, sku="trip", units=1))
@@ -274,15 +274,17 @@ def shop(provider: Provider, code: int = 1, number: int = 0) -> App:
 
     @app.decision(over=requests, rules=seat)
     def claim(ctx: ReadCtx, request: Request) -> Proposal[str]:
-        if provider.mood("claim", request.id) == "raise":
+        if provider.mood("claim", request.id, code) == "raise":
             raise KeyError(request.id)
-        return Proposal("won", otherwise="lost")
+        return Proposal(f"won {code}", otherwise=f"lost {code}")
 
     return app
 
 
-def expected(tables: dict[str, dict[str, dict[str, Any]]], moods: tuple[Mood, ...]) -> dict[str, set[str | None]]:
-    """The right answers of each order for its final rows. None stands for a failure, because its code still fails.
+def expected(
+    tables: dict[str, dict[str, dict[str, Any]]], moods: tuple[Mood, ...], code: int
+) -> dict[str, set[str | None]]:
+    """The right answers of each order for these rows. None stands for a failure, because its code still fails.
 
     A refusal stands, however short the reason for it was. Each order asks for itself, so if the provider refuses
     a few times, that hits some of them.
@@ -294,11 +296,11 @@ def expected(tables: dict[str, dict[str, dict[str, Any]]], moods: tuple[Mood, ..
         cents = price["cents"] if price else 0
         mine = [m for m in moods if (m.site, m.key) in ((kind, key), (kind, sku) if kind == "fee" else None)]
         refused = any(m.how == "refuse" for m in mine)
-        always = {m.how for m in mine if not m.times}
-        if ("fulfil", key, 0) in {(m.site, m.key, m.times) for m in moods}:
+        always = {m.how for m in mine if not m.times and m.code in (0, code)}
+        if ("fulfil", key, 0) in {(m.site, m.key, m.times) for m in moods if m.code in (0, code)}:
             answers[key] = {None}
         elif kind in ("price", "fee"):
-            answers[key] = {None if cents < 0 else str(cents * order["units"] + (FEE if kind == "fee" else 0))}
+            answers[key] = {None if cents < 0 else str(cents * order["units"] * code + (FEE if kind == "fee" else 0))}
             if kind == "fee" and always - {"refuse"}:
                 answers[key] = {None}
             if refused:

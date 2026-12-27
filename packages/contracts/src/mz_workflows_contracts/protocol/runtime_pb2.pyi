@@ -8,12 +8,16 @@ from typing import ClassVar as _ClassVar, Optional as _Optional, Union as _Union
 DESCRIPTOR: _descriptor.FileDescriptor
 
 class Hello(_message.Message):
-    __slots__ = ("manifest", "version")
+    __slots__ = ("manifest", "version", "language", "code")
     MANIFEST_FIELD_NUMBER: _ClassVar[int]
     VERSION_FIELD_NUMBER: _ClassVar[int]
+    LANGUAGE_FIELD_NUMBER: _ClassVar[int]
+    CODE_FIELD_NUMBER: _ClassVar[int]
     manifest: str
     version: int
-    def __init__(self, manifest: _Optional[str] = ..., version: _Optional[int] = ...) -> None: ...
+    language: str
+    code: str
+    def __init__(self, manifest: _Optional[str] = ..., version: _Optional[int] = ..., language: _Optional[str] = ..., code: _Optional[str] = ...) -> None: ...
 
 class AssignmentId(_message.Message):
     __slots__ = ("slot", "epoch")

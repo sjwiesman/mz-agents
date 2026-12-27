@@ -6,9 +6,12 @@ every change with its own commit time, and progress past a time only after every
 
 import asyncio
 import json
+from base64 import b64encode
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Iterable
 from typing import Any
+
+from mz_workflows_contracts import application_id
 
 from .clock import START, Jitter, now, sleep
 from .schedule import Edit
@@ -35,8 +38,11 @@ LOG = (
 
 
 class Materialize:
-    def __init__(self, artifact: bytes, fingerprint: str, live: Iterable[tuple[str, str]], jitter: Jitter, tick: int):
-        self.artifact, self.fingerprint, self.live, self.jitter = artifact, fingerprint, tuple(live), jitter
+    def __init__(self, artifact: bytes, live: Iterable[tuple[str, str]], jitter: Jitter, tick: int):
+        self.live, self.jitter = tuple(live), jitter
+        self.active = application_id(artifact)
+        # Every build that somebody has deployed, by its fingerprint.
+        self.builds = {self.active: artifact}
         # Progress arrives at least this often, and soon after a commit or a read.
         self.tick = tick
         self.tables: dict[str, dict[str, dict[str, Any]]] = {}
@@ -82,6 +88,9 @@ class Materialize:
                         yield "facts", source, key, "", name, row[name], None
                 if isinstance(row.get("outcome"), str):
                     yield "labels", source, key, payload, row["outcome"], None, None
+        for fingerprint, artifact in self.builds.items():
+            yield "builds", fingerprint, "", b64encode(artifact).decode(), None, None, None
+        yield "active", self.active, "", "", None, None, None
         for workflow, key in self.retries:
             yield "retries", workflow, key, "", None, None, None
         unknown = self.unknown()
@@ -138,6 +147,17 @@ class Materialize:
 
     def retry(self, workflow: str, key: str):
         self.retries.append((workflow, key))
+        self.commit()
+
+    def deploy(self, artifact: bytes) -> str:
+        fingerprint = application_id(artifact)
+        if fingerprint not in self.builds:
+            self.builds[fingerprint] = artifact
+            self.commit()
+        return fingerprint
+
+    def activate(self, fingerprint: str):
+        self.active = fingerprint
         self.commit()
 
     # What the runtime reads and writes
@@ -213,8 +233,10 @@ class Connection:
             case ["SELECT", "mz_now()::text", *_]:
                 self.db.woken.set()
                 return Rows([(str(self.db.time()),)])
-            case ["SELECT", "artifact,", "fingerprint", *_]:
-                return Rows([(self.db.artifact, self.db.fingerprint)])
+            case ["SELECT", "1", "FROM", "mw.installed"]:
+                return Rows([(1,)])
+            case ["SELECT", "fingerprint,", "artifact", *_]:
+                return Rows(list(self.db.builds.items()))
             case ["SELECT", "session", *_]:
                 return Rows([(session,) for session in self.db.sessions])
             case ["INSERT", "INTO", "sessions", *_]:

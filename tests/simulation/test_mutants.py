@@ -11,12 +11,13 @@ from unittest.mock import patch
 import pytest
 
 from mz_workflows_runtime import engine, listener
-from mz_workflows_runtime.inputs import DONE, NOTHING, OBSERVE, REFUSED, SAMPLE, ProviderReply, Slot
+from mz_workflows_runtime.inputs import DONE, NOTHING, OBSERVE, REFUSED, SAMPLE, Greeting, ProviderReply, Slot
 from mz_workflows_runtime.providers import request, silence
+from mz_workflows_runtime.registration import registration
 
 from .generate import PATHS, order, price
 from .run import run
-from .schedule import Fault, Mood, Schedule, Worker
+from .schedule import Fault, Mood, Schedule, Switch, Worker
 
 
 def program(*changes: tuple[str, str]):
@@ -54,6 +55,9 @@ def queued(keep: Callable[[Any], bool]):
     return patch.object(engine.Engine, "queue", broken)
 
 
+ADMIT = engine.Engine.admit
+
+
 async def stop(self, worker, reason):
     raise RuntimeError(reason)
 
@@ -64,6 +68,15 @@ def anew(deployed, id, command):
     if frame.HasField("act"):
         frame.act.operation = command.operation
     return frame
+
+
+def unguarded(*args):
+    """Leave the code out of what a final decision depends on."""
+    return (change for change in registration(*args) if change[1].key != "@code")
+
+
+async def believe(self, greeting: Greeting):
+    return await ADMIT(self, replace(greeting, code=""))
 
 
 @dataclass(frozen=True)
@@ -94,6 +107,17 @@ HASTY = Schedule(
     calm=3000,
     tick=20,
 )
+
+# The second build takes over while both have a worker.
+NEXT = (Worker(), Worker(code=2, build=2))
+
+
+def upgrade(path: str, at: int, **changes) -> Schedule:
+    return Schedule(PATHS[path], workers=NEXT, switches=(Switch(at, 2, 1000),), jitter=1, tick=20, **changes)
+
+
+# The worker of the last build is just about to finish.
+LATE = upgrade("claim", 40)
 
 MUTANTS = {
     "send a lost action again": Mutant(silent(NOTHING), once("ship", ACTED), "one effect"),
@@ -136,6 +160,34 @@ MUTANTS = {
     "wait forever for a silent worker": Mutant(
         program(('output "overdue" = leases_now |', 'output "overdue" = leases_now | filter((_, _) -> (0, 1) eq) |')),
         once("price", Fault(0, "send", 2, "stall", 10_000_000), workers=(Worker(), Worker())),
+        "progress",
+    ),
+    "keep the answers of the last build": Mutant(
+        program(("driver_reads + code_reads +", "driver_reads +")), upgrade("price", 200), "same end"
+    ),
+    "let the last build decide": Mutant(patch.object(engine, "registration", unguarded), LATE, "right then"),
+    "give jobs to every build": Mutant(
+        program(
+            (
+                "(build, slot)) | join(active_build, (_, (slot, _)) -> (slot, ()));",
+                "(build, slot)) | map((_, slot) -> (slot, ()));",
+            )
+        ),
+        upgrade("price", 200),
+        "right then",
+    ),
+    "believe the name of a build": Mutant(
+        patch.object(engine.Engine, "admit", believe),
+        Schedule(
+            (price(3), order("x", "price"), order("y", "price"), price(4, at=300)),
+            workers=(Worker(), Worker(code=2)),
+            slots=2,
+        ),
+        "right then",
+    ),
+    "leave failures alone after an activation": Mutant(
+        program(("let activation = activated + (", "let activation = activated | filter((_, _) -> (0, 1) eq) + (")),
+        upgrade("price", 15_000, moods=(Mood("fulfil", "x", "crash", code=1),), clerk=0, calm=16_000),
         "progress",
     ),
 }

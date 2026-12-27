@@ -33,8 +33,8 @@ from mz_workflows import App, Ctx
 from mz_workflows.sdk.worker import evaluate
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_runtime.codec import Change, Update
-from mz_workflows_runtime.deployment import load
 from mz_workflows_runtime.inputs import AssignmentId, Evaluation, NodeInput, Question
+from mz_workflows_runtime.registry import load
 from mz_workflows_runtime.stream import Stream
 
 

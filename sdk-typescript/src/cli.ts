@@ -7,7 +7,7 @@ import { serve } from "./worker.js";
 const ENDPOINT = "ws://127.0.0.1:8888/connect";
 const MAX_CALL_BUDGET = 1024;
 const USAGE = `usage: build --out <path>
-       serve [--connect <address>] [--call-budget <calls>]`;
+       serve [--connect <address>] [--call-budget <calls>] [--code <id>]`;
 
 // parseArgs keeps the last value of a repeated option. Collecting all of them lets `single` refuse it.
 const OPTION = { type: "string", multiple: true } as const;
@@ -46,7 +46,7 @@ export interface CommandHost {
  *
  * `serve` runs one worker until the runtime closes the connection. The address is
  * `ws://127.0.0.1:8888/connect` by default. The call budget is the number of nested calls without a stored
- * answer that one job can run, from 0 to 1024.
+ * answer that one job can run, from 0 to 1024. `--code` identifies the code, see `WorkerOptions.code`.
  *
  * ```sh
  * node worker.js serve
@@ -96,11 +96,15 @@ export async function execute(
       return;
     }
     case "serve": {
-      const options = { connect: OPTION, "call-budget": OPTION };
+      const options = { connect: OPTION, "call-budget": OPTION, code: OPTION };
       const values = parsed(() => parseArgs({ args: rest, options }).values);
       const address = endpoint(single("--connect", values.connect) ?? ENDPOINT);
       const budget = single("--call-budget", values["call-budget"]);
-      const settings = budget === undefined ? {} : { callBudget: callBudget(budget) };
+      const code = single("--code", values.code);
+      const settings = {
+        ...(budget === undefined ? {} : { callBudget: callBudget(budget) }),
+        ...(code === undefined ? {} : { code }),
+      };
       const { artifact } = build(definition);
       // The worker refuses code that is bound to an application with another artifact.
       await host.serve(await bind(), artifact, address, settings);

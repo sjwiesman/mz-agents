@@ -170,8 +170,8 @@ class Policy:
             raise ProtocolError("unauthorized observation")
         obs = self.deployed.observables[query.name]
         canonical(obs.args, query.args, "observation")
-        build = self.deployed.specification.build
-        key = digest("observe", [build, self.owner, obs.name, obs.version, query.args])
+        # A new build keeps the answers. New code that asks something else declares another version.
+        key = digest("observe", [self.owner, obs.name, obs.version, query.args])
         rules = supplied(query, obs)
         policies: Policies = []
         if rules is not None:

@@ -5,7 +5,7 @@ from dataclasses import replace
 from random import Random
 
 from .run import run
-from .schedule import FRAME, Edit, Fault, Mood, Schedule, Worker
+from .schedule import FRAME, Edit, Fault, Mood, Schedule, Switch, Worker
 
 
 def order(key: str, kind: str, units: int = 1, sku: str = "a", at: int = 0) -> Edit:
@@ -92,8 +92,19 @@ def enumerate_moods() -> Iterator[Schedule]:
                 yield Schedule(PATHS[path], moods=(Mood(site, key, how, times),), note=path)
 
 
+def enumerate_switches(step: int = 23) -> Iterator[Schedule]:
+    """Activate another build at every moment of every path, with and without a way back."""
+    workers = (Worker(), Worker(build=2, code=2))
+    for path, edits in PATHS.items():
+        plain = Schedule(edits, workers, jitter=1, tick=20, calm=2000, note=path)
+        for at in range(1, 1000, step):
+            yield replace(plain, switches=(Switch(at, 2, 1000),))
+            for back in (1, 30, 200):
+                yield replace(plain, switches=(Switch(at, 2, 1000), Switch(at + back, 1)))
+
+
 def healthy(seed: int) -> Schedule:
-    """The same workload, and nothing goes wrong. What breaks here is a wrong property or a plain bug."""
+    """The same workload and upgrades, and nothing goes wrong. What breaks here is a wrong property or a plain bug."""
     return replace(scenario(seed), faults=(), moods=())
 
 
@@ -152,7 +163,7 @@ def scenario(seed: int) -> Schedule:
         if rng.random() < 0.15 and path in SITES:
             site, how = rng.choice(SITES[path])
             moods.append(Mood(site, rng.choice(skus) if site == "fee" else key, how, rng.choice([1, 1, 2, 0])))
-    return Schedule(
+    plan = Schedule(
         tuple(sorted(edits, key=lambda edit: edit.at)),
         tuple(Worker(rng.choice([0, rng.randrange(span)])) for _ in range(workers)),
         tuple(faults),
@@ -166,3 +177,25 @@ def scenario(seed: int) -> Schedule:
         clerk=rng.choice([100, 100, 1000]),
         note=f"seed {seed}",
     )
+    return upgraded(plan, Random(f"upgrade {seed}"), span) if seed % 2 else plan
+
+
+def upgraded(plan: Schedule, rng: Random, span: int) -> Schedule:
+    """Add one to three activations, and workers for each build. Some workers come long before or after."""
+    builds = rng.choice([2, 2, 3])
+    times = sorted(rng.randrange(1, span + 600) for _ in range(rng.randint(1, 3)))
+    switches = tuple(Switch(at, rng.randint(1, builds), rng.choice([0, 0, 100, at])) for at in times)
+    workers = list(plan.workers)
+    faults = list(plan.faults)
+    for build in range(2, builds + 1):
+        for _ in range(rng.randint(1, 2)):
+            workers.append(Worker(rng.choice([0, rng.randrange(span + 600)]), build, build))
+            # The faults hit the workers of every build.
+            faults = [replace(f, worker=rng.choice([f.worker, len(workers) - 1])) for f in faults]
+    if rng.random() < 0.15:
+        # Somebody forgets to change the build.
+        workers.append(Worker(rng.randrange(span), 4, rng.randint(1, builds)))
+    # A defect can come with one version and go with another.
+    moods = tuple(replace(mood, code=rng.choice([0, 0, 1, 2])) for mood in plan.moods)
+    calm = max(plan.calm, times[-1] + 1000)
+    return replace(plan, workers=tuple(workers), faults=tuple(faults), moods=moods, switches=switches, calm=calm)

@@ -40,6 +40,8 @@ Send all `frames` in order, then act on `transfer`.
 | `Rejected` | Raise an error where the input came from | Whatever was valid before |
 | `Closed` | Unwind all callbacks and close the session | None |
 
+`introduce` is valid before the first `frame`. Its output has a `Hello` with the language and a digest of the code of this worker. Send it instead of the one from `open`. Give equal code an equal digest in every process, and leave it empty if you cannot tell.
+
 `abort` is valid in every state before `Closed`. A step after `Closed` returns the same `Closed` without frames.
 
 In this trace `support` asks `quote` the same question twice.

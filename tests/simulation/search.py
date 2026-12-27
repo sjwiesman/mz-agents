@@ -1,6 +1,7 @@
 """Search for schedules that break a property, and make them small.
 
     python -m tests.simulation.search faults            strike once at every event of every path
+    python -m tests.simulation.search switches         activate and roll back at every moment of every path
     python -m tests.simulation.search random -s 600     random schedules for ten minutes
     python -m tests.simulation.search replay FILE       run one saved schedule again
     python -m tests.simulation.search shrink FILE       find a smaller one that breaks the same property
@@ -22,7 +23,7 @@ from hashlib import sha256
 from itertools import chain, count
 from pathlib import Path
 
-from .generate import enumerate_faults, enumerate_moods, healthy, scenario
+from .generate import enumerate_faults, enumerate_moods, enumerate_switches, healthy, scenario
 from .run import SOMETIMES, Result, run
 from .schedule import Schedule
 
@@ -90,6 +91,7 @@ def search(
 ) -> int:
     """Run them all. Return how many break something, or if sometimes is set how many situations never came up."""
     begun, runs, bad = time.monotonic(), 0, 0
+    told = begun
     reached: Counter[str] = Counter()
     found: dict[str, list[Schedule]] = {}
     with ProcessPoolExecutor(jobs) as pool:
@@ -100,6 +102,9 @@ def search(
             if result.broken:
                 # A long search says at once that there is something to look at.
                 print(f"run {runs} broke {', '.join(sorted(result.properties))}", flush=True)
+            if time.monotonic() - told > 60:
+                told = time.monotonic()
+                print(f"{runs} runs in {told - begun:.0f} s", flush=True)
             for name in result.properties:
                 found.setdefault(name, []).append(schedule)
         print(f"{runs} runs in {time.monotonic() - begun:.0f} s, {bad} broke a property")
@@ -125,7 +130,7 @@ def search(
 def describe(schedule: Schedule, result: Result):
     for edit in schedule.edits:
         print(f"  {edit.at:5} ms  {edit.table} {edit.key} = {edit.row}")
-    for item in (*schedule.workers, *schedule.faults, *schedule.moods):
+    for item in (*schedule.workers, *schedule.switches, *schedule.faults, *schedule.moods):
         print(f"            {item}")
     for name, detail in result.broken:
         print(f"  BROKEN    {name}: {detail}")
@@ -134,7 +139,7 @@ def describe(schedule: Schedule, result: Result):
 def main() -> int:
     parser = argparse.ArgumentParser(prog="search", description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("faults", "random"):
+    for name in ("faults", "switches", "random"):
         command = commands.add_parser(name)
         command.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 1)
         command.add_argument("-s", "--seconds", type=float)
@@ -150,9 +155,11 @@ def main() -> int:
         command.add_argument("--property")
         command.add_argument("--journal", type=Path)
     opts = parser.parse_args()
-    if opts.command in ("faults", "random"):
+    if opts.command in ("faults", "switches", "random"):
         if opts.command == "faults":
             schedules = chain(enumerate_moods(), enumerate_faults())
+        elif opts.command == "switches":
+            schedules = enumerate_switches()
         else:
             seeds = range(opts.start, opts.start + opts.count) if opts.count else count(opts.start)
             schedules = map(healthy if opts.healthy else scenario, seeds)

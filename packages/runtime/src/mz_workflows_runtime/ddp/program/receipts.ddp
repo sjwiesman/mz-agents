@@ -214,7 +214,8 @@ set records = active;
 -- saved failure of the resource. Any other refusal is definitive and stays.
 --
 -- A refused undo leaves something behind that nobody wants any more.
--- failures.ddp shows it, and a row in mw.retries lets the engine try again.
+-- failures.ddp shows it. A row in mw.retries lets the engine try again, and so
+-- does another build.
 var refused : (Text, Record);
 let rejected = settled - applied;
 let retried = refused | filter((_, r : Record) -> ((r.request.kind, () inject Maintain) eq,
@@ -224,8 +225,10 @@ let asked_anew = rejected + undecided | map((r, v : Record) -> ((r, v.owner), ()
 let outdated = (retried(o, v) * !present(o, _) |- (o, v) | map((_, row) -> row))
     + (retried | map((o, (r, v)) -> ((r, o), v)) | join(asked_anew, ((r, _), (v, _)) -> (r, v))) | distinct;
 let once_more = refused | filter((_, r : Record) -> (r.request.kind, () inject Undo) eq)
-    | map((r, v : Record) -> (v.owner, (r, v))) | join(retries_new, (_, (row, _)) -> row) | distinct;
-let refused_now = refused - outdated - once_more + rejected;
+    | map((r, v : Record) -> (v.owner, (r, v)));
+let tried_again = (once_more | join(retries_new, (_, (row, _)) -> row))
+    + (once_more | map((_, row) -> ((), row)) | join(activated, (_, (row, _)) -> row)) | distinct;
+let refused_now = refused - outdated - tried_again + rejected;
 let failures = refused_now(r, v) * !applied(r, _) |- (r, v);
 set refused = failures;
 

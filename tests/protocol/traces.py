@@ -55,6 +55,15 @@ async def ship(ctx: Ctx, order: Order) -> str:
     return await ctx.commit(book, order.zone)
 
 
+def unnamed(raw: bytes) -> pb.Frame:
+    """A frame of a worker, without what its hello says about the language and the code."""
+    frame = pb.Frame.FromString(raw)
+    if frame.HasField("hello"):
+        frame.hello.ClearField("language")
+        frame.hello.ClearField("code")
+    return frame
+
+
 def traces() -> dict[str, Trace]:
     cases = json.loads(Path(__file__).with_name("traces.json").read_text(encoding="utf-8"))
     return {name: [_frame(*item) for step in steps for item in step.items()] for name, steps in cases.items()}

@@ -12,6 +12,7 @@ DEFINITIONS = (
     "functions/validation",
 )
 PARTS = (
+    "builds",
     "guards",
     "resolver",
     "inputs",

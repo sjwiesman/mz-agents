@@ -839,7 +839,7 @@ claude = app.model("claude", Claude("claude-opus-5-6", effort="medium", max_toke
 
 ## Run an application
 
-Create an `App` with a unique build ID. Change it whenever code or configuration changes. Register each input with a schema-qualified name, a stable non-null text key and a Pydantic model describing the projected columns. Register computes and upstream workflows before their callers, and list them in `uses=`. Give every function typed positional arguments and a return annotation.
+Create an `App` with a unique build ID. Change it whenever code or configuration changes, and [switch to the new build](#deploy-new-code) while the runtime goes on. Register each input with a schema-qualified name, a stable non-null text key and a Pydantic model describing the projected columns. Register computes and upstream workflows before their callers, and list them in `uses=`. Give every function typed positional arguments and a return annotation.
 
 Install in a fresh database containing the application views. Installation owns a new `mw` schema. Run one runtime and one worker for that database in separate terminals. Replace `my_app:app` with an importable module and attribute.
 
@@ -850,9 +850,9 @@ uv run mz-workflows run
 uv run mz-workflows-sdk serve my_app:app
 ```
 
-Use `mz-workflows run --workers 4` and start four `serve` processes to overlap work for different owners. The default limit is one. A worker that ends can be replaced at any time. One database serves [one session](docs/protocol.md#sessions). A second `run` refuses to start, because it would repeat completed actions. With `--journal FILE` the runtime records its input, and `mz-workflows replay FILE` [repeats the session](docs/protocol.md#one-ordered-input) without a database. All workers share [one ordering stream and one dispatch stream](docs/protocol.md#worker-concurrency). Application input views may already contain rows.
+Use `mz-workflows run --workers 4` and start four `serve` processes to overlap work for different owners. The default limit is one, and it counts for each build. A worker that ends can be replaced at any time. One database serves [one session](docs/protocol.md#sessions). A second `run` refuses to start, because it would repeat completed actions. With `--journal FILE` the runtime records its input, and `mz-workflows replay FILE` [repeats the session](docs/protocol.md#one-ordered-input) without a database. All workers share [one ordering stream and one dispatch stream](docs/protocol.md#worker-concurrency). Application input views may already contain rows.
 
-Workers never connect to Materialize. The installer, runtime and any trusted application writer need database access. The worker dials `ws://127.0.0.1:8888/connect` and must have the fingerprint of the installed artifact, which `build` prints. Doc comments are not part of the artifact, except the text an agent's model reads: tool docstrings and the output schema. Use a trusted local worker. The protocol verifies references to supplied values. It cannot prove arbitrary Python is deterministic. Row fetches resume the current stack. New snapshots can run a function again. Keep workflow bodies and computes free of I/O, ambient state and side effects. Only action and observation handlers contact providers. Bind all compute inputs explicitly.
+Workers never connect to Materialize. The installer, runtime and any trusted application writer need database access. The worker dials `ws://127.0.0.1:8888/connect` and must have the fingerprint of an installed or deployed artifact, which `build` prints. Doc comments are not part of the artifact, except the text an agent's model reads: tool docstrings and the output schema. Use a trusted local worker. The protocol verifies references to supplied values. It cannot prove arbitrary Python is deterministic. Row fetches resume the current stack. New snapshots can run a function again. Keep workflow bodies and computes free of I/O, ambient state and side effects. Only action and observation handlers contact providers. Bind all compute inputs explicitly.
 
 ```sql
 SELECT workflow, row_key, value FROM mw.workflow_outputs;
@@ -863,6 +863,38 @@ Invalidation immediately retracts the current return. For reporting during repai
 Duplicate keys block the affected key. A null key blocks the projection. Supply `readiness="schema.coverage"` when empty data could indicate a backfill or outage. That view must contain exactly one row with `ready = true` before the engine can rely on presence or absence. Without this optional check the projection is assumed complete.
 
 To reclaim superseded output mirror rows, run `uv run mz-workflows maintain --limit 128`. Run **one maintainer per installation**. It retires up to that many rows in each batch until none are left. With `enable_repeat_row` enabled, the command writes exact negative copies of the retired rows. Otherwise it deletes them by key and epoch. Only the local setup script changes this system flag. Keep the database for the lifetime of its commitments and seals.
+
+### Deploy new code
+
+Leave the runtime running. It keeps receipts and holds in memory, and new code takes over in place.
+
+```sh
+uv run mz-workflows-sdk build my_app:app --out app-2.pb
+uv run mz-workflows deploy app-2.pb          # prints the fingerprint, and changes nothing yet
+uv run mz-workflows-sdk serve my_app:app     # a worker with the new code, beside the old one
+uv run mz-workflows activate <fingerprint>   # waits for that worker, then switches
+```
+
+Then stop the old workers. To go back, activate the old fingerprint while one of its workers runs. `SELECT * FROM mw.builds` lists every build, whether it is active and how many workers it has.
+
+The switch happens for all rows at one moment. From then on only workers of the active build get jobs.
+
+| At that moment | What happens |
+| --- | --- |
+| A live output | It runs again on the new code. If a step gives the same answer, the steps that use it do not run |
+| A final decision, a completed commit, a frozen answer | It stands |
+| A decision that the old code is still computing | It does not count, and the new code decides |
+| An action or observation that is on its way | It finishes under its operation ID and is not sent again |
+| A hold | It stays if the new code asks for the same target. Otherwise it is updated or undone |
+| A row that has failed | It runs again, because the new code may have the fix |
+
+**The code can change freely. What the old code left behind must keep its meaning.** `deploy` refuses a build that changes the target, receipt or key of an action, the result type of a compute or a decision, the types of an observable with the same `version=`, or a view. It names each problem, and usually another name for the action or function is the answer. Making an action idempotent also needs another name, because calls from before may not have had an ID. A new view needs a new installation.
+
+`activate` refuses if the build has no worker. It also refuses if an open hold or an unknown outcome belongs to an action that the new build cannot undo or look up. `--force` skips both checks. The runtime then lists operations that nobody can end in `mw.failures` or `mw.unknown_outcomes`.
+
+**Change the build with every change of the code.** Each worker sends a hash of the files that define its handlers. The runtime turns away a worker with the build of another one and other code. The hash misses other modules that your handlers import. To cover those pass your commit or image ID with `serve --code`.
+
+Every live output runs again after an activation, so activate when the providers and workers can take that load. Observations keep their answers.
 
 The [protocol](docs/protocol.md) explains the transaction boundaries and current limits. See [PLAN.md](PLAN.md) for tests and measurements.
 

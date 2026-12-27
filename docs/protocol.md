@@ -6,7 +6,7 @@ Use a trusted local worker. Application code must be deterministic. The protocol
 
 ## Worker concurrency
 
-Run one runtime for the installed [artifact](contracts.md). The runtime loads it from the database and never imports application code. Each worker opens one binary WebSocket at `/connect` and sends a `Hello` with the protocol version and, in `manifest`, the fingerprint of its artifact. The runtime rejects mismatches before assigning a slot. A slot belongs to one connection and ends with it. The next connection gets a new number. `mz-workflows run --workers` limits how many are open at once.
+Run one runtime for the installed [artifacts](contracts.md). The runtime loads them from the database and never imports application code. Each worker opens one binary WebSocket at `/connect` and sends a `Hello` with the protocol version and, in `manifest`, the fingerprint of its artifact. The runtime rejects a [build that is not deployed or has other code](#builds) before assigning a slot. A slot belongs to one connection and ends with it. The next connection gets a new number. `mz-workflows run --workers` limits how many each build can have at once.
 
 [Assignment](../packages/runtime/src/mz_workflows_runtime/ddp/program/assignment.ddp) pairs waiting jobs with free slots. A job occupies one owner or one service resource. The assignment ID consists of the slot and its starting Materialize timestamp. Every response must echo this ID. That timestamp pins all reads and is the workflow's `ctx.read_at`. Later assignments on the same slot have different IDs.
 
@@ -17,6 +17,22 @@ The [engine](../packages/runtime/src/mz_workflows_runtime/engine.py) forwards so
 A session is one run of the runtime against an installation. Its receipts, observations and decisions live in the memory of DDIR, so they end with it. A second session on the same database would repeat every completed action. The runtime therefore records its session in the table `sessions` before it sends the first job, and `mz-workflows run` refuses a database that another session has used. A session without a worker has done nothing and leaves no record. Two runtimes that start at the same time cannot both continue, because each one writes its record before it reads the others.
 
 Install the application in a new database to start again. `--allow-repeats` skips the check. Use it only if every action can safely happen twice.
+
+## Builds
+
+A **build** is one artifact, named by its fingerprint. The table `deployment` holds every build of the installation and `activations` says which one runs. Both reach the runtime through its subscription, so an activation has a timestamp like the edit of an order.
+
+**The code of a function is one more row that it reads.** The runtime keeps a row `("@code", function)` whose value is the active build, and each evaluation reads it without asking. The rules for edited rows then cover an upgrade as well.
+
+- A live answer of another build is stale and runs again. An equal answer stops there.
+- The guard refuses a decision, a commit or a freeze if the code changed after its pin.
+- Failures and pauses that depended on the old code are over.
+
+[builds.ddp](../packages/runtime/src/mz_workflows_runtime/ddp/program/builds.ddp) pairs jobs with workers of the active build only. A provider call belongs to its operation, so its result counts whatever build is active when it arrives. If a pending operation belongs to an action that the active build does not have, nothing is sent and the operation ends as a failure or stays unknown.
+
+A worker sends its language and a digest of its code in `Hello`. The first digest for a build and language counts for the session, and the runtime refuses a worker with another one. An empty digest is never compared. A worker can connect before its build is deployed at the timestamp that the runtime has reached, so a hello waits for one fence before it is refused.
+
+`deploy` compares the new build with every build of the installation and not only with the active one, because an activation can go back to any of them. [upgrade.py](../packages/runtime/src/mz_workflows_runtime/upgrade.py) lists what must not change. [Upgrade](../formal/spec/Upgrade.tla) models an activation at every moment.
 
 ## One ordered input
 
@@ -114,7 +130,7 @@ A saga can reverse its own successful forward commits after a refusal. The worke
 
 ## Observations and seals
 
-Observation identity includes the build, owner, observable, version and canonical arguments. The runtime computes this identity as an [ID](contracts.md#identity) in the namespace `observe`. The value is a list of those five texts in that order. Resource identity is an ID in the namespace `resource` of the list of action and key. The worker receives only the callable and arguments for provider execution. DDIR tracks expiry and compares consumed answers.
+Observation identity includes the owner, observable, version and canonical arguments. It leaves out the build, so new code can use the answers that are there. The runtime computes this identity as an [ID](contracts.md#identity) in the namespace `observe`. The value is a list of those four texts in that order. Resource identity is an ID in the namespace `resource` of the list of action and key. The worker receives only the callable and arguments for provider execution. DDIR tracks expiry and compares consumed answers.
 
 A step first checks for a seal at the pin. A sealed result resumes the workflow immediately. Otherwise the workflow suspends on the requested child. DDIR seals only a valid step with current authority and schedules the continuation. Ordinary calls remain reactive.
 

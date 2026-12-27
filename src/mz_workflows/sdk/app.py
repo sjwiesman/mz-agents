@@ -461,8 +461,9 @@ class App:
     depend on through other functions is checked by build_artifact, and so before a worker starts.
 
     Args:
-        build: Names this version. Change it whenever code or configuration changes, and install the
-            app again. The build is part of the artifact, and a worker must match the installed one.
+        build: Names this version. Change it whenever code or configuration changes, and deploy the
+            app again. The build is part of the artifact. The runtime refuses a worker whose artifact is not
+            deployed, or whose handlers differ from those of the first worker with the same build.
     """
 
     def __init__(self, build: str):

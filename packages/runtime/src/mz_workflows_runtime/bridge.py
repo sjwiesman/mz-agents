@@ -19,7 +19,7 @@ class Cut:
     rows: list[Change]
 
 
-async def cuts(stream: AsyncIterator[tuple], initial: tuple[Change, ...] = ()) -> AsyncGenerator[Cut]:
+async def cuts(stream: AsyncIterator[tuple]) -> AsyncGenerator[Cut]:
     """A frontier F closes every native timestamp strictly less than F."""
     pending = defaultdict(list)
     snapshot = None
@@ -47,12 +47,7 @@ async def cuts(stream: AsyncIterator[tuple], initial: tuple[Change, ...] = ()) -
         # Keep distinct timestamps in order. Collapsing them could hide a temporary withdrawal
         # or the first review that resolved a pending decision.
         for closed in sorted(k for k in pending if k < t):
-            rows = pending.pop(closed)
-            # Attach persistent inputs once, without inventing a timestamp for an empty snapshot.
-            if initial:
-                rows[:0] = initial
-                initial = ()
-            yield Cut(closed, rows)
+            yield Cut(closed, pending.pop(closed))
     raise ConnectionError("input subscription ended")
 
 
@@ -115,7 +110,7 @@ def mirror_rows(epoch: int, changes: dict[str, list[Update]]) -> list[tuple]:
                     BINDING, row_value
                 )
                 binding = (admission, start, driver, source, accept, request, status, proof, end)
-            elif kind == "balances":
+            elif kind in ("balances", "builds"):
                 balance = checked(int, row_value)
             elif kind == "waiting":
                 encoded = json.dumps(Waiting(*checked(WAITING, row_value))._asdict())

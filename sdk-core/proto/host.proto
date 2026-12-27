@@ -92,7 +92,18 @@ message Input {
     EnterTool enter_tool = 18;
     LeaveTool leave_tool = 19;
     Fail fail = 21;
+    Introduce introduce = 22;
   }
+}
+
+// Say which code this worker runs. Only valid before the first frame. The output has the hello to send in
+// place of the one from opening the session. A host that skips this sends that one, and nobody compares
+// its code.
+message Introduce {
+  // Such as "python". Workers in different languages can serve the same application.
+  string language = 1;
+  // Equal for equal code, and so for every worker of one deployment. Empty if the host cannot tell.
+  string code = 2;
 }
 
 // Read a row at the timestamp of the assignment.

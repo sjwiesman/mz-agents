@@ -12,7 +12,6 @@ import pytest
 from mz_workflows.sdk.app import App
 from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_runtime.codec import Update
-from mz_workflows_runtime.deployment import load
 from mz_workflows_runtime.engine import Close, Engine, Fence, Send, Worker
 from mz_workflows_runtime.inputs import (
     COMMIT,
@@ -32,6 +31,7 @@ from mz_workflows_runtime.inputs import (
     Slot,
 )
 from mz_workflows_runtime.providers import History
+from mz_workflows_runtime.registry import load
 from mz_workflows_runtime.server import pulse, server
 from tests.ddir.programs import INPUTS, program
 from tests.rules import call_policy
@@ -96,8 +96,9 @@ def test_exact_completion():
         async def emit(effect):
             effects.append(effect)
 
-        engine = Engine(AsyncMock(), load(app.build_artifact()), "session", 1, emit)
-        worker = engine.sockets[7] = engine.slots[1] = Worker(1, 7)
+        engine = Engine(AsyncMock(), "session", 1, 30, emit)
+        deployed = load(app.build_artifact())
+        worker = engine.sockets[7] = engine.slots[1] = Worker(1, 7, deployed)
         assigned = {"evaluate": [Update((1, 3), (("quote", "a"), ("price", "4")))]}
         with pytest.raises(ProtocolError):
             await engine.dispatch(4, assigned.copy())
@@ -134,7 +135,7 @@ def test_exact_completion():
         assert effects[-2:] == [Close(7, "no answer in time"), Fence(engine.replies.asked)]
         silent = ProviderReply(NOTHING, "no answer in time", -1)
         assert [w.event for w in engine.replies.waiting[-2:]] == [
-            Slot(1, open=False),
+            Slot(1, deployed.fingerprint, open=False),
             Settlement(AssignmentId(1, 9), silent),
         ]
         await engine.dispatch(12, {"overdue": [Update((1, 9))]})

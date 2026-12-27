@@ -16,6 +16,8 @@
 --   an observation got no answer         asks again, three times
 --   an undo was refused                  keeps the hold, and waits for a person
 --
+-- Whoever waits here also tries again as soon as another build is active.
+--
 -- An error in the code would come back on the same rows, so there is no retry.
 -- A lost worker says little about the row, so there is. After three losses in
 -- a row the input probably kills workers, and it stops there.
@@ -139,6 +141,9 @@ let resting_calls = call_strikes_now(r, _) * !rested_calls(r, _) |- (r, ());
 -- A failure that is older than the request is forgotten. A later one stands
 -- until somebody asks once more, so an old request never repeats itself. Only
 -- a new row counts here, and distinct drops the ones that leave the table.
+--
+-- An activation is a request for every owner at once. A call that raised an
+-- error needs none, because the row of its code changes.
 let retries = input "retries" : (Owner, ());
 let retries_at = retries | lift;
 let retries_new = retries_at - (retries_at | delay((_, (_, (t))) -> ((t, 1) add)))
@@ -146,10 +151,13 @@ let retries_new = retries_at - (retries_at | delay((_, (_, (t))) -> ((t, 1) add)
 var retry_times : (Owner, Epoch);
 let retry_times_now = retries_new + (retry_times(o, t) * !retries_new(o, _) |- (o, t));
 set retry_times = retry_times_now;
-let retried_strikes = still_asked | join(retry_times_now, (o, (s : Strike, t)) -> ((s.at, t) lt, o))
-    | filter((later, _) -> later) | map((_, o) -> (o, ()));
-let retried_calls = call_strikes | map((r, s : CallStrike) -> (s.owner, (r, s.at)))
-    | join(retry_times_now, (_, ((r, at), t)) -> ((at, t) lt, r)) | filter((later, _) -> later) | map((_, r) -> (r, ()));
+let retried_strikes = (still_asked | join(retry_times_now, (o, (s : Strike, t)) -> ((s.at, t) lt, o)))
+        + (still_asked | map((o, s : Strike) -> ((), (o, s.at))) | join(activation, (_, ((o, at), t)) -> ((at, t) lt, o)))
+    | filter((later, _) -> later) | map((_, o) -> (o, ())) | distinct;
+let retried_calls = (call_strikes | map((r, s : CallStrike) -> (s.owner, (r, s.at)))
+        | join(retry_times_now, (_, ((r, at), t)) -> ((at, t) lt, r)))
+        + (call_strikes | map((r, s : CallStrike) -> ((), (r, s.at))) | join(activation, (_, ((r, at), t)) -> ((at, t) lt, r)))
+    | filter((later, _) -> later) | map((_, r) -> (r, ())) | distinct;
 
 --   failed_nodes   saved call that raised an error -> what it was
 --   revived        those that somebody asked to try again

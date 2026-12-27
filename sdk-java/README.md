@@ -230,7 +230,7 @@ public static void main(String[] args) throws Exception {
 | Arguments | What it does |
 | --- | --- |
 | `build --out app.pb` | Writes the artifact and prints its fingerprint. It binds no code, so it needs no credentials |
-| `serve --connect ws://127.0.0.1:8888/connect --call-budget 128` | Binds the code and runs one worker |
+| `serve --connect ws://127.0.0.1:8888/connect --call-budget 128 --code 9c2e` | Binds the code and runs one worker. `--code` replaces the hash of the handler classes with [an ID of your own](../README.md#deploy-new-code) |
 
 A [Worker](api/com/materialize/workflows/Worker.java) has one connection and handles one job at a time. Start several to overlap work. `run` returns when the runtime closes the connection normally, and throws if the connection is lost. It does not reconnect.
 

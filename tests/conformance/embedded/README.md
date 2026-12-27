@@ -65,7 +65,7 @@ The default workers are `python` and `java`. If one of the two is `python`, the 
 uv run --locked mz-workflows-sdk build examples.workflows.shipping.app --out <artifact-path>
 ```
 
-Both workers connect to a relay in the check. The relay requires equal hellos, sends every reply to the worker that has the assignment, and records who did what. For Python and Java the scenarios are
+Both workers connect to a relay in the check. The relay requires hellos that name the same artifact, sends every reply to the worker that has the assignment, and records who did what. For Python and Java the scenarios are
 
 | Scenario | Connections to the runtime | Who does the work |
 | --- | --- | --- |

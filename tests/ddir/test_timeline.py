@@ -25,7 +25,7 @@ class Item(BaseModel):
 def test_reply_fences():
     """A reply counts in the first cut that covers its fence, in the order of arrival."""
     replies = Replies()
-    slot, first, second, third = Slot(1), Idle(1), Idle(2), Idle(3)
+    slot, first, second, third = Slot(1, "v1"), Idle(1), Idle(2), Idle(3)
     changed = Cut(105, [("rows", Update(("price", "West"), "5"))])
     assert replies.add(slot) is None
     replies.cut(Cut(100, []))

@@ -19,19 +19,12 @@ from .search import shrink
 REGRESSIONS = sorted(Path(__file__).parent.glob("regressions/*.json"))
 ROOT = Path(__file__).parents[2]
 
-# The runtime does not handle this yet. docs/plans/2026-12-27-worker-failure-and-simulation.md says when it will.
-KNOWN = {"same-build-other-code"}
-
 
 @pytest.mark.parametrize("path", REGRESSIONS, ids=[path.stem for path in REGRESSIONS])
 def test_regression(path):
     """Each file is the smallest schedule that once broke the property in its note."""
     schedule = Schedule.load(path.read_text())
-    broken = run(schedule).broken
-    if path.stem in KNOWN:
-        assert schedule.note in {name for name, _ in broken}
-    else:
-        assert not broken
+    assert not run(schedule).broken
 
 
 @pytest.mark.parametrize("path", PATHS)

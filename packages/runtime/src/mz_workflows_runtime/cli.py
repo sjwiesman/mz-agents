@@ -1,4 +1,4 @@
-"""Install a built application, run its DDIR runtime, or reclaim mirror rows.
+"""Install a built application, run its DDIR runtime, switch between its builds, or reclaim mirror rows.
 
 No command imports application code. mz-workflows-sdk builds the artifact and serves the functions.
 """
@@ -7,11 +7,12 @@ import argparse
 import asyncio
 import os
 import sys
+import time
 from pathlib import Path
 
 import psycopg
 
-from mz_workflows_runtime.deployment import install
+from mz_workflows_runtime.deployment import DeployError, activate, connected, deploy, install
 from mz_workflows_runtime.engine import Effect
 from mz_workflows_runtime.listener import SessionError, listen
 from mz_workflows_runtime.maintenance import can_retract, maintain
@@ -42,6 +43,14 @@ async def rerun(path: Path, workers: int) -> None:
         print(fingerprint, file=sys.stderr)
 
 
+def switch(conn: psycopg.Connection, fingerprint: str, patience: float, force: bool) -> None:
+    """Activate a build once it has a worker. New workers usually start just before this command."""
+    end = time.monotonic() + patience
+    while not force and not connected(conn, fingerprint) and time.monotonic() < end:
+        time.sleep(0.5)
+    activate(conn, fingerprint, force=force)
+
+
 async def cleanup(url: str, limit: int) -> None:
     async with await connect(url) as db:
         await can_retract(db)
@@ -59,12 +68,28 @@ def main() -> None:
     actions = parser.add_subparsers(dest="command", required=True)
     command = actions.add_parser("install", parents=[database], help="Install an artifact into Materialize")
     command.add_argument("artifact", type=Path, help="The file that mz-workflows-sdk build wrote")
+    command = actions.add_parser(
+        "deploy", parents=[database], help="Add another build of the installed application, and print its fingerprint"
+    )
+    command.add_argument("artifact", type=Path, help="The file that mz-workflows-sdk build wrote")
+    command = actions.add_parser(
+        "activate", parents=[database], help="Let a deployed build take over, or go back to one"
+    )
+    command.add_argument("fingerprint", help="What deploy printed")
+    command.add_argument(
+        "--wait", type=float, default=60, help="Seconds to wait for a worker of the build (default: %(default)s)"
+    )
+    command.add_argument(
+        "--force",
+        action="store_true",
+        help="Activate it without a worker, and without code that can undo its open work",
+    )
     command = actions.add_parser("run", parents=[database], help="Run the installed application")
     command.add_argument(
         "--port", type=int, default=8888, help="Port for workers, or 0 for any free one (default: %(default)s)"
     )
     command.add_argument(
-        "--workers", type=int, default=1, help="Maximum active worker connections (default: %(default)s)"
+        "--workers", type=int, default=1, help="Maximum worker connections of each build (default: %(default)s)"
     )
     command.add_argument(
         "--allow-repeats",
@@ -91,6 +116,15 @@ def main() -> None:
             artifact = opts.artifact.read_bytes()
             with psycopg.connect(opts.url, autocommit=True) as conn:
                 install(conn, artifact)
+        case "deploy" | "activate":
+            try:
+                with psycopg.connect(opts.url, autocommit=True) as conn:
+                    if opts.command == "deploy":
+                        print(deploy(conn, opts.artifact.read_bytes()))
+                    else:
+                        switch(conn, opts.fingerprint, opts.wait, opts.force)
+            except DeployError as error:
+                sys.exit(str(error))
         case "run":
             limit = opts.journal_limit << 20
             try:

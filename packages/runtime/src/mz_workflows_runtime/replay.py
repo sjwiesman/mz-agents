@@ -6,7 +6,6 @@ from pathlib import Path
 
 from .engine import INPUTS, Effect, Engine, program
 from .journal import Boot, read
-from .registry import load
 from .server import server
 
 
@@ -21,7 +20,7 @@ async def replay(path: Path, see: Callable[[Effect], None], dataflow_workers: in
         see(effect)
 
     async with server(program(boot.workers), INPUTS, dataflow_workers) as db:
-        engine = Engine(db, load(boot.artifact), boot.session, boot.workers, emit)
+        engine = Engine(db, boot.session, boot.workers, boot.timeout, emit)
         await engine.start()
         for entry in entries:
             await engine.step(entry)

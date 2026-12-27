@@ -34,7 +34,7 @@ Start with the [resolver theorem](lean/Model.lean) and the [bounded resolver](sp
 - The worker is trusted to send the [rules](../docs/protocol.md#rules) that the registered policy yields for the exact request, and the same ones in every invocation. The runtime checks their names, bounds and shape, and takes limits, prices and windows from the application. It cannot tell a wrong key or amount from the intended one. The claims below hold for the rules as sent. A release or compensation follows the forward rules of the same invocation, so it cannot name other balances.
 - Worker code is deterministic given explicit inputs, recorded reads and children. A read includes absence. Calls with effects are represented by declarations and receipts. The runtime checks provider authorization at delivery. A local allocation validates its covered evidence during resolution.
 - A provider's actual charge is bounded by its quote. An unresolved call can stay unresolved. The finite `Cycle` progress check assumes fair execution and eventual replies. The `Hold` check assumes weak fairness for continuously enabled holds.
-- [Upgrades](#lost-workers-and-upgrades) have a model that the implementation does not follow yet. Resuming subscriptions and provider internals are outside the model. The [earlier models](https://github.com/sjwiesman/mz-agents/tree/78c90ebb25b1fda406d5b9c1105fc1f590215cb7/formal) are available in Git history.
+- Resuming subscriptions and provider internals are outside the model. The [earlier models](https://github.com/sjwiesman/mz-agents/tree/78c90ebb25b1fda406d5b9c1105fc1f590215cb7/formal) are available in Git history.
 
 ## DDIR assignment and guarded publication
 
@@ -146,7 +146,7 @@ Lean checks interval addition, the overlap error bound and equality for clean re
 
 ## Lost workers and upgrades
 
-[Lease](spec/Lease.tla) describes [what the engine does](../docs/protocol.md#when-a-worker-or-its-code-fails) when a worker is lost. [Upgrade](spec/Upgrade.tla) states [intended behavior](../docs/plans/2026-12-27-worker-failure-and-simulation.md), because an installation has one build today.
+[Lease](spec/Lease.tla) describes [what the engine does](../docs/protocol.md#when-a-worker-or-its-code-fails) when a worker is lost, and [Upgrade](spec/Upgrade.tla) [what it does](../docs/protocol.md#builds) when another build takes over.
 
 [Lease](spec/Lease.tla) follows one job across workers that crash, or lose their connection and keep running. An evaluation publishes nothing before its finish, so it runs again on another worker and parks after repeated losses. A call that was lost before its request was written goes to another worker. After that the outcome is in doubt, and only an answer from outside settles it. A provider therefore acts at most once, and every job ends as an answer or as a visible failure. That assumes that the answer from outside says no only when the request can no longer arrive. The mutations resend after a loss, accept a late finish, doubt a request that was never written, never park, keep the slot of a lost session or keep its job. Two witnesses show that a request can go to a session that is already dead, and that a provider can act for a worker that the engine has given up on.
 

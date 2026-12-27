@@ -18,6 +18,7 @@ It needs the release build of the DDIR server, and no database.
 eval "$(scripts/build_ddir.sh --release)"
 uv run pytest -q tests/simulation
 uv run python -m tests.simulation.search faults            # strike once at every event of every path
+uv run python -m tests.simulation.search switches          # activate and go back throughout every path
 uv run python -m tests.simulation.search random -s 600     # random schedules for ten minutes
 uv run python -m tests.simulation.search random --healthy  # the same workloads without a fault
 uv run python -m tests.simulation.search replay FILE       # one saved schedule
@@ -35,12 +36,13 @@ A search prints which interesting things it reached, such as a worker that died 
 | `garbage`, `empty`, `truncate`, `repeat`, `previous` | One frame is wrong, or one too many | A bad frame |
 | `corrupt` | One field of a frame is wrong | A lie. The answers can then be wrong, and the runtime must still survive |
 | A mood | User code raises, refuses, hangs, cannot tell, returns a wrong value, answers late or kills its process | Whatever the SDK makes of it |
+| A switch | Somebody deploys and activates another build, or goes back to an earlier one. It can have no workers yet, or other code than its first worker | An edit |
 
 A fault strikes at the nth frame sent or received, just before or after a provider call takes effect, or at a time. Several faults can strike in one run.
 
 ## Properties
 
-The [application](../tests/simulation/shop.py) has a path for each kind of request. Its provider writes down what really happened. The [properties](../tests/simulation/run.py) use that record, the rows and the public views. They never ask the engine what it thinks should be true. They hold at every commit, or once the faults have stopped and the work is done. The docstring of `run.py` lists them.
+The [application](../tests/simulation/shop.py) has a path for each kind of request. Its provider writes down what really happened. The [properties](../tests/simulation/run.py) use that record, the rows and the public views. They never ask the engine what it thinks should be true. They hold at every commit, or once the faults have stopped and the work is done. Each version of the code has other prices, so an answer tells which build it is from. The docstring of `run.py` lists them.
 
 [Mutants](../tests/simulation/test_mutants.py) show that the properties can fail. Each one breaks the runtime in one way, such as sending a lost action again, and names the property that has to notice. Add one with every new rule for failures.
 

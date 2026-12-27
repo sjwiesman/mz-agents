@@ -10,10 +10,11 @@ from mz_workflows import App, Ctx, EffectFailed
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_runtime.codec import Update
-from mz_workflows_runtime.deployment import load, registration
 from mz_workflows_runtime.engine import INPUTS, LOOKUPS, program
 from mz_workflows_runtime.evidence import Policy
 from mz_workflows_runtime.inputs import COMMIT, OBSERVE, WaitGroup
+from mz_workflows_runtime.registration import registration
+from mz_workflows_runtime.registry import load
 from mz_workflows_runtime.server import ServerError, pulse, server
 from tests.ddir.test_quote import Order, Rate
 from tests.protocol.relay import Relay
@@ -153,7 +154,7 @@ def test_mixed_wait_at_pin(missing):
             initial = [
                 *registration(deployed, "test", 30),
                 ("rows", Update(("app.orders", "1"), job.args)),
-                ("slots", Update(1)),
+                ("workers", Update(1, deployed.fingerprint)),
             ]
             for name, record in records.items():
                 if name not in missing:
@@ -340,7 +341,9 @@ def test_step_and_reactive_call_at_stalled_pin(warm):
     async def run():
         async with server(program(1), INPUTS) as db:
             rate_row = ("rows", Update(("app.rates", "west"), '{"price":4}'))
-            initial = [*registration(load(app.build_artifact()), "test", 30), ("slots", Update(1)), rate_row]
+            deployed = load(app.build_artifact())
+            worker = ("workers", Update(1, deployed.fingerprint))
+            initial = [*registration(deployed, "test", 30), worker, rate_row]
             driver = ("app.orders", "1")
             if warm:
                 earlier = pb.Invoke(fn=job.fn, owner=job.owner, args='{"boxes":0,"zone":"west"}')

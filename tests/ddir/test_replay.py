@@ -41,7 +41,7 @@ class Load(BaseModel):
 
 def test_entries_survive_the_file(tmp_path):
     entries = [
-        Boot("4f1c", b"\x00\xff", 2),
+        Boot("4f1c", 2, 30.0),
         Cut(100, [("rows", Update(("a", "k"), ("é", (1, -2), ()), -1, 7)), ("constants", Update("", 1))]),
         Connected(1),
         Received(1, b"\x08\x01"),

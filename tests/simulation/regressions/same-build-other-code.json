@@ -11,23 +11,55 @@
   {
    "at": 0,
    "table": "app.orders",
-   "key": "o3",
+   "key": "o1",
    "row": {
     "kind": "price",
     "sku": "a",
     "units": 1
+   }
+  },
+  {
+   "at": 0,
+   "table": "app.orders",
+   "key": "o2",
+   "row": {
+    "kind": "price",
+    "sku": "a",
+    "units": 2
+   }
+  },
+  {
+   "at": 300,
+   "table": "app.prices",
+   "key": "a",
+   "row": {
+    "cents": 4
+   }
+  },
+  {
+   "at": 600,
+   "table": "app.prices",
+   "key": "a",
+   "row": {
+    "cents": 5
    }
   }
  ],
  "workers": [
   {
    "at": 0,
-   "code": 2
+   "code": 1,
+   "build": 1
+  },
+  {
+   "at": 0,
+   "code": 2,
+   "build": 1
   }
  ],
  "faults": [],
  "moods": [],
- "slots": 1,
+ "slots": 2,
  "jitter": 0,
  "restart": 50,
  "calm": 1000,

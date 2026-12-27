@@ -38,7 +38,7 @@ public final class BindingTest {
     }
 
     /** A service that records its requests and has fixed answers. */
-    private static final class Script implements Carrier {
+    static final class Script implements Carrier {
         final List<String> requests = new ArrayList<>();
         Exception failure;
         String booking;

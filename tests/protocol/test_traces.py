@@ -37,7 +37,7 @@ async def replay(trace: Trace) -> list[pb.Frame]:
                 sent.append(pb.Frame.FromString(raw))
 
     async with asyncio.timeout(10), serve(peer, "127.0.0.1", 0) as server:
-        await worker.serve(app, f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/connect")
+        await worker.serve(app, f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/connect", code="")
     return sent
 
 

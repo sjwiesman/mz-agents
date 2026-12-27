@@ -12,7 +12,7 @@ from mz_workflows import App, Ctx
 from mz_workflows.sdk import worker
 from mz_workflows_runtime.bridge import Cut, cuts
 from mz_workflows_runtime.codec import Update
-from mz_workflows_runtime.deployment import install, load, registration
+from mz_workflows_runtime.deployment import install
 from mz_workflows_runtime.listener import listen
 from tests.reference.db import scratch
 
@@ -170,23 +170,18 @@ def test_closed_source_cuts():
         yield 11, False, -1, "facts", "limit", "x", "", "units", 8, None
         yield 11, False, 2, "labels", "votes", "x", "{}", "yes", None, None
         yield 11, False, 1, "members", "page", "a", "x", None, 1, 1
+        yield 11, False, 1, "builds", "9c2e", "", "CgZx", None, None, None
+        yield 11, False, 1, "active", "9c2e", "", "", None, None, None
         yield 11, False, -1, "rows", "input", None, "blocked", None, None, None
         yield 12, True, None, None, None, None, None, None, None, None
         yield 12, True, None, None, None, None, None, None, None, None
         yield 2000, True, None, None, None, None, None, None, None, None
 
     async def run():
-        initial = tuple(registration(load(quotes([]).build_artifact()), "test", 30))
-        assert initial == (
-            ("bindings", Update("app.orders", ("quote", "@quote"))),
-            ("leases", Update("", 30_000)),
-            ("constants", Update("", 1)),
-        )
-        stream = cuts(events(), initial)
+        stream = cuts(events())
         first = await anext(stream)
         assert first.time == 10
         assert first.rows == [
-            *initial,
             ("rows", Update(("limit", "x"), "4")),
             ("rows", Update(("limit", "x"), "8", -1)),
         ]
@@ -196,6 +191,8 @@ def test_closed_source_cuts():
             ("facts", Update(("limit", "x"), ("limit.units/x", 8), -1)),
             ("labels", Update(("votes", "x"), ("yes", "{}"), 2)),
             ("members", Update(("page", "a"), ("x", 1, 1))),
+            ("builds", Update(("9c2e", ""), "CgZx")),
+            ("active", Update(("9c2e", ""))),
             ("blocked_sources", Update("input", (), -1)),
         ]
         idle = await anext(stream)
@@ -204,16 +201,15 @@ def test_closed_source_cuts():
     asyncio.run(run())
 
 
-def test_empty_snapshot_registration():
+def test_empty_snapshot():
     async def events():
         yield 50, False, 1, "rows", "", "", "", None, None, None
         yield 80, True, None, None, None, None, None, None, None, None
         yield 82, True, None, None, None, None, None, None, None, None
 
     async def run():
-        initial = tuple(registration(load(quotes([]).build_artifact()), "test", 30))
-        stream = cuts(events(), initial)
-        assert await anext(stream) == Cut(79, list(initial))
+        stream = cuts(events())
+        assert await anext(stream) == Cut(79, [])
         assert await anext(stream) == Cut(81, [])
         await stream.aclose()
 

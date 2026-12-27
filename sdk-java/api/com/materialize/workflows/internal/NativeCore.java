@@ -9,6 +9,7 @@ import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.Parser;
 import com.materialize.workflows.internal.host.BuildResult;
 import com.materialize.workflows.internal.host.Input;
+import com.materialize.workflows.internal.host.Introduce;
 import com.materialize.workflows.internal.host.Output;
 import java.io.IOException;
 import java.io.InputStream;
@@ -130,7 +131,7 @@ public final class NativeCore implements Core {
     /** Null after {@link #close} and for a refused artifact. The library then rejects a step. */
     private MemorySegment session;
 
-    private final Output opened;
+    private Output opened;
 
     /**
      * Checks and encodes a serialized {@code mz_workflows_contracts.Application}. This opens no session.
@@ -209,6 +210,13 @@ public final class NativeCore implements Core {
     @Override
     public Output opened() {
         return opened;
+    }
+
+    /** Says in the hello which code this worker runs. An empty text stands for code that nobody can identify. */
+    public void introduce(String code) {
+        opened = step(Input.newBuilder()
+                .setIntroduce(Introduce.newBuilder().setLanguage("java").setCode(code))
+                .build());
     }
 
     @Override

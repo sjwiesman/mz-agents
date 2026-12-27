@@ -6,6 +6,7 @@ winning values as well as versions. The guards run the installed resolver by its
 
 from pathlib import Path
 
+from mz_workflows_runtime.codec import Change, Update
 from mz_workflows_runtime.programs import DEFINITIONS, PARTS, source
 
 ROOT = Path(__file__).parent
@@ -14,6 +15,7 @@ GUARDS = source("types") + (ROOT / "guards.ddp").read_text() + source("program/r
 GUARD_INPUTS = ("checks", "edits", "replies")
 
 INPUTS = (
+    "activated",
     "authorize",
     "bindings",
     "blocked_sources",
@@ -64,6 +66,17 @@ INPUTS = (
 
 
 def program(workers: int):
-    core = (f"program/{name}" for name in PARTS if name not in ("intake", "failures", "validation", "dispatch"))
+    core = (
+        f"program/{name}" for name in PARTS if name not in ("builds", "intake", "failures", "validation", "dispatch")
+    )
     adapter = (ROOT / "direct.ddp").read_text()
     return (source(*DEFINITIONS, *core) + "\n" + adapter).replace("limit WORKERS,", f"limit {workers},")
+
+
+def serving(*functions: str) -> list[Change]:
+    """One worker of the only build, which has these functions. The registration of a real build says the same."""
+    return [
+        ("active", Update((), "v1")),
+        ("workers", Update(1, "v1")),
+        *(("rows", Update(("@code", fn), "v1")) for fn in functions),
+    ]

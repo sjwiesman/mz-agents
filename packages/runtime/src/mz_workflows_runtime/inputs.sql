@@ -1,6 +1,6 @@
 -- All projections share one frontier with the signed rows. The original
 -- payload remains available for exact evidence and for the worker.
-CREATE TABLE page_fields (workflow text, driver text, items text, member text);
+CREATE TABLE page_fields (fingerprint text, workflow text, driver text, items text, member text);
 
 CREATE VIEW policy_rows AS
 SELECT source, k, payload, CASE WHEN source <> '' AND k IS NOT NULL THEN payload::jsonb END AS fields
@@ -15,7 +15,8 @@ SELECT source, k, field,
                       THEN v::text::numeric BETWEEN -1000000000000000 AND 1000000000000000 END
             THEN v::text::bigint END AS n
 FROM (
-    SELECT source, k, field, fields -> field AS v FROM policy_rows JOIN live_fields USING (source)
+    SELECT source, k, field, fields -> field AS v
+    FROM policy_rows JOIN live_fields USING (source) JOIN installed USING (fingerprint)
 ) candidates;
 
 -- Keep every position, including malformed members. DDIR checks the
@@ -26,7 +27,7 @@ SELECT workflow, k, ord, jsonb_array_length(items) AS size,
 FROM (
     SELECT workflow, k, member,
            CASE WHEN jsonb_typeof(fields -> items) = 'array' THEN fields -> items ELSE '[]'::jsonb END AS items
-    FROM policy_rows JOIN page_fields ON driver = source
+    FROM policy_rows JOIN page_fields ON driver = source JOIN installed USING (fingerprint)
 ) pages, jsonb_array_elements(items) WITH ORDINALITY AS elements(item, ord);
 
 CREATE VIEW source_events AS
@@ -41,6 +42,10 @@ UNION ALL
 SELECT 'by_hand', action, operation, coalesce(receipt::text, refusal, 'it did not happen'), NULL,
        (receipt IS NOT NULL)::int::bigint, (target IS NULL)::int::bigint
 FROM settlements JOIN unknown_outcomes USING (operation)
+UNION ALL
+SELECT 'builds', fingerprint, '', encode(artifact, 'base64'), NULL, NULL::bigint, NULL::bigint FROM deployment
+UNION ALL
+SELECT 'active', fingerprint, '', '', NULL, NULL::bigint, NULL::bigint FROM installed
 UNION ALL
 SELECT 'retries', workflow, row_key, '', NULL, NULL::bigint, NULL::bigint FROM retries
 UNION ALL

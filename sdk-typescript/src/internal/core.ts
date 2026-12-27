@@ -236,8 +236,8 @@ function built(output: Uint8Array): { artifact: Uint8Array; fingerprint: string 
 
 /** One connection to the runtime, as the core sees it. */
 export class Session {
-  /** The output of opening the session. */
-  readonly first: Output;
+  /** The output of opening the session, which has the hello. */
+  first: Output;
   readonly #step: (input: Uint8Array) => Uint8Array;
   #close: (() => void) | undefined;
 
@@ -245,6 +245,11 @@ export class Session {
     this.#step = step;
     this.#close = close;
     this.first = first;
+  }
+
+  /** Say in the hello which code this worker runs. An empty text stands for code that nobody can identify. */
+  introduce(code: string): void {
+    this.first = this.step({ introduce: { language: "typescript", code } });
   }
 
   /** Apply one operation, such as `{ frame }` or `{ complete: { token, result } }`. */

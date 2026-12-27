@@ -5,6 +5,7 @@ always
   one effect     no operation is sent twice unless it is idempotent, and no key has two effects at once
   stable         a decision never changes
   in stock       the balance never exceeds the most there ever was
+  right then     an answer is right for the rows and the build at the moment that it is from
 once the faults stop
   progress       every row reaches an answer, a visible failure or an unknown outcome
   same end       answers equal those of the final rows, whatever happened on the way
@@ -14,8 +15,10 @@ once the faults stop
 """
 
 import asyncio
+import json
 from collections import Counter, defaultdict
 from contextlib import suppress
+from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -98,11 +101,16 @@ class World:
         self.result = Result()
         self.jitter = Jitter(schedule.jitter)
         self.provider = Provider(schedule.moods, self.jitter, self.reach)
-        app = shop(self.provider)
-        artifact = app.build_artifact()
+        artifact = shop(self.provider).build_artifact()
         live = [(view.name, name) for view in load(artifact).specification.views for name in view.live_fields]
-        self.db = Materialize(artifact, load(artifact).fingerprint, live, self.jitter, schedule.tick)
-        self.db.watchers.append(self.check)
+        self.db = Materialize(artifact, live, self.jitter, schedule.tick)
+        # The number of each build that is deployed.
+        self.numbers = {self.db.active: 1}
+        # What the rows and the active build were from each time on.
+        self.past: list[tuple[int, dict[str, dict[str, Any]], str]] = []
+        # How many published versions have been checked.
+        self.judged = 0
+        self.db.watchers += [self.remember, self.check]
         self.network = Network(schedule, self.jitter, self.reach)
         self.provider.crash = self.network.crash
         self.asked: set[str] = set()
@@ -148,9 +156,36 @@ class World:
         if any(len(sent) > 1 for sent in calls.values()):
             self.reach("an idempotent action went out again")
 
+    def code(self, fingerprint: str) -> int:
+        """The version that this build has. If workers disagree, the first one is right."""
+        return int(self.engine.sources.get((fingerprint, "python"), 1))
+
     # What is true at every commit
 
+    def remember(self):
+        now = deepcopy(self.db.tables), self.db.active
+        if not self.past or self.past[-1][1:] != now:
+            self.past.append((self.db.oracle, *now))
+
+    def judge(self):
+        """Compare each new answer with the rows and the build at its epoch."""
+        new, self.judged = self.db.versions[self.judged :], len(self.db.versions)
+        for kind, workflow, key, epoch, encoded, *_ in new:
+            if kind not in ("live", "bindings") or encoded is None:
+                continue
+            _, tables, active = [past for past in self.past if past[0] <= epoch][-1]
+            code, value = self.code(active), json.loads(encoded)
+            if kind == "bindings":
+                if (workflow, key) not in self.decided and value not in (f"won {code}", f"lost {code}"):
+                    self.result.broke("right then", f"{key} is {value!r} under code {code}")
+            elif workflow == "fulfil" and tables["app.orders"].get(key, {}).get("kind") in ("price", "fee"):
+                if value not in (right := expected(tables, self.schedule.moods, code)[key] | {"no fee"}):
+                    self.result.broke("right then", f"{key} was {value!r} at {epoch - START}, which is not in {right}")
+            elif workflow == "fulfil" and key not in tables["app.orders"]:
+                self.result.broke("right then", f"{key} had an answer at {epoch - START} and no row")
+
     def check(self):
+        self.judge()
         for sku, row in self.db.tables.get("app.stock", {}).items():
             self.most[sku] = max(self.most[sku], row["units"])
             if (used := self.db.balance("used", f"stock/{sku}")) > self.most[sku]:
@@ -211,7 +246,21 @@ class World:
         for number, peer in sorted(enumerate(self.schedule.workers), key=lambda item: item[1].at):
             await sleep(max(peer.at - now(), 0))
             faults = tuple(fault for fault in self.schedule.faults if fault.worker == number)
-            self.network.start(number, shop(self.provider, peer.code, number), faults)
+            self.network.start(number, shop(self.provider, peer.code, number, peer.build), peer.code, faults)
+
+    async def deploy(self):
+        """Somebody deploys and activates builds, whether or not they have workers."""
+        steps = [(max(s.at - s.ahead, 0), 0, s.build) for s in self.schedule.switches]
+        steps += [(s.at, 1, s.build) for s in self.schedule.switches]
+        for at, activates, build in sorted(steps):
+            await sleep(max(at - now(), 0))
+            fingerprint = self.db.deploy(shop(self.provider, build=build).build_artifact())
+            self.numbers[fingerprint] = build
+            if activates and fingerprint != self.db.active:
+                self.reach("another build took over")
+                if any(worker.epoch is not None for worker in self.engine.slots.values()):
+                    self.reach("another build took over during a job")
+                self.db.activate(fingerprint)
 
     async def run(self) -> Result:
         # Rows of time zero exist before the runtime starts.
@@ -277,9 +326,9 @@ class World:
             async with listener.listen(
                 "sim", workers=self.schedule.slots, timeout=LEASE / 1000, drain=drain, journal=self.journal
             ):
-                play, join = asyncio.create_task(self.play()), asyncio.create_task(self.join())
-                self.tasks += [play, join]
-                await asyncio.gather(play, join)
+                running = [asyncio.create_task(part) for part in (self.play(), self.join(), self.deploy())]
+                self.tasks += running
+                await asyncio.gather(*running)
                 await sleep(max(self.schedule.calm - now(), 0))
                 self.network.calm = True
                 # Long pauses follow, and a cut every few milliseconds would only slow the run down.
@@ -291,7 +340,7 @@ class World:
 
         Pauses after failures take seconds in which nothing happens, so an early look can be too early.
         """
-        begun, before = now(), self.result.broken
+        begun, before, last = now(), self.result.broken, None
         try:
             async with asyncio.timeout(PATIENCE / 1000):
                 while True:
@@ -303,9 +352,12 @@ class World:
                     self.end()
                     if self.result.broken == before and not self.soon():
                         return
+                    last = self.result.broken
                     await sleep(500)
         except TimeoutError:
-            pass
+            # The runtime was idle and wrong. That says more than that it is busy at this moment.
+            if last and last != before:
+                self.result.broken = last
 
     def soon(self) -> bool:
         """Whether an unknown outcome will still be settled, by a person or by sending the letter again."""
@@ -319,12 +371,12 @@ class World:
     # What is true at the end
 
     def end(self):
-        tables, broke = self.db.tables, self.result.broke
+        tables, broke, code = self.db.tables, self.result.broke, self.code(self.db.active)
         unknown = self.db.unknown()
         blocked = {row["owner"] for row in unknown.values()}
         answers = self.db.outputs()
         failed = {tuple(failure["owner"]) for failure in self.db.failures()}
-        for key, right in expected(tables, self.schedule.moods).items():
+        for key, right in expected(tables, self.schedule.moods, code).items():
             if f"fulfil:{key}" in blocked:
                 continue
             actual, stuck = answers.get(("fulfil", key)), ("fulfil", key) in failed
@@ -345,7 +397,7 @@ class World:
             if key not in tables.get("app.trips", {}):
                 broke("same end", f"{key} has an answer and no row")
         requests = tables.get("app.requests", {})
-        won = [key for (_, key), value in self.db.outputs("bindings").items() if value == "won"]
+        won = [key for (_, key), value in self.db.outputs("bindings").items() if value.startswith("won")]
         able = [key for key in requests if ("claim", key) not in failed]
         if len(won) > 2 or len(won) < min(2, len(able)):
             broke("same end", f"{won} won one of 2 seats")
@@ -355,37 +407,46 @@ class World:
                 if (workflow, key) not in {**answers, **self.db.outputs("bindings")} and not stuck:
                     if f"{workflow}:{key}" not in blocked:
                         broke("progress", f"{key} has no answer and no failure")
-                elif stuck and not any((m.site, m.key, m.times) == (workflow, key, 0) for m in self.schedule.moods):
+                elif stuck and not any(
+                    (m.site, m.key, m.times) == (workflow, key, 0) and m.code in (0, code) for m in self.schedule.moods
+                ):
                     broke("progress", f"{key} failed for good and its code works")
         self.holds(blocked)
         jobs = [n for n, w in self.engine.slots.items() if w.epoch is not None and not w.closed]
         if jobs:
             broke("no leaks", f"slots {jobs} have a job")
-        serving = sum(not worker.closed for worker in self.engine.slots.values())
-        if serving < (wanted := min(self.schedule.slots, len(self.schedule.workers))):
-            broke("no leaks", f"{serving} of {wanted} workers have a slot. {self.open()}")
+        for fingerprint, build in self.numbers.items():
+            slots = [w for w in self.engine.slots.values() if w.deployed.fingerprint == fingerprint and not w.closed]
+            able = [w for w in self.schedule.workers if (w.build, w.code) == (build, self.code(fingerprint))]
+            if len(slots) < (wanted := min(self.schedule.slots, len(able))):
+                broke("no leaks", f"{len(slots)} of {wanted} workers of build {build} have a slot. {self.open()}")
 
     def holds(self, blocked: set[str]):
         """The balance and the answers agree with what the provider keeps."""
         kept = self.kept("reserve")
         left = {failure["owner"][1] for failure in self.db.failures() if failure["kind"] == "refused"}
         orders = self.db.tables.get("app.orders", {})
-        totals: dict[str, int] = defaultdict(int)
-        for key, units in kept.items():
+        for key in kept:
             row = orders.get(key)
-            if row and row["kind"] == "hold":
-                totals[row["sku"]] += units
-            elif not blocked and key not in left:
+            if not (row and row["kind"] == "hold") and not blocked and key not in left:
                 self.result.broke("balanced", f"the provider keeps {key} and nobody wants it")
         if blocked:
             return
+        # The last grant counts. A change that the pool refuses leaves the order with the room that it had.
+        rooms: dict[str, dict[str, Any]] = {}
+        for row in self.db.log:
+            if row["action"] == "room" and row["status"] == "result":
+                rooms[row["subkey"]] = json.loads(row["target"]) if row["target"] else {}
+        totals: Counter[str] = Counter()
+        for room in rooms.values():
+            if room:
+                totals[room["sku"]] += room["units"]
         for sku in self.db.tables.get("app.stock", {}):
-            used = self.db.balance("used", f"stock/{sku}")
-            # An order keeps its room after the shelf in it was refused.
-            empty = {row["subkey"] for row in self.db.log if row["action"] == "reserve" and row["status"] == "refusal"}
-            spare = sum(row["units"] for key, row in orders.items() if row["sku"] == sku and key in empty - kept.keys())
-            if not totals[sku] <= used <= totals[sku] + spare:
-                self.result.broke("balanced", f"stock of {sku} is {used} and the provider keeps {totals[sku]}")
+            if (used := self.db.balance("used", f"stock/{sku}")) != totals[sku]:
+                self.result.broke("balanced", f"stock of {sku} is {used} and the grants add up to {totals[sku]}")
+        for key, units in kept.items():
+            if key not in left and units != (room := rooms.get(key, {}).get("units", 0)):
+                self.result.broke("balanced", f"the provider keeps {units} for {key}, which has room for {room}")
         for (_, key), answer in self.db.outputs().items():
             if answer == "held" and key not in kept:
                 self.result.broke("balanced", f"{key} is held and the provider has nothing")

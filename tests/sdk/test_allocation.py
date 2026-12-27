@@ -10,9 +10,9 @@ from mz_workflows.sdk.app import encode
 from mz_workflows_contracts.application import MAX_NUMBER
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError
-from mz_workflows_runtime.deployment import load
 from mz_workflows_runtime.evidence import Policy
 from mz_workflows_runtime.inputs import MAINTAIN, StockInput
+from mz_workflows_runtime.registry import load
 from mz_workflows_runtime.rules import POST, Compiled
 from tests.rules import policy, request as supplied
 

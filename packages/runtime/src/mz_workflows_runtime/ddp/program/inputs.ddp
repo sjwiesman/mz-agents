@@ -14,12 +14,10 @@
 -- A pulse is a row present for one timestamp. All the changes at that
 -- time give us one consistent state, the cut.
 --
---   slots   slot number -> ()       connected for this session
 --   done    AssignmentId -> ()      one pulse per completion
 --
 -- A job can finish without producing a proposal. Returning a slot depends
 -- on the matching assignment, independently of what the resolver accepts.
-let slots = input "slots" : (int, ());
 let done = wire_done | distinct;
 
 -- At 10 lift carries the change time alongside the assignment. Subtract
@@ -110,7 +108,7 @@ let blocked_drivers = drivers
     | join(blocked_sources, (_, (fn, ())) -> (fn, ()));
 
 -- Place in the program
---   deployment and the pump   slots, workflow bindings, rows and readiness
+--   deployment and the pump   workflow bindings, rows and readiness
 --   intake                    wire_done names the assignment that returned
 --   assignment                reads held and writes the next busy relation
 --   samples and delivery      use busy and reply_time for settlement

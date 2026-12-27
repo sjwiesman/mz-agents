@@ -7,6 +7,7 @@ effects. A decision made here would escape both the journal and the simulator, s
 
 import asyncio
 import logging
+from base64 import b64decode
 from collections.abc import AsyncGenerator, Callable, Iterable
 from contextlib import aclosing, asynccontextmanager
 from itertools import count
@@ -19,13 +20,11 @@ from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 
 from .bridge import cuts, insert
-from .codec import Change
-from .deployment import installed, registration
+from .deployment import installed
 from .engine import INPUTS, Claim, Close, Effect, Engine, Fence, Publish, Send, Settled, program
 from .journal import Boot, Connected, Disconnected, Entry, Fenced, Idle, Received, writer
 from .prefix import connect
-from .providers import finding
-from .registry import Deployed
+from .registry import Deployed, load
 from .server import Server, server
 
 log = logging.getLogger(__name__)
@@ -108,15 +107,38 @@ class Drain:
         await done
 
 
-async def subscribe(deployed: Deployed, url: str, inbox: Inbox, initial: tuple[Change, ...]):
+class Links:
+    """The open connections, and how long each may leave a ping without an answer.
+
+    A worker answers pings only while its event loop runs. A provider call that blocks the loop gets as long as
+    any other call. A worker whose machine has vanished ends here, even an idle one.
+    """
+
+    def __init__(self, timeout: float):
+        self.timeout, self.patience = timeout, timeout
+        self.sockets: set[ServerConnection] = set()
+
+    def learn(self, deployed: Deployed):
+        self.patience = max(self.patience, *(ms / 1000 for ms in deployed.leases(self.timeout).values()))
+        for socket in self.sockets:
+            socket.ping_timeout = self.patience
+
+    def add(self, socket: ServerConnection):
+        socket.ping_timeout = self.patience
+        self.sockets.add(socket)
+
+
+async def subscribe(url: str, inbox: Inbox, links: Links):
     # An open stream holds the lock of its connection, and closing the connection needs that lock.
     query = "SUBSCRIBE source_events WITH (PROGRESS)"
     async with (
         await connect(url) as db,
         aclosing(cast(AsyncGenerator[tuple], db.cursor().stream(query))) as stream,
     ):
-        async for cut in cuts(stream, initial):
-            cut.rows = [row for change in cut.rows if (row := finding(deployed, change))]
+        async for cut in cuts(stream):
+            for channel, row in cut.rows:
+                if channel == "builds" and row.diff > 0:
+                    links.learn(load(b64decode(str(row.value))))
             if not await inbox.offer(cut):
                 return
 
@@ -188,12 +210,17 @@ async def listen(
     journal: Path | None = None,
     journal_limit: int = 256 << 20,
 ) -> AsyncGenerator[str]:
-    """Run the application that is installed in this database, and yield the address for its workers."""
+    """Run the application that is installed in this database, and yield the address for its workers.
+
+    workers bounds the connections of each build, so the workers of the next one can connect before the switch.
+    """
     if min(workers, dataflow_workers) < 1:
         raise ValueError("workers must be positive")
-    # An installation never changes, so one read holds for the whole session.
+    links = Links(timeout)
     async with await connect(db_url) as conn:
-        deployed = await installed(conn)
+        # The subscription brings the builds again. This read finds a broken installation before anybody connects.
+        for deployed in await installed(conn):
+            links.learn(deployed)
         known = await sessions(conn)
     if known and not allow_repeats:
         raise SessionError
@@ -201,7 +228,7 @@ async def listen(
     record = None
     if journal is not None:
         record = writer(journal, journal_limit)
-        record(Boot(session, deployed.artifact, workers))
+        record(Boot(session, workers, timeout))
 
     inbox = Inbox()
     # The engine waits here while Materialize is slow. Nothing in transact waits for the engine.
@@ -226,6 +253,7 @@ async def listen(
             await socket.close(1008, "wrong endpoint")
             return
         number = next(numbers)
+        links.add(socket)
         speakers[number] = asyncio.Queue()
         speaker = asyncio.create_task(speak(socket, speakers[number]))
         inbox.put(Connected(number))
@@ -240,28 +268,28 @@ async def listen(
             pass
         finally:
             speaker.cancel()
+            links.sockets.discard(socket)
             del speakers[number]
             inbox.put(Disconnected(number))
 
-    async with await connect(db_url) as mirror:
-        initial = tuple(registration(deployed, session, timeout))
-        async with server(program(workers), INPUTS, dataflow_workers) as db, asyncio.TaskGroup() as tasks:
-            if drain is not None:
-                drain.server = db
-            engine = Engine(db, deployed, session, workers, emit)
-            running = [
-                tasks.create_task(subscribe(deployed, db_url, inbox, initial)),
-                tasks.create_task(transact(mirror, outbox, inbox, drain)),
-                tasks.create_task(inbox.drive(engine, record)),
-            ]
-            # A worker answers pings only while its event loop runs. A provider call that blocks the loop
-            # gets as long as any other call. A worker whose machine has vanished ends here, even an idle one.
-            patience = max(deployed.leases(timeout).values()) / 1000
-            async with serve(handler, host, port, max_size=8 << 20, ping_interval=20, ping_timeout=patience) as ws:
-                try:
-                    yield f"ws://{host}:{ws.sockets[0].getsockname()[1]}/connect"
-                finally:
-                    # The engine stops first. Otherwise it would take the closing sockets for lost workers.
-                    for task in running:
-                        task.cancel()
-                    inbox.close()
+    async with (
+        await connect(db_url) as mirror,
+        server(program(workers), INPUTS, dataflow_workers) as db,
+        asyncio.TaskGroup() as tasks,
+    ):
+        if drain is not None:
+            drain.server = db
+        engine = Engine(db, session, workers, timeout, emit)
+        running = [
+            tasks.create_task(subscribe(db_url, inbox, links)),
+            tasks.create_task(transact(mirror, outbox, inbox, drain)),
+            tasks.create_task(inbox.drive(engine, record)),
+        ]
+        async with serve(handler, host, port, max_size=8 << 20, ping_interval=20, ping_timeout=links.patience) as ws:
+            try:
+                yield f"ws://{host}:{ws.sockets[0].getsockname()[1]}/connect"
+            finally:
+                # The engine stops first. Otherwise it would take the closing sockets for lost workers.
+                for task in running:
+                    task.cancel()
+                inbox.close()

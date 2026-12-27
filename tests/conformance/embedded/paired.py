@@ -20,6 +20,7 @@ from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import VERSION
 from tests.conformance.embedded.check import ROOT, START
 from tests.conformance.embedded.mixed import launched, until
+from tests.protocol.traces import unnamed
 
 SECOND_SDK = os.environ.get("MZ_SECOND_SDK", "java")
 if SECOND_SDK not in ("java", "typescript"):
@@ -103,7 +104,7 @@ async def paired(
                 process = await stack.enter_async_context(launched(*command))
                 await until(lambda: not connections.empty(), {name: process}, START, "worker connection")
                 socket = await connections.get()
-                actual = pb.Frame.FromString(await socket.recv(decode=False))
+                actual = unnamed(await socket.recv(decode=False))
                 assert actual == hello, f"{name} said {actual}, expected {hello}"
                 sockets.append(socket)
             yield sockets[0], sockets[1]

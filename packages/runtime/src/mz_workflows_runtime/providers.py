@@ -1,6 +1,7 @@
 """Serve pinned provider reads, and turn one authorized operation into a frame and its reply into facts."""
 
 import logging
+from collections.abc import Iterable
 from typing import Literal, NamedTuple
 
 from mz_workflows_contracts import dumps
@@ -17,6 +18,7 @@ from .inputs import (
     OBSERVE,
     REFUSED,
     SAMPLE,
+    UNDO,
     UNKNOWN,
     AssignmentId,
     Command,
@@ -131,13 +133,33 @@ def settle(deployed: Deployed, command: Command, outcome: pb.Outcome) -> Provide
     return ProviderReply(DONE if ok else REFUSED, result, usage)
 
 
-def finding(deployed: Deployed, change: Change) -> Change | None:
-    """Check what a person wrote in mw.settlements. A receipt that does not fit leaves the outcome unknown."""
+def unable(deployed: Deployed, command: Command) -> ProviderReply | int | None:
+    """What to record if this build has no code for the command. Nothing was sent, so nothing has happened.
+
+    A hold can outlast the build that made it. Another activation brings the code back, and tries again.
+    """
+    if command.kind in (OBSERVE, SAMPLE):
+        able = command.name in deployed.observables
+    else:
+        action = deployed.actions.get(command.name)
+        able = action is not None and (command.kind != UNDO or action.provider.undo)
+    if able:
+        return None
+    reason = f"the active build has no code for {command.name}"
+    if command.kind in (SAMPLE, LOOKUP):
+        return silence(command, reason)
+    return ProviderReply(NOTHING, reason, -1)
+
+
+def finding(builds: Iterable[Deployed], change: Change) -> Change | None:
+    """Check what a person wrote in mw.settlements. A receipt that does not fit leaves the outcome unknown.
+
+    Every build that has the action agrees on its receipt.
+    """
     channel, row = change
-    if channel != "by_hand":
-        return change
     (name, operation), (happened, text, undo) = checked(BY_HAND, (row.key, row.value))
     if happened:
+        deployed = next(build for build in builds if name in build.actions)
         try:
             text = from_sql(deployed.outcome(name, bool(undo)), text)
         except ValueError as exc:

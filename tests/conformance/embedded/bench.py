@@ -93,7 +93,7 @@ async def expect(socket: ServerConnection, wire: bytes) -> None:
     raw = await socket.recv(decode=False)
     # Protobuf does not promise equal bytes for equal messages, so a difference needs a closer look.
     if raw != wire:
-        actual, expected = pb.Frame.FromString(raw), pb.Frame.FromString(wire)
+        actual, expected = traces.unnamed(raw), pb.Frame.FromString(wire)
         assert actual == expected, f"expected {expected}, got {actual}"
 
 

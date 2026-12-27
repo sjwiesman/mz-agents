@@ -56,6 +56,11 @@ let wire_compensations = input "compensations" : (Ticket, (Question, Text, Json,
 let wire_stock = input "stock" : (Ticket, (Question, StockInput));
 let wire_rules = input "rules" : (Ticket, (Question, RuleInput));
 
+-- builds.ddp is missing here, because one build is enough. Say directly which
+-- workers can take jobs, and when an activation asks to try everything again.
+let slots = input "slots" : (int, ());
+let activated = input "activated" : ((), Epoch);
+
 -- failures.ddp is missing here, because it reads the inbox. Say directly who has
 -- to wait after a failure and which failed calls somebody asks to try again.
 --

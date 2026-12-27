@@ -12,9 +12,9 @@ from mz_workflows.agents.testing import Scripted, answer
 from mz_workflows.sdk.app import encode
 from mz_workflows.sdk.worker import call_provider
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
-from mz_workflows_runtime.deployment import load
 from mz_workflows_runtime.inputs import DONE, NOTHING, OBSERVE, REFUSED, AssignmentId, Command, ProviderReply
 from mz_workflows_runtime.providers import request, settle as record
+from mz_workflows_runtime.registry import load
 
 REQUEST = Request(agent="a", account="a", instructions="", prompt="", history=[], tools=[], output={})
 BOUND = Scripted([]).bound(REQUEST)

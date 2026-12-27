@@ -26,7 +26,8 @@ ISOLATED = f"import sys; sys.modules.update(dict.fromkeys({BLOCKED}))\n"
 RUNTIME = ISOLATED + "import runpy; runpy.run_module('mz_workflows_runtime.cli', run_name='__main__', alter_sys=True)"
 LOAD = """
 from pathlib import Path
-from mz_workflows_runtime.deployment import load, registration
+from mz_workflows_runtime.registration import registration
+from mz_workflows_runtime.registry import load
 deployed = load(Path(sys.argv[1]).read_bytes())
 assert list(registration(deployed, "test", 30))
 print(deployed.fingerprint, *deployed.functions)

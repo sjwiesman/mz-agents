@@ -10,10 +10,12 @@ from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_contracts.schema_pb2 import Schema
 from mz_workflows_runtime.codec import Update, checked
-from mz_workflows_runtime.deployment import install, load, registration
+from mz_workflows_runtime.deployment import install
 from mz_workflows_runtime.evidence import Policy, final_values
 from mz_workflows_runtime.install import adapter
 from mz_workflows_runtime.providers import finding
+from mz_workflows_runtime.registration import registration
+from mz_workflows_runtime.registry import load
 from mz_workflows_runtime.values import from_sql
 from tests.contracts.test_contracts import named
 from tests.contracts.vectors import application
@@ -67,6 +69,9 @@ def test_registration():
             ("capabilities", Update((1, "available"), (0, 30_000))),
             ("capabilities", Update((1, "model"), (0, -1))),
             ("constants", Update("", 1)),
+            ("active", Update((), deployed().fingerprint)),
+            *(("rows", Update(("@code", name), deployed().fingerprint)) for name in deployed().functions),
+            ("tracked", Update("@code")),
             ("tracked", Update("app.accounts")),
             ("tracked", Update("app.batches")),
             ("tracked", Update("app.orders")),
@@ -137,7 +142,7 @@ def test_what_a_person_found_out():
     app = deployed()
 
     def found(name, happened, text, undo=0):
-        change = finding(app, ("by_hand", Update((name, "op"), (happened, text, undo))))
+        change = finding([app], ("by_hand", Update((name, "op"), (happened, text, undo))))
         return change and change[1]
 
     assert found("charge", 1, '"receipt"') == Update("op", (1, '"receipt"'))

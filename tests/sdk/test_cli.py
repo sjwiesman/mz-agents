@@ -33,12 +33,16 @@ def served(monkeypatch):
 @pytest.mark.parametrize("budget", [0, 7, 1024])
 def test_serve_passes_the_call_budget(served, budget):
     options = ("--connect", "ws://test", "--call-budget", str(budget))
-    assert served(*options) == [((app, "ws://test"), {"batch_size": budget})]
+    assert served(*options) == [((app, "ws://test"), {"batch_size": budget, "code": None})]
 
 
 def test_the_default_call_budget_is_that_of_the_worker(served):
     [(_, options)] = served()
-    assert options == {"batch_size": inspect.signature(worker.serve).parameters["batch_size"].default}
+    assert options == {"batch_size": inspect.signature(worker.serve).parameters["batch_size"].default, "code": None}
+
+
+def test_serve_passes_what_identifies_the_code(served):
+    assert served("--code", "9c2e") == [((app, "ws://127.0.0.1:8888/connect"), {"batch_size": 128, "code": "9c2e"})]
 
 
 @pytest.mark.parametrize("budget", ["-1", "1025", "many", "1.5"])

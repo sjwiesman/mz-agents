@@ -1,0 +1,63 @@
+-- Which version of the code may run?
+--
+-- Code changes while the engine runs. An installation can hold several builds,
+-- which are versions of one application, and one of them is active. A person
+-- activates another build by adding a row in Materialize, so the change has a
+-- timestamp like any other edit.
+--
+--   time    active    workers              what happens
+--     0       v1      1 and 2 run v1       both take jobs
+--    50       v1      3 connects with v2   it waits
+--    60       v2      .                    3 takes jobs, 1 and 2 finish theirs
+--    90       v1      .                    a person has gone back to v1
+--
+-- Nothing else needs to know about builds. The answer of a call depends on the
+-- code that computed it, just as it depends on the rows it read. So the engine
+-- keeps one row for the code of each function.
+--
+--   rows    (code, quote) -> v1, and from 60 on v2
+--
+-- intake.ddp adds a read of that row to everything that a worker returns. From
+-- there each rule for rows applies to code. At 60 the answers of v1 are stale
+-- and run again. A decision that v1 has not finished by 60 is rejected, because
+-- something it read has changed. A decision from before stays. At 90 the answers
+-- of v1 that nobody has replaced are right again.
+
+-- 1. Whom may the engine give a job?
+--
+--   connected       slot -> the build of its worker, for as long as it is connected
+--   current_build   () -> the build that is active
+--   slots           slot -> () for the workers of that build
+--
+-- A worker of another build keeps its connection. It can finish what it has
+-- started, and it is ready if its build becomes active.
+let connected = input "workers" : (int, Text);
+let current_build = input "active" : ((), Text);
+let active_build = current_build | map((_, build) -> (build, ()));
+let slots = connected | map((slot, build) -> (build, slot)) | join(active_build, (_, (slot, _)) -> (slot, ()));
+
+--   builds    (build, "") -> how many of its workers are connected
+--
+-- Nobody should activate a build that no worker has. mw.builds shows this.
+output "builds" = connected | map((_, build) -> ((build, ""), ())) | count;
+
+-- 2. When did this build take over?
+--
+--   activated    () -> the time, in that cut only
+--   activation   () -> the time of the last one
+--
+-- New code may be what a failure was waiting for. failures.ddp forgets every
+-- failure from before the activation, as if a person had asked for a retry.
+let active_at = current_build | lift;
+let activated = active_at - (active_at | delay((_, (_, (t))) -> ((t, 1) add)))
+    | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
+var last_activation : ((), Epoch);
+let activation = activated + (last_activation - (last_activation | join(activated, (_, (t, _)) -> ((), t))));
+set last_activation = activation;
+
+-- Place in the program
+--   the pump     says who is connected and which build is active, and changes the
+--                code rows and the registration of the application in the same cut
+--   assignment   pairs jobs with slots
+--   intake       adds the code to the evidence of a reply
+--   failures     tries again after an activation

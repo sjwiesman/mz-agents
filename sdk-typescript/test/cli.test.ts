@@ -99,6 +99,7 @@ test("serve passes on the code, the artifact, the address and the budget", async
     { args: ["--connect", "wss://example.com/connect"], address: "wss://example.com/connect", options: {} },
     { args: ["--call-budget", "0"], address: "ws://127.0.0.1:8888/connect", options: { callBudget: 0 } },
     { args: ["--call-budget=1024"], address: "ws://127.0.0.1:8888/connect", options: { callBudget: 1024 } },
+    { args: ["--code", "9c2e"], address: "ws://127.0.0.1:8888/connect", options: { code: "9c2e" } },
   ];
   for (const { args, address, options } of cases) {
     const { host, lines, served } = recorder();

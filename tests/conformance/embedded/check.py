@@ -68,7 +68,7 @@ async def check_recorded(name: str, directory: Path) -> None:
     async def receive(socket: ServerConnection) -> pb.Frame:
         raw = await socket.recv()
         assert isinstance(raw, bytes), "the worker sent a text message"
-        return pb.Frame.FromString(raw)
+        return traces.unnamed(raw)
 
     async def peer(socket: ServerConnection) -> None:
         sent: list[pb.Frame] = []

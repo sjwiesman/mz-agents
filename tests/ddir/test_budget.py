@@ -4,8 +4,8 @@ import asyncio
 
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_runtime.codec import Update, checked
-from mz_workflows_runtime.deployment import registration
 from mz_workflows_runtime.engine import ASSIGNMENT, EVALUATION, INPUTS, program
+from mz_workflows_runtime.registration import registration
 from mz_workflows_runtime.server import pulse, server
 from scripts.measure_stream import DEPLOYED, OWNER, app, record
 from tests.protocol.relay import Relay
@@ -17,7 +17,9 @@ def test_the_benchmark_follows_the_engine():
         found = []
         async with server(program(1), INPUTS) as db:
             driver = Update(("app.rows", OWNER[1]), '{"count":5}')
-            await db.advance([*registration(DEPLOYED, "test", 30), ("slots", Update(1)), ("rows", driver)])
+            await db.advance(
+                [*registration(DEPLOYED, "test", 30), ("workers", Update(1, DEPLOYED.fingerprint)), ("rows", driver)]
+            )
             while assigned := await db.peek("evaluate", db.epoch):
                 [row] = assigned
                 _, epoch = checked(ASSIGNMENT, row.key)

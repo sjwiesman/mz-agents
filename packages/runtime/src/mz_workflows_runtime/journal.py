@@ -1,13 +1,14 @@
 """The ordered log of everything that reaches the engine from outside.
 
-The engine is a function of its artifact, its program and this log. Whatever happens in the world becomes
+The engine is a function of its program and this log. Whatever happens in the world becomes
 one entry first, and the engine reacts to the entry. The same log therefore gives the same frames and the
 same mirror rows, on any machine and with any number of dataflow threads.
 
 One JSON array per line:
 
-    ["Boot", 2, "4f1c...", "CgZxdW90...", 2]
-    ["Cut", 1800000000000, [["rows", ["app.orders", "A17"], "{\\"boxes\\":3}", 1, 0]]]
+    ["Boot", 3, "4f1c...", 2, 30.0]
+    ["Cut", 1800000000000, [["builds", ["9c2e...", ""], "CgZxdW90...", 1, 0], ["active", ["9c2e...", ""], [], 1, 0]]]
+    ["Cut", 1800000000100, [["rows", ["app.orders", "A17"], "{\\"boxes\\":3}", 1, 0]]]
     ["Connected", 1]
     ["Received", 1, "CAUS..."]
     ["Fenced", 1, 1800000000040]
@@ -28,7 +29,7 @@ from .bridge import Cut
 from .codec import Items, Term, Update
 
 log = logging.getLogger(__name__)
-FORMAT = 2
+FORMAT = 3
 
 
 @dataclass(frozen=True)
@@ -36,8 +37,9 @@ class Boot:
     """The first entry. session is the only random value that the runtime ever uses."""
 
     session: str
-    artifact: bytes
+    # The most workers of one build, and how many seconds a run may take.
     workers: int
+    timeout: float
 
 
 @dataclass(frozen=True)
@@ -91,8 +93,8 @@ def encode(entry: Entry) -> str:
     match entry:
         case Cut(time, rows):
             fields = time, [(name, _plain(r.key), _plain(r.value), r.diff, r.time) for name, r in rows]
-        case Boot(session, artifact, workers):
-            fields = FORMAT, session, base64.b64encode(artifact).decode(), workers
+        case Boot():
+            fields = FORMAT, *astuple(entry)
         case Received(socket, data):
             fields = socket, base64.b64encode(data).decode()
         case _:
@@ -107,10 +109,10 @@ def decode(line: str) -> Entry:
             time, rows = fields
             return Cut(time, [(name, Update(_term(k), _term(v), diff, at)) for name, k, v, diff, at in rows])
         case "Boot":
-            version, session, artifact, workers = fields[:4]
+            version, *fields = fields
             if version != FORMAT:
                 raise ValueError(f"journal format {version} is not supported")
-            return Boot(session, base64.b64decode(artifact), workers)
+            return Boot(*fields)
         case "Received":
             return Received(fields[0], base64.b64decode(fields[1]))
         case _:

@@ -36,6 +36,7 @@ from mz_workflows.sdk.driver import Blocked, Declined as Declined, Driver, Rejec
 from mz_workflows.sdk.export import Bindings
 from mz_workflows.sdk.loops import Loop
 from mz_workflows.sdk.policy import Measured, Observable, ObservationFailed, Retryable, integer, milliseconds
+from mz_workflows.sdk.source import digest
 from mz_workflows_contracts.application_pb2 import Function as Grants
 from mz_workflows_contracts.protocol import runtime_pb2 as runtime
 from mz_workflows_contracts.protocol.session import ProtocolError
@@ -669,14 +670,19 @@ def _units(units: Any) -> int:
         return -1
 
 
-async def serve(app: App, url: str, *, batch_size: int = 128) -> None:
+async def serve(app: App, url: str, *, batch_size: int = 128, code: str | None = None) -> None:
+    """Run the jobs of a runtime until the connection ends.
+
+    code identifies what this worker runs, such as a commit. The runtime refuses a worker that has the build of
+    another one and other code. By default it is a hash of the files that define the handlers.
+    """
     if not 0 <= batch_size <= 1024:
         raise ValueError("batch_size must be between 0 and 1024")
     bound = app.bindings
     for observable in bound.observables.values():
         if observable.start:
             observable.start()
-    driver = Driver(bound)
+    driver = Driver(bound, code=digest(bound) if code is None else code)
     try:
         async with connect(url, max_size=8 << 20) as socket:
             for frame in driver.hello:

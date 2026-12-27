@@ -56,13 +56,28 @@ class Mood:
     key: str
     how: str
     times: int = 0
+    # Only this version of the code has the defect. Zero means that every one has it.
+    code: int = 0
 
 
 @dataclass(frozen=True)
 class Worker:
     at: int = 0
-    # Another version of the code that claims the same build.
+    # The version of the code that really runs, and the build that it claims to be.
     code: int = 1
+    build: int = 1
+
+
+@dataclass(frozen=True)
+class Switch:
+    """Activate a build at this time. Somebody deploys it so many milliseconds earlier.
+
+    Nobody checks here whether it has a worker. The build that is active at the start is 1.
+    """
+
+    at: int
+    build: int
+    ahead: int = 0
 
 
 @dataclass(frozen=True)
@@ -71,6 +86,8 @@ class Schedule:
     workers: tuple[Worker, ...] = (Worker(),)
     faults: tuple[Fault, ...] = ()
     moods: tuple[Mood, ...] = ()
+    switches: tuple[Switch, ...] = ()
+    # The most workers of one build.
     slots: int = 1
     jitter: int = 0
     # A dead worker starts again after this long.
@@ -90,12 +107,12 @@ class Schedule:
     @classmethod
     def load(cls, text: str) -> "Schedule":
         raw = json.loads(text)
-        kinds = {"edits": Edit, "workers": Worker, "faults": Fault, "moods": Mood}
-        return cls(**raw | {name: tuple(kind(**item) for item in raw[name]) for name, kind in kinds.items()})
+        kinds = {"edits": Edit, "workers": Worker, "faults": Fault, "moods": Mood, "switches": Switch}
+        return cls(**raw | {name: tuple(kind(**item) for item in raw.get(name, ())) for name, kind in kinds.items()})
 
     def smaller(self):
         """Every schedule with one thing less. The ones that save most come first."""
-        for name in ("edits", "faults", "moods"):
+        for name in ("edits", "faults", "moods", "switches"):
             items = getattr(self, name)
             for size in sorted({len(items) // 2, 1}, reverse=True):
                 for i in range(0, len(items), size) if size else ():
@@ -108,7 +125,7 @@ class Schedule:
         for name in ("jitter", "slots", "batch", "restart", "clerk", "calm", "tick"):
             if getattr(self, name) != getattr(plain, name):
                 yield replace(self, **{name: getattr(plain, name)})
-        for name in ("edits", "workers"):
+        for name in ("edits", "workers", "switches"):
             items = getattr(self, name)
             for i, item in enumerate(items):
                 if item.at:

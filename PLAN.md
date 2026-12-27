@@ -80,6 +80,7 @@ The [plan](docs/plans/2026-12-27-worker-failure-and-simulation.md) makes the run
 uv run pytest -q tests/simulation
 MZ_REQUIRED=1 uv run pytest -q tests/ddir/test_replay.py
 MZ_REQUIRED=1 uv run pytest -q tests/ddir/test_failures.py
+MZ_REQUIRED=1 uv run pytest -q tests/ddir/test_upgrade.py
 ```
 
 ## Python runtime boundary

@@ -1,0 +1,48 @@
+{
+ "edits": [
+  {
+   "at": 0,
+   "table": "app.stock",
+   "key": "a",
+   "row": {
+    "units": 1
+   }
+  },
+  {
+   "at": 0,
+   "table": "app.orders",
+   "key": "o0",
+   "row": {
+    "kind": "hold",
+    "sku": "a",
+    "units": 1
+   }
+  },
+  {
+   "at": 489,
+   "table": "app.orders",
+   "key": "o0",
+   "row": {
+    "kind": "hold",
+    "sku": "a",
+    "units": 2
+   }
+  }
+ ],
+ "workers": [
+  {
+   "at": 0,
+   "code": 1
+  }
+ ],
+ "faults": [],
+ "moods": [],
+ "slots": 1,
+ "jitter": 0,
+ "restart": 50,
+ "calm": 1000,
+ "clerk": 100,
+ "batch": 128,
+ "tick": 100,
+ "note": "balanced"
+}

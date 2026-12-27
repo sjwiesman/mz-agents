@@ -56,7 +56,7 @@ def blame(error: Exception) -> str:
 
 
 class Driver:
-    """One session, which runs one job at a time.
+    """One session, which runs one job at a time. code identifies what the worker runs.
 
     User code runs in a greenlet, so that a plain ctx.read can wait. `switch` hands frames to the worker
     and says whether the core waits for a reply, which it then returns.
@@ -65,7 +65,7 @@ class Driver:
     session and goes to the caller, which is a test in the same process.
     """
 
-    def __init__(self, app: Bindings, *, rethrow: bool = False):
+    def __init__(self, app: Bindings, *, code: str = "", rethrow: bool = False):
         session, raw = _native.open(app.artifact)
         opened = pb.Output.FromString(raw)
         if session is None:
@@ -79,6 +79,9 @@ class Driver:
         self.closed: str | None = None
         # What the core has to tell the runtime about that.
         self.last: list[bytes] = []
+        if code:
+            who = pb.Introduce(language="python", code=code)
+            self.hello = list(self.step(pb.Input(introduce=who))[0])
 
     def step(self, operation: pb.Input) -> Step:
         """Give the core one input, and return its frames and transfer. It raises unless the core goes on."""

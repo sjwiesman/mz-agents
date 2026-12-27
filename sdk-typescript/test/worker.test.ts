@@ -236,7 +236,7 @@ type Outcome =
   | { readonly status: "unknown"; readonly unknown: string };
 
 type SentFrame =
-  | { readonly message: "hello"; readonly hello: { readonly manifest: string } }
+  | { readonly message: "hello"; readonly hello: { readonly manifest: string; readonly language: string; readonly code?: string } }
   | { readonly message: "batch"; readonly batch: { readonly first: string; readonly facts: readonly Fact[] } }
   | { readonly message: "finish" }
   | { readonly message: "failure"; readonly failure: string }
@@ -1030,4 +1030,32 @@ test("serve checks the code and the artifact before it connects", async (t) => {
     });
   }
   assert.equal(server.connections, 0);
+});
+
+test("a worker names its code, and other code has another name", async () => {
+  const code = async (app: Bindings, options?: WorkerOptions): Promise<string> => {
+    const peer = new Peer();
+    await runToClose(shipping, app, peer, options);
+    const [hello] = peer.sent;
+    assert.ok(hello?.message === "hello");
+    assert.equal(hello.hello.language, "typescript");
+    return hello.hello.code ?? "";
+  };
+  const usual = await code(shippingWith());
+  assert.match(usual, /^[0-9a-f]{32}$/);
+  assert.equal(await code(shippingWith()), usual);
+  assert.notEqual(await code(shippingWith({ quote: async () => 7 })), usual);
+  // The methods of an instance are on its class.
+  class Booking {
+    rules = shippingCode.book.rules;
+    lookup = shippingCode.book.lookup;
+    apply(): string {
+      return "truck";
+    }
+  }
+  const instance = await code(shippingWith({ book: new Booking() }));
+  assert.notEqual(instance, usual);
+  assert.equal(await code(shippingWith({ book: new Booking() })), instance);
+  assert.equal(await code(shippingWith(), { code: "9c2e" }), "9c2e");
+  assert.equal(await code(shippingWith(), { code: "" }), "");
 });

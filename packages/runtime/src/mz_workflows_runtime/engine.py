@@ -5,8 +5,9 @@ random number, starts a task or touches a socket. listener.py does that. It turn
 and carries out the effects.
 
     entry                     what the engine does             effects
+    Cut(90, build v1)         learns it and makes it active    .
     Connected(1)              waits for a hello                .
-    Received(1, hello)        gives the worker slot 1          Claim
+    Received(1, hello of v1)  gives the worker slot 1          Claim
     Cut(100, order A17)       closes 100 and assigns the job   Send(1, invoke at 100)
     Received(1, batch)        reads rows as of 100             Send(1, values)
     Received(1, finish)       queues the answer                Fence(1)
@@ -19,11 +20,16 @@ or in the dataflow, and stops the runtime.
 
 The dataflow server is part of the engine. It answers each request with a function of the requests before it,
 so waiting for a reply adds nothing to the inputs.
+
+A build is a version of the application, and a cut brings each new one and says which is active. A worker keeps
+the build that it came with. builds.ddp decides who gets a job, and everything that the engine checks for a
+worker, it checks against the declarations of that worker's build.
 """
 
 import logging
+from base64 import b64decode
 from collections import defaultdict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 
 from mz_workflows_contracts import ContractError
@@ -32,11 +38,23 @@ from mz_workflows_contracts.protocol.session import VERSION, ProtocolError, deco
 from mz_workflows_contracts.values import digest
 
 from .bridge import Cut, mirror_rows, storable
-from .codec import Update, checked
-from .inputs import AssignmentId, Authorize, Command, Evaluation, Lost, Settlement, Slot, WorkerEvent, changes
+from .codec import Change, Update, checked
+from .inputs import (
+    AssignmentId,
+    Authorize,
+    Command,
+    Evaluation,
+    Greeting,
+    Lost,
+    Settlement,
+    Slot,
+    WorkerEvent,
+    changes,
+)
 from .journal import Connected, Disconnected, Entry, Fenced, Idle, Received
 from .programs import DEFINITIONS, PARTS, source
-from .providers import COMMAND, history_row, request, settle, silence
+from .providers import COMMAND, finding, history_row, request, settle, silence, unable
+from .registration import genuine, registration, transition
 from .registry import Deployed
 from .server import Server, Tail
 from .stream import Stream
@@ -47,6 +65,7 @@ log = logging.getLogger(__name__)
 # rows for that input. Otherwise a downstream decision could still be waiting for evidence from
 # this epoch.
 INPUTS = (
+    "active",
     "authorize",
     "bindings",
     "blocked_sources",
@@ -87,10 +106,10 @@ INPUTS = (
     "sample_sources",
     "service_done",
     "settlements",
-    "slots",
     "stock",
     "tracked",
     "use",
+    "workers",
 )
 _TEMPLATE = source(*DEFINITIONS, *(f"program/{part}" for part in PARTS))
 
@@ -113,6 +132,7 @@ TAILS = (
     "history",
     "waiting",
     "failures",
+    "builds",
     "invalid",
 )
 LOOKUPS = ("blocked", "rows", "reuse", "steps", "receipts")
@@ -190,6 +210,7 @@ class Worker:
 
     number: int
     socket: int
+    deployed: Deployed
     epoch: int | None = None
     exchange: Stream | Call | None = None
     closed: bool = False
@@ -285,17 +306,22 @@ class Engine:
     def __init__(
         self,
         db: Server,
-        deployed: Deployed,
         session: str,
         workers: int,
+        timeout: float,
         emit: Callable[[Effect], Awaitable[None]],
     ):
-        self.db, self.deployed, self.session, self.limit = db, deployed, session, workers
+        self.db, self.session, self.limit, self.timeout = db, session, workers, timeout
         self.emit = emit
+        self.builds: dict[str, Deployed] = {}
+        # What the dataflow knows about the active build.
+        self.registered: list[Change] = []
+        # The source that the first worker of each build and language had.
+        self.sources: dict[tuple[str, str], str] = {}
         self.tails: dict[str, Tail] = {}
         self.replies = Replies()
-        # The open sockets. One has no slot before its hello.
-        self.sockets: dict[int, Worker | None] = {}
+        # The open sockets. One has no slot before its hello, and waits if the engine does not know the build yet.
+        self.sockets: dict[int, Worker | Greeting | None] = {}
         self.slots: dict[int, Worker] = {}
         self.numbers = 0
         self.floor = 0
@@ -322,7 +348,7 @@ class Engine:
             case Received(socket, data):
                 await self.receive(socket, data)
             case Disconnected(socket):
-                if worker := self.sockets.pop(socket, None):
+                if isinstance(worker := self.sockets.pop(socket, None), Worker):
                     await self.lose(worker, "the connection closed")
             case Idle(token):
                 self.seen[token] = self.published
@@ -344,14 +370,16 @@ class Engine:
     async def receive(self, socket: int, data: bytes):
         if socket not in self.sockets:
             return  # The engine closed it. These frames were already on their way.
-        worker = self.sockets[socket]
-        if worker is None:
-            await self.hello(socket, data)
-            return
-        try:
-            await self.hear(worker, data)
-        except (ProtocolError, ContractError) as exc:
-            await self.expel(worker, str(exc))
+        match self.sockets[socket]:
+            case None:
+                await self.hello(socket, data)
+            case Greeting():
+                await self.reject(socket, "a worker spoke out of turn")
+            case Worker() as worker:
+                try:
+                    await self.hear(worker, data)
+                except (ProtocolError, ContractError) as exc:
+                    await self.expel(worker, str(exc))
 
     async def hear(self, worker: Worker, data: bytes):
         match worker.exchange:
@@ -372,7 +400,7 @@ class Engine:
             case Call(id, Command() as command, pb.Frame() as frame):
                 outcome = decode(data, "outcome", pin=frame).outcome
                 worker.exchange = None
-                await self.queue(Settlement(id, settle(self.deployed, command, outcome)))
+                await self.queue(Settlement(id, settle(worker.deployed, command, outcome)))
             case _:
                 raise ProtocolError("a worker spoke out of turn")
 
@@ -384,17 +412,40 @@ class Engine:
             return
         if hello.version != VERSION:
             await self.reject(socket, "worker protocol mismatch")
+            return
+        greeting = Greeting(socket, hello.manifest, hello.language, hello.code)
+        if greeting.build in self.builds:
+            if slot := await self.admit(greeting):
+                await self.queue(slot)
+            return
+        # Somebody can deploy a build and start its worker before the subscription shows the build. A cut that
+        # covers this fence shows everything that was deployed before the hello.
+        self.sockets[socket] = greeting
+        await self.queue(greeting)
+
+    async def admit(self, greeting: Greeting) -> Slot | None:
+        """Give a worker a slot of its own for as long as its connection lasts, or send it away."""
+        socket, build = greeting.socket, greeting.build
+        source = build, greeting.language
         # The dataflow relies on the same names and policies in the database, here and in each worker.
-        elif hello.manifest != self.deployed.fingerprint or sum(map(bool, self.sockets.values())) >= self.limit:
-            await self.reject(socket, "application mismatch or no slot")
+        if build not in self.builds:
+            await self.reject(socket, f"build {build[:12]} is not deployed")
+        # Equal builds must give equal answers. Workers that declare the same and compute something else would
+        # change an answer without a reason that anybody can see.
+        elif greeting.code and self.sources.setdefault(source, greeting.code) != greeting.code:
+            await self.reject(socket, f"another worker runs other code as build {build[:12]}, so change the build")
+        elif (
+            sum(isinstance(w, Worker) and w.deployed.fingerprint == build for w in self.sockets.values()) >= self.limit
+        ):
+            await self.reject(socket, "no slot is free")
         else:
             if not self.numbers:
                 await self.emit(Claim(self.session))
-            # A connection supplies one slot for as long as it lasts.
             self.numbers += 1
-            worker = Worker(self.numbers, socket)
+            worker = Worker(self.numbers, socket, self.builds[build])
             self.sockets[socket] = self.slots[worker.number] = worker
-            await self.queue(Slot(worker.number))
+            return Slot(worker.number, build)
+        return None
 
     async def reject(self, socket: int, reason: str):
         del self.sockets[socket]
@@ -408,7 +459,7 @@ class Engine:
     async def lose(self, worker: Worker, reason: str):
         """The session is over. Nothing that its worker still says or does counts."""
         worker.closed = True
-        await self.queue(Slot(worker.number, open=False))
+        await self.queue(Slot(worker.number, worker.deployed.fingerprint, open=False))
         match worker.exchange:
             case Stream() as stream:
                 # The rows that it has read are evidence of what went wrong.
@@ -424,13 +475,39 @@ class Engine:
 
     # Cuts
 
+    def rows(self, cut: Cut) -> Iterator[Change]:
+        """What a cut means for the dataflow. A build says a lot about the application, and a person can err."""
+        active = None
+        for channel, row in cut.rows:
+            if channel in ("builds", "active") and row.diff > 0:
+                fingerprint, _ = checked((str, str), row.key)
+                if channel == "builds":
+                    self.builds[fingerprint] = genuine(fingerprint, b64decode(checked(str, row.value)))
+                else:
+                    active = fingerprint
+        if active is not None:
+            # Whatever both builds declare stays as it is. The rows for the code always change.
+            after = list(registration(self.builds[active], self.session, self.timeout, self.builds.values()))
+            yield from transition(self.registered, after)
+            self.registered = after
+        for change in cut.rows:
+            if change[0] == "by_hand":
+                if row := finding(self.builds.values(), change):
+                    yield row
+            elif change[0] not in ("builds", "active"):
+                yield change
+
     async def close(self, cut: Cut, replies: list[WorkerEvent | Idle]):
         epoch = cut.time
-        pending = cut.rows.copy()
+        pending = list(self.rows(cut))
         for ticket, event in enumerate(replies, 1):
             if isinstance(event, Idle):
                 self.idle.append(event)
                 continue
+            if isinstance(event, Greeting):
+                if self.sockets.get(event.socket) is not event or not (slot := await self.admit(event)):
+                    continue
+                event = slot
             if isinstance(event, Slot):
                 self.slots[event.number].retired = not event.open
             else:
@@ -504,8 +581,12 @@ class Engine:
                 if not isinstance(call, Call) or call.id != key or call.command:
                     raise ProtocolError("delivery for inactive slot")
                 if channel == "send" and not worker.closed:
-                    call.command = Command(*checked(COMMAND, row.value))
-                    call.frame = request(self.deployed, key, call.command)
+                    command = Command(*checked(COMMAND, row.value))
+                    if reason := unable(worker.deployed, command):
+                        worker.exchange = None
+                        await self.queue(Settlement(key, reason))
+                        continue
+                    call.command, call.frame = command, request(worker.deployed, key, command)
                     await self.emit(Send(worker.socket, call.frame.SerializeToString()))
                 else:
                     # Nothing leaves for a skip, a transfer or a worker that is gone. All need a fresh fence.
@@ -524,6 +605,6 @@ class Engine:
             await self.queue(Authorize(id, self.name("operation", *id)))
             return
         owner, (fn, args) = checked(EVALUATION, row.value)
-        stream = Stream(self.db, self.deployed, Evaluation(id, owner, fn, args), self.name("proposal", *id))
+        stream = Stream(self.db, worker.deployed, Evaluation(id, owner, fn, args), self.name("proposal", *id))
         worker.exchange = stream
         await self.emit(Send(worker.socket, stream.pin.SerializeToString()))

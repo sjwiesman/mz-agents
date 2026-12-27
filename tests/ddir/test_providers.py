@@ -12,10 +12,10 @@ from mz_workflows import App, Ctx, Live
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_runtime import listener
 from mz_workflows_runtime.codec import Update
-from mz_workflows_runtime.deployment import load
 from mz_workflows_runtime.engine import Close, Engine, Worker
 from mz_workflows_runtime.inputs import NOTHING, OBSERVE, ProviderReply, Settlement
 from mz_workflows_runtime.journal import Received
+from mz_workflows_runtime.registry import load
 from tests.ddir import programs as direct
 from tests.ddir.test_quote import Order
 
@@ -384,8 +384,8 @@ def test_an_invalid_reply_counts_as_no_answer(operation, usage, result, reason):
         async def emit(effect):
             effects.append(effect)
 
-        engine = Engine(AsyncMock(), load(app.build_artifact()), "session", 1, emit)
-        engine.sockets[1] = engine.slots[1] = Worker(1, 1)
+        engine = Engine(AsyncMock(), "session", 1, 30, emit)
+        engine.sockets[1] = engine.slots[1] = Worker(1, 1, load(app.build_artifact()))
         command = ("op", ("quote", "A"), OBSERVE, "ask", "", '["West"]', "", "", "", 5)
         await engine.dispatch(3, {"service": [Update((1, 3), "r")]})
         await engine.dispatch(4, {"send": [Update((1, 3), command)]})

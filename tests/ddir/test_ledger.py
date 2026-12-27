@@ -13,8 +13,8 @@ from mz_workflows_contracts.application import MAX_NUMBER
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_runtime.bridge import mirror_rows
 from mz_workflows_runtime.codec import Update
-from mz_workflows_runtime.deployment import load as load_artifact
 from mz_workflows_runtime.evidence import Policy
+from mz_workflows_runtime.registry import load as load_artifact
 from mz_workflows_runtime.rules import UNIT, account
 from tests.rules import allocation_policy, request as supplied
 

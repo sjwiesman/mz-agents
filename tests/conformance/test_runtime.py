@@ -10,7 +10,8 @@ from google.protobuf.json_format import ParseDict
 from mz_workflows_contracts import ContractError
 from mz_workflows_contracts.application_pb2 import RuleSettings
 from mz_workflows_contracts.rules_pb2 import Rules
-from mz_workflows_runtime.deployment import load, registration
+from mz_workflows_runtime.registration import registration
+from mz_workflows_runtime.registry import load
 from tests.conformance import fixture
 from tests.contracts.vectors import fixture as contract
 
