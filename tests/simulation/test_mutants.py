@@ -143,6 +143,15 @@ CROWD = Schedule(
 # The first worker is asked to leave during its job, and the second one stays.
 SWAP = replace(CROWD, workers=(Worker(until=25), Worker()))
 
+# Two processes with two workers each, which get their slots in this order. One order comes while another runs, and
+# then two come at once.
+PAIRS = Schedule(
+    (price(3), *(order(f"o{i}", "price", at=at) for i, at in enumerate((300, 305, 600, 600)))),
+    workers=tuple(Worker(at=30 * i, process=1 + i // 2) for i in range(4)),
+    slots=4,
+    tick=20,
+)
+
 # The worker of the last build is just about to finish.
 LATE = upgrade("claim", 40)
 
@@ -196,8 +205,8 @@ MUTANTS = {
     "give jobs to every build": Mutant(
         program(
             (
-                "(build, slot)) | join(active_build, (_, (slot, _)) -> (slot, ()));",
-                "(build, slot)) | map((_, slot) -> (slot, ()));",
+                "\n    | join(active_build, (_, (worker, _)) -> worker);",
+                " | map((_, worker) -> worker);",
             )
         ),
         upgrade("price", 200),
@@ -222,6 +231,17 @@ MUTANTS = {
             ("let turn = ((age, 2) mul, kind) add in", "let turn = (((1099511627776, age) sub, 2) mul, kind) add in")
         ),
         CROWD,
+        "in order",
+    ),
+    "fill one process before the next": Mutant(
+        program(("((), (place, slot)))", "((), (0, slot)))")), PAIRS, "in order"
+    ),
+    "forget who is busy in a process": Mutant(program(("(process, (0, slot))", "(0, (0, slot))")), PAIRS, "in order"),
+    "take every worker for a process of its own": Mutant(
+        patch.object(
+            engine.Worker, "slot", lambda w, open=True: Slot(w.number, w.deployed.fingerprint, w.number, open)
+        ),
+        PAIRS,
         "in order",
     ),
     "keep skipping jobs that were passed": Mutant(

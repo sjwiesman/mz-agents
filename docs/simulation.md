@@ -30,7 +30,7 @@ A search prints which interesting things it reached, such as a worker that died 
 
 | Fault | What it does | What the runtime sees |
 | --- | --- | --- |
-| `kill` | The process ends and never continues | A closed connection, at once or later |
+| `kill` | The process ends with all of its workers and never continues | A closed connection, at once or later |
 | `cut` | The connection ends. The process goes on, cancels its call and connects again | The same |
 | `stall` | The process stops for a while with its connection open | Silence |
 | `garbage`, `empty`, `truncate`, `repeat`, `previous` | One frame is wrong, or one too many | A bad frame |
@@ -50,6 +50,8 @@ The [application](../tests/simulation/shop.py) has a path for each kind of reque
 `SOMETIMES` in `run.py` lists what a search has to come across, such as a call that takes effect after the runtime has given up on it. `random --sometimes` fails if one of them never came up, because then the search proves little.
 
 **Workers come and go.** In every third random schedule up to six more workers join at some time, and some of the workers leave. An equal one always stays, because otherwise the rest of the work would rightly wait forever. A worker that is asked to leave and has no fault of its own must end with a normal close, whether it had a job, had none, or got one that had crossed its message.
+
+**Workers share processes.** In half of the random schedules each worker gets up to three others in its process. When one of them kills the process, all of them are lost at the same moment.
 
 A person takes part as well. They settle unknown outcomes from what the provider wrote down, and retry a row twice for each cause: the kind of the failure, the function and the build.
 

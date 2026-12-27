@@ -25,21 +25,22 @@
 
 -- 1. Whom may the engine give a job?
 --
---   connected       slot -> the build of its worker, for as long as it is connected
+--   connected       slot -> the build and the process of its worker, for as long as it is connected
 --   current_build   () -> the build that is active
---   slots           slot -> () for the workers of that build
+--   slots           slot -> process for the workers of that build
 --
 -- A worker of another build keeps its connection. It can finish what it has
 -- started, and it is ready if its build becomes active.
-let connected = input "workers" : (int, Text);
+let connected = input "workers" : (int, (Text, int));
 let current_build = input "active" : ((), Text);
 let active_build = current_build | map((_, build) -> (build, ()));
-let slots = connected | map((slot, build) -> (build, slot)) | join(active_build, (_, (slot, _)) -> (slot, ()));
+let slots = connected | map((slot, (build, process)) -> (build, (slot, process)))
+    | join(active_build, (_, (worker, _)) -> worker);
 
 --   builds    (build, "") -> how many of its workers are connected
 --
 -- Nobody should activate a build that no worker has. mw.builds shows this.
-output "builds" = connected | map((_, build) -> ((build, ""), ())) | count;
+output "builds" = connected | map((_, (build, _)) -> ((build, ""), ())) | count;
 
 -- 2. When did this build take over?
 --

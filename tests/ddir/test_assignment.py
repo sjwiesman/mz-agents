@@ -35,6 +35,7 @@ from mz_workflows_runtime.registry import load
 from mz_workflows_runtime.server import pulse, server
 from tests.ddir.programs import INPUTS, PROGRAM
 from tests.rules import call_policy
+from tests.simulation.line import seats
 
 
 def test_parallel_assignment():
@@ -48,7 +49,7 @@ def test_parallel_assignment():
             queue = {}
             values = {}
             seen = set()
-            changes = [("bindings", Update("orders", ("quote", "@quote"))), *(("slots", Update(s)) for s in slots)]
+            changes = [("bindings", Update("orders", ("quote", "@quote"))), *(("slots", Update(s, s)) for s in slots)]
             for epoch in range(1, 41):
                 # Every completion deliberately leaves its work outstanding.
                 # Include repeated and old completions for the same slot.
@@ -100,7 +101,7 @@ def test_exact_completion():
 
         engine = Engine(AsyncMock(), "session", 1, 30, emit)
         deployed = load(app.build_artifact())
-        worker = engine.sockets[7] = engine.slots[1] = Worker(1, 7, deployed)
+        worker = engine.sockets[7] = engine.slots[1] = Worker(1, 7, 7, deployed)
         assigned = {"evaluate": [Update((1, 3), (("quote", "a"), ("price", "4")))]}
         with pytest.raises(ProtocolError):
             await engine.dispatch(4, assigned.copy())
@@ -137,7 +138,7 @@ def test_exact_completion():
         assert effects[-2:] == [Close(7, "no answer in time"), Fence(engine.replies.asked)]
         silent = ProviderReply(NOTHING, "no answer in time", -1)
         assert [w.event for w in engine.replies.waiting[-2:]] == [
-            Slot(1, deployed.fingerprint, open=False),
+            Slot(1, deployed.fingerprint, 7, open=False),
             Settlement(AssignmentId(1, 9), silent),
         ]
         await engine.dispatch(12, {"overdue": [Update((1, 9))]})
@@ -157,7 +158,7 @@ def test_workers_that_come_and_go_in_one_cut():
 
     async def run():
         def slot(number, diff=1):
-            return "slots", Update(number, (), diff)
+            return "slots", Update(number, number, diff)
 
         def job(key):
             return "rows", Update(("orders", key), "1")
@@ -190,12 +191,12 @@ def test_late_connections():
         # Every free slot must get work in the very next cut.
         async with server(PROGRAM, INPUTS) as db:
             assignments = await db.tail("assigned")
-            rows = [("bindings", Update("orders", ("quote", "@quote"))), ("slots", Update(40))]
+            rows = [("bindings", Update("orders", ("quote", "@quote"))), ("slots", Update(40, 40))]
             rows.extend(("rows", Update(("orders", f"{i:02}"), str(i))) for i in range(41))
             await db.advance(rows)
             [first] = assignments.drain(1)
             assert first.key == (40, 1)
-            await db.advance([("slots", Update(i)) for i in range(1, 40)])
+            await db.advance([("slots", Update(i, i)) for i in range(1, 40)])
             rest = [r for r in assignments.drain(2) if r.diff > 0]
             assert {r.key for r in rest} == {(i, 2) for i in range(1, 40)}
             await db.advance(pulse("done", (40, 1), (), 3))
@@ -211,7 +212,10 @@ def test_late_connections():
 # With two bits of hash the jobs of one cut have to share four spots.
 @pytest.mark.parametrize("crowded", [False, True])
 def test_oldest_first(crowded):
-    """Compare the index with a plain list while jobs come, go and change, over any stretch of time."""
+    """Compare the index with a plain list while jobs come, go and change, over any stretch of time.
+
+    The workers belong to a few processes. Each job goes to the one that runs the fewest.
+    """
 
     async def check(rng: Random, threads: int):
         text = PROGRAM
@@ -219,6 +223,7 @@ def test_oldest_first(crowded):
             assert text.count("(job hash, 32767) and") == 1
             text = text.replace("(job hash, 32767) and", "(job hash, 3) and")
         slots: set[int] = set()
+        homes: dict[int, int] = {}
         held: dict[int, tuple[int, str]] = {}
         waiting: dict[str, int] = {}
         present: set[str] = set()
@@ -234,11 +239,12 @@ def test_oldest_first(crowded):
                 for slot in sorted(slots - held.keys()):
                     if rng.random() < 0.1:
                         slots.remove(slot)
-                        changes.append(("slots", Update(slot, (), -1)))
+                        changes.append(("slots", Update(slot, homes[slot], -1)))
                 for _ in range(rng.choice([0, 0, 0, 1, 6])):
                     connected += 1
                     slots.add(connected)
-                    changes.append(("slots", Update(connected)))
+                    homes[connected] = rng.randint(1, 3) if rng.random() < 0.7 else 100 + connected
+                    changes.append(("slots", Update(connected, homes[connected])))
                 # Now and then most rows arrive at once, or leave at once.
                 arrive, leave = {5: (0.9, 0), 6: (0, 0.7)}.get(step % 20, (0.02, 0.02))
                 for key in map(str, range(80)):
@@ -250,9 +256,11 @@ def test_oldest_first(crowded):
                 await db.advance(changes, epoch)
                 started: list[Any] = sorted((u.key, u.value) for u in assignments.drain(epoch) if u.diff > 0)
                 log.append(started)
-                free = sorted(slots - held.keys())[: len(waiting)]
-                assert [id for id, _ in started] == [(slot, epoch) for slot in free]
-                assert [waiting[owner[1]] for _, (owner, _) in started] == sorted(waiting.values())[: len(free)]
+                order = seats(slots - held.keys(), held.keys(), homes)
+                pairs = zip(order, sorted(waiting.values()), strict=False)
+                assert [(id, waiting[owner[1]]) for id, (owner, _) in started] == [
+                    ((slot, epoch), since) for slot, since in sorted(pairs)
+                ]
                 for (slot, _), ((_, key), _) in started:
                     del waiting[key]
                     held[slot] = (epoch, key)
@@ -283,7 +291,7 @@ def test_service_wins_age_tie():
                     ("rows", Update(("orders", "Z"), "42")),
                     ("capabilities", Update((0, "hold"), (0, -1))),
                     ("rows", Update(("orders", "A"), "7")),
-                    ("slots", Update(1)),
+                    ("slots", Update(1, 1)),
                     *pulse("done", (1, 0), (), 1),
                     *pulse("replies", 1, owner, 1),
                     *pulse("returns", 1, (root, NodeInput("", 0, 0)), 1),
@@ -324,7 +332,7 @@ def test_transfer_after_replacement():
                     ("bindings", Update("orders", ("quote", "@quote"))),
                     ("rows", Update(("orders", "Z"), "42")),
                     ("capabilities", Update((0, "hold"), (1, -1))),
-                    ("slots", Update(1)),
+                    ("slots", Update(1, 1)),
                     *decide("42", 1),
                 ]
             )
@@ -380,7 +388,7 @@ def test_reserved_usage(usage, charged):
                 ("constants", Update("", 1)),
                 ("bindings", Update("orders", ("quote", "@quote"))),
                 ("rows", Update(("orders", "Z"), "42")),
-                ("slots", Update(1)),
+                ("slots", Update(1, 1)),
                 ("capabilities", Update((0, "hold"), (0, -1))),
                 *pulse("done", (1, 0), (), 1),
                 *pulse("replies", 1, ("quote", "Z"), 1),
@@ -419,7 +427,7 @@ def test_exact_saga_acquisition():
                     ("capabilities", Update((0, "book"), (0, -1))),
                     ("capabilities", Update((0, "cancel"), (0, -1))),
                     ("inverses", Update("cancel", ("book", "null"))),
-                    ("slots", Update(1)),
+                    ("slots", Update(1, 1)),
                     *pulse("done", (1, 0), (), 1),
                     *pulse("replies", 1, owner, 1),
                     *pulse("returns", 1, (root, NodeInput("", 0, 0)), 1),

@@ -9,7 +9,7 @@ One JSON array per line:
     ["Boot", 3, "4f1c...", 2, 30.0]
     ["Cut", 1800000000000, [["builds", ["9c2e...", ""], "CgZxdW90...", 1, 0], ["active", ["9c2e...", ""], [], 1, 0]]]
     ["Cut", 1800000000100, [["rows", ["app.orders", "A17"], "{\\"boxes\\":3}", 1, 0]]]
-    ["Connected", 1]
+    ["Connected", 1, 1]
     ["Received", 1, "CAUS..."]
     ["Fenced", 1, 1800000000040]
     ["Disconnected", 1]
@@ -29,7 +29,7 @@ from .bridge import Cut
 from .codec import Items, Term, Update
 
 log = logging.getLogger(__name__)
-FORMAT = 3
+FORMAT = 4
 
 
 @dataclass(frozen=True)
@@ -45,6 +45,8 @@ class Boot:
 @dataclass(frozen=True)
 class Connected:
     socket: int
+    # The number of the worker process. Its connections share it.
+    process: int
 
 
 @dataclass(frozen=True)

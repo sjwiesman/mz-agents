@@ -206,7 +206,17 @@ def scenario(seed: int) -> Schedule:
         plan = crowded(plan, Random(f"crowd {seed}"), span, skus)
     if seed % 2:
         plan = upgraded(plan, Random(f"upgrade {seed}"), span)
-    return scaled(plan, Random(f"scale {seed}"), span) if seed % 3 == 0 else plan
+    if seed % 3 == 0:
+        plan = scaled(plan, Random(f"scale {seed}"), span)
+    return shared(plan, Random(f"share {seed}")) if seed % 4 >= 2 else plan
+
+
+def shared(plan: Schedule, rng: Random) -> Schedule:
+    """Give each worker up to three others in its process. They share its build and its end."""
+    workers = tuple(replace(worker, process=n) for n, worker in enumerate(plan.workers, 1))
+    # Faults name a worker by its place, so the others follow at the end.
+    more = tuple(worker for worker in workers for _ in range(rng.randint(0, 3)))
+    return replace(plan, workers=workers + more, slots=rng.randint(plan.slots, len(workers + more)))
 
 
 def scaled(plan: Schedule, rng: Random, span: int) -> Schedule:

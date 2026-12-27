@@ -49,6 +49,8 @@ class Slot:
 
     number: int
     build: str
+    # Workers of one process share its number, and die together.
+    process: int
     open: bool = True
 
 
@@ -136,8 +138,8 @@ def source_change(
 
 def changes(event: Slot | Authorize | Completion | Lost | Settlement, ticket: int, epoch: int):
     match event:
-        case Slot(number, build, is_open):
-            yield "workers", Update(number, build, 1 if is_open else -1)
+        case Slot(number, build, process, is_open):
+            yield "workers", Update(number, (build, process), 1 if is_open else -1)
         case Lost(key, started, reason):
             yield from pulse("lost", key, (int(started), reason), epoch)
         case Authorize(key, operation):

@@ -388,7 +388,7 @@ def test_an_invalid_reply_counts_as_no_answer(operation, usage, result, reason):
             effects.append(effect)
 
         engine = Engine(AsyncMock(), "session", 1, 30, emit)
-        engine.sockets[1] = engine.slots[1] = Worker(1, 1, load(app.build_artifact()))
+        engine.sockets[1] = engine.slots[1] = Worker(1, 1, 1, load(app.build_artifact()))
         command = ("op", ("quote", "A"), OBSERVE, "ask", "", '["West"]', "", "", "", 5)
         await engine.dispatch(3, {"service": [Update((1, 3), "r")]})
         await engine.dispatch(4, {"send": [Update((1, 3), command)]})

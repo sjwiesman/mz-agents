@@ -105,7 +105,7 @@ def test_duplicate_and_blocked_driver():
                 [
                     ("bindings", Update("orders", ("quote", "@quote"))),
                     ("rows", duplicate),
-                    ("slots", Update(1)),
+                    ("slots", Update(1, 1)),
                 ]
             )
             assert await db.peek("rows", 1, key) == [Update(key, (1, ""))]

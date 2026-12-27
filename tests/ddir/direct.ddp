@@ -57,8 +57,8 @@ let wire_stock = input "stock" : (Ticket, (Question, StockInput));
 let wire_rules = input "rules" : (Ticket, (Question, RuleInput));
 
 -- builds.ddp is missing here, because one build is enough. Say directly which
--- workers can take jobs, and when an activation asks to try everything again.
-let slots = input "slots" : (int, ());
+-- workers can take jobs and in which process they run, and when an activation asks to try everything again.
+let slots = input "slots" : (int, int);
 let activated = input "activated" : ((), Epoch);
 
 -- failures.ddp is missing here, because it reads the inbox. Say directly who has

@@ -6,7 +6,7 @@ always
   stable         a decision never changes
   in stock       the balance never exceeds the most there ever was
   right then     an answer is right for the rows and the build at the moment that it is from
-  in order       a free worker takes the job that has waited longest
+  in order       the job that has waited longest goes to the process that runs the fewest
 once the faults stop
   progress       every row reaches an answer, a visible failure or an unknown outcome
   same end       answers equal those of the final rows, whatever happened on the way
@@ -31,7 +31,8 @@ from mz_workflows.sdk import worker
 from mz_workflows_runtime import listener
 from mz_workflows_runtime.bridge import Cut
 from mz_workflows_runtime.engine import Engine
-from mz_workflows_runtime.inputs import Lost, Slot
+from mz_workflows_runtime.inputs import Greeting, Lost, Slot
+from mz_workflows_runtime.journal import Connected
 from mz_workflows_runtime.registry import load
 from mz_workflows_runtime.replay import Fingerprint
 
@@ -77,6 +78,8 @@ SOMETIMES = frozenset(
         "a job left the line before a worker took it",
         "several jobs started at once",
         "a job started while younger ones waited",
+        "a job went past a busier process",
+        "a process died with several workers",
     }
 )
 
@@ -137,6 +140,8 @@ class World:
         self.engine: Engine
         self.fingerprint = Fingerprint()
         self.line = Line(self.result.broke, self.reach)
+        # The process behind each socket.
+        self.processes: dict[int, int] = {}
 
     def reach(self, what: str):
         self.result.reached[what] += 1
@@ -144,6 +149,8 @@ class World:
     def watch(self, event: object):
         """Note the situations in SOMETIMES that the dataflow is told about."""
         match event:
+            case Connected(socket, process):
+                self.processes[socket] = process
             case Slot(number, open=False):
                 self.left = True
                 if (slot := self.engine.slots[number]).leaving:
@@ -311,7 +318,7 @@ class World:
         self.result.answers = {**self.db.outputs(), **self.db.outputs("bindings")}
         self.effects()
         self.review()
-        self.result.events = [process.counts for process in self.network.processes]
+        self.result.events = [peer.counts for peer in self.network.peers]
         self.result.fingerprint = str(self.fingerprint)
         for task in self.tasks + self.network.tasks:
             task.cancel()
@@ -345,7 +352,7 @@ class World:
                 with patch.object(db, "advance", advanced):
                     yield db
 
-        step, queue = Engine.step, Engine.queue
+        step, queue, admit = Engine.step, Engine.queue, Engine.admit
 
         async def stepped(engine: Engine, entry: Any):
             self.watch(entry)
@@ -355,11 +362,17 @@ class World:
             self.watch(event)
             await queue(engine, event)
 
+        async def admitted(engine: Engine, greeting: Greeting):
+            if slot := await admit(engine, greeting):
+                self.line.homes[slot.number] = self.processes[greeting.socket]
+            return slot
+
         name = UUID(int=self.schedule.jitter)
         with (
             patch.multiple(
                 listener,
                 connect=self.db.connect,
+                Connected=self.network.connected,
                 insert=self.db.insert,
                 serve=self.network.serve,
                 server=followed,
@@ -367,7 +380,7 @@ class World:
             ),
             patch.object(worker, "connect", self.network.connect),
             patch.object(Engine, "__init__", watched),
-            patch.multiple(Engine, step=stepped, queue=queued),
+            patch.multiple(Engine, step=stepped, queue=queued, admit=admitted),
         ):
             async with listener.listen(
                 "sim", workers=self.schedule.slots, timeout=LEASE / 1000, drain=drain, journal=self.journal
@@ -465,9 +478,9 @@ class World:
         self.holds(blocked)
         for what in self.network.rude:
             broke("clean leave", what)
-        for process in self.network.processes:
-            if process.stop.is_set() and not process.task.done():
-                broke("clean leave", f"worker {process.number} was asked to leave and still runs")
+        for peer in self.network.peers:
+            if peer.stop.is_set() and not peer.task.done():
+                broke("clean leave", f"worker {peer.number} was asked to leave and still runs")
         jobs = [n for n, w in self.engine.slots.items() if w.epoch is not None and not w.closed]
         if jobs:
             broke("no leaks", f"slots {jobs} have a job")

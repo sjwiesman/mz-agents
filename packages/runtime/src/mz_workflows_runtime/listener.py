@@ -260,7 +260,8 @@ async def listen(
         links.add(socket)
         speakers[number] = asyncio.Queue()
         speaker = asyncio.create_task(speak(socket, speakers[number]))
-        inbox.put(Connected(number))
+        # Each connection counts as a process of its own.
+        inbox.put(Connected(number, number))
         try:
             async with asyncio.timeout(timeout) as hello:
                 async for data in socket:

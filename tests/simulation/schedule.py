@@ -64,7 +64,10 @@ class Mood:
 
 @dataclass(frozen=True)
 class Worker:
-    """A process that starts at one time and can go for good at another, as when somebody scales up and down."""
+    """It starts at one time and can go for good at another, as when somebody scales up and down.
+
+    Workers with the same process number die together. Zero stands for a process of its own.
+    """
 
     at: int = 0
     # The version of the code that really runs, and the build that it claims to be.
@@ -73,6 +76,7 @@ class Worker:
     # Zero means that it stays. Otherwise it is asked to leave at this time, or killed.
     until: int = 0
     killed: bool = False
+    process: int = 0
 
     def stays(self, workers: "tuple[Worker, ...]") -> bool:
         """Whether an equal worker is there at the end."""
@@ -156,6 +160,9 @@ class Schedule:
             for i, item in enumerate(items):
                 if item.at:
                     yield replace(self, **{name: (*items[:i], replace(item, at=0), *items[i + 1 :])})
+        for i, worker in enumerate(self.workers):
+            if worker.process:
+                yield replace(self, workers=(*self.workers[:i], replace(worker, process=0), *self.workers[i + 1 :]))
         for i, fault in enumerate(self.faults):
             for change in ({"ms": 0}, {"nth": fault.nth // 2}, {"nth": fault.nth - 1}):
                 less = replace(fault, **change)

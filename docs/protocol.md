@@ -8,7 +8,7 @@ Use a trusted local worker. Application code must be deterministic. The protocol
 
 Run one runtime for the installed [artifacts](contracts.md). The runtime loads them from the database and never imports application code. Each worker opens one binary WebSocket at `/connect` and sends a `Hello` with the protocol version and, in `manifest`, the fingerprint of its artifact. The runtime rejects a [build that is not deployed or has other code](#builds) before assigning a slot. A slot belongs to one connection and ends with it. The next connection gets a new number. `mz-workflows run --workers` limits how many each build can have at once.
 
-[Assignment](../packages/runtime/src/mz_workflows_runtime/ddp/program/assignment.ddp) pairs waiting jobs with free slots. A job occupies one owner or one service resource. The assignment ID consists of the slot and its starting Materialize timestamp. Every response must echo this ID. That timestamp pins all reads and is the workflow's `ctx.read_at`. Later assignments on the same slot have different IDs.
+[Assignment](../packages/runtime/src/mz_workflows_runtime/ddp/program/assignment.ddp) pairs waiting jobs with free slots. The job that has waited longest goes to the worker process that runs the fewest. Each connection counts as a process of its own. A job occupies one owner or one service resource. The assignment ID consists of the slot and its starting Materialize timestamp. Every response must echo this ID. That timestamp pins all reads and is the workflow's `ctx.read_at`. Later assignments on the same slot have different IDs.
 
 The [engine](../packages/runtime/src/mz_workflows_runtime/engine.py) forwards source edits at their original timestamps. It seals only complete cuts. A single progress message can close several distinct event times. The engine drains tails in timestamp order, retains the oldest active lookup pin and publishes the changes at each timestamp in one Materialize transaction. Public outputs can lag current application inputs.
 
@@ -46,7 +46,7 @@ The runtime has two parts. The [listener](../packages/runtime/src/mz_workflows_r
 | --- | --- | --- |
 | `Boot` | The session starts with an artifact and limits | The first inputs of DDIR |
 | `Cut` | Materialize closed a timestamp | Jobs, releases and published rows |
-| `Connected`, `Received`, `Disconnected` | A socket opened, delivered one frame or closed | A slot, a pinned read or staged facts |
+| `Connected`, `Received`, `Disconnected` | A socket of some worker process opened, delivered one frame or closed | A slot, a pinned read or staged facts |
 | `Fenced` | A strict serializable read returned a timestamp | Finished work that the next covering cut takes |
 | `Idle` | An embedding test asks when no work is left | An answer once nothing can follow |
 

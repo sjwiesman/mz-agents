@@ -154,7 +154,7 @@ def test_mixed_wait_at_pin(missing):
             initial = [
                 *registration(deployed, "test", 30),
                 ("rows", Update(("app.orders", "1"), job.args)),
-                ("workers", Update(1, deployed.fingerprint)),
+                ("workers", Update(1, (deployed.fingerprint, 1))),
             ]
             for name, record in records.items():
                 if name not in missing:
@@ -342,7 +342,7 @@ def test_step_and_reactive_call_at_stalled_pin(warm):
         async with server(PROGRAM, INPUTS) as db:
             rate_row = ("rows", Update(("app.rates", "west"), '{"price":4}'))
             deployed = load(app.build_artifact())
-            worker = ("workers", Update(1, deployed.fingerprint))
+            worker = ("workers", Update(1, (deployed.fingerprint, 1)))
             initial = [*registration(deployed, "test", 30), worker, rate_row]
             driver = ("app.orders", "1")
             if warm:

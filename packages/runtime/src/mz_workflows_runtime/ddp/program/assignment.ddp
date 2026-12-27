@@ -1,6 +1,7 @@
 -- Which job should the next available worker take?
 --
--- A slot is a numbered worker connection. Demand is the set of jobs the
+-- A slot is a numbered worker. A worker process can run several, and then its
+-- slots share a process number. Demand is the set of jobs the
 -- engine wants to run. A job either evaluates a workflow for one input row
 -- or asks a provider, such as a carrier, to perform an operation. Pairing
 -- a job with a slot creates an assignment. Its start time fixes the data
@@ -15,13 +16,13 @@
 --
 --   occupied   slot -> ()       1, 3
 --   running    Job -> ()        the two jobs on those slots
---   free       slot -> ()       2
+--   free       slot -> process  2 -> 2 if each worker has a process of its own
 --
 -- held already excludes this timestamp's completions. Each held ID must
 -- contribute one job and one occupied slot for the subtractions to balance.
 let occupied = held | map((id : AssignmentId, _) -> (id.slot, ()));
 let running = held | map((_, job) -> (job, ()));
-let free = slots - (slots(slot, ()) * occupied(slot, _) |- (slot, ()));
+let free = slots - (slots(slot, process) * occupied(slot, _) |- (slot, process));
 
 --   ready_jobs   Job -> current payload
 --
@@ -51,7 +52,7 @@ let arrivals = needed - (needed(job, ()) * still_waiting(job, _) |- (job, ()));
 --
 --   candidates_at  job -> (payload, (time))
 --   changes_at     () -> time of an eligibility change
---   slots_at       slot -> ((), (time))
+--   slots_at       slot -> (process, (time))
 --   connections    () -> time a new worker became available
 --
 -- At 12 A17 can return and immediately need another turn. Even if the free
@@ -92,7 +93,7 @@ let line = still_waiting + entering;
 --
 -- Each job works out its own spot, so there is no counter to share or to
 -- keep. The spot stays the same for as long as the job waits. Two jobs can
--- share a spot. Section 5 tells them apart.
+-- share a spot. Section 6 tells them apart.
 let spots = line | map((job, age) ->
     let kind = job match (Service (_ -> 0), Evaluate (_ -> 1)) in
     let turn = ((age, 2) mul, kind) add in
@@ -129,9 +130,43 @@ let index = spots
             (((level, 1) add, ((level, 5) lt, (block, 256) div, 0) select), block)))
     | reduce((_, blocks) -> (blocks, 1) enlist);
 
--- 5. Walk each free worker down to its job.
+-- 5. Which free worker goes first?
 --
---   ranks   rank -> slot        0 -> 2 when only slot 2 is free
+-- Jobs spread over the processes. The next one goes where the fewest run, so
+-- that a process does not sit idle beside a crowded one, and so that one that
+-- dies takes few jobs along. Say that process 1 has slots 1 to 3, process 4
+-- has slots 4 and 5, and only slot 1 is busy.
+--
+--   crew    process -> (0, slot) if it is busy, (1, slot) if it is free
+--   turns   process -> (how many jobs run there before this one, 1, slot)
+--   ranks   rank -> slot
+--
+--     crew    1 -> (0, 1), (1, 2), (1, 3)     4 -> (1, 4), (1, 5)
+--     turns   1 -> (1, 1, 2), (2, 1, 3)       4 -> (0, 1, 4), (1, 1, 5)
+--     ranks   0 -> 4, 1 -> 2, 2 -> 5, 3 -> 3
+--
+-- The list of a crew is sorted, so the busy workers come first and the place of
+-- a free one counts them. The second free worker of a process waits behind its
+-- first one too. With one worker in each process every place is 0, and the
+-- lowest slot goes first.
+--
+-- A leaving worker is no longer in slots, and its last job does not count.
+--
+-- Only the free workers are ranked across the processes. There are many of
+-- them only if the line is short, since otherwise they would have work.
+let crew = (slots(slot, process) * occupied(slot, _) |- (process, (0, slot)))
+    + (free | map((slot, process) -> (process, (1, slot))));
+let turns = crew
+    | reduce((_, workers) -> ((0, workers len) range, workers) zip
+        map ((place, ((idle, slot), _)) -> ((place, idle, slot), 1)))
+    | filter((_, (_, idle, _)) -> (idle, 1) eq);
+let ranks = turns | map((_, (place, _, slot)) -> ((), (place, slot)))
+    | reduce((_, slots) -> ((0, slots len) range, slots) zip
+        map ((rank, ((_, slot), _)) -> ((rank, slot), 1)))
+    | map((_, pair) -> pair);
+
+-- 6. Walk each free worker down to its job.
+--
 --   at      (level, block) -> (jobs to skip, slot)
 --
 -- The worker with rank 0 takes the oldest job, rank 1 the next. So a rank is
@@ -146,13 +181,6 @@ let index = spots
 -- A rank past the end of the line finds no block and its worker stays idle.
 -- Different ranks reach different jobs because every count is exact. A job
 -- that is withdrawn has left the counts by now, so nobody lands on it.
---
--- Only the free workers are ranked. There are many of them only if the line
--- is short, since otherwise they would have work.
-let ranks = free | map((slot, _) -> ((), slot))
-    | reduce((_, slots) -> ((0, slots len) range, slots) zip
-        map ((rank, (slot, _)) -> ((rank, slot), 1)))
-    | map((_, pair) -> pair);
 let descent = loop {
     var below : ((int, int), (int, int));
     let at = (ranks | map((rank, slot) -> ((6, 0), (rank, slot)))) + below;
@@ -177,7 +205,7 @@ let sharing = spots | reduce((_, jobs) -> ((0, jobs len) range, jobs) zip
 let matched = descent::at((0, spot), (n, slot)) * sharing(spot, (n, job)) |- (job, slot);
 set queued = line - (line(job, age) * matched(job, _) |- (job, age));
 
--- 6. What exactly will the worker run?
+-- 7. What exactly will the worker run?
 --
 -- A question pairs the function with its current arguments. Read both
 -- when the job gets a slot. A provider job is called a service. It acts

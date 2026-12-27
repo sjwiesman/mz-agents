@@ -6,7 +6,7 @@ and carries out the effects.
 
     entry                     what the engine does             effects
     Cut(90, build v1)         learns it and makes it active    .
-    Connected(1)              waits for a hello                .
+    Connected(1, 1)           waits for a hello                .
     Received(1, hello of v1)  gives the worker slot 1          Claim
     Cut(100, order A17)       closes 100 and assigns the job   Send(1, invoke at 100)
     Received(1, batch)        reads rows as of 100             Send(1, values)
@@ -209,6 +209,7 @@ class Worker:
 
     number: int
     socket: int
+    process: int
     deployed: Deployed
     epoch: int | None = None
     exchange: Stream | Call | None = None
@@ -216,6 +217,9 @@ class Worker:
     leaving: bool = False
     # The dataflow has given up the slot.
     retired: bool = False
+
+    def slot(self, open: bool = True) -> Slot:
+        return Slot(self.number, self.deployed.fingerprint, self.process, open)
 
 
 @dataclass
@@ -322,6 +326,8 @@ class Engine:
         self.replies = Replies()
         # The open sockets. One has no slot before its hello, and waits if the engine does not know the build yet.
         self.sockets: dict[int, Worker | Greeting | None] = {}
+        # The process of each open socket.
+        self.processes: dict[int, int] = {}
         self.slots: dict[int, Worker] = {}
         self.numbers = 0
         self.floor = 0
@@ -343,11 +349,13 @@ class Engine:
                 self.replies.cut(entry)
             case Fenced(through, time):
                 self.replies.fence(through, time)
-            case Connected(socket):
+            case Connected(socket, process):
                 self.sockets[socket] = None
+                self.processes[socket] = process
             case Received(socket, data):
                 await self.receive(socket, data)
             case Disconnected(socket):
+                self.processes.pop(socket, None)
                 if isinstance(worker := self.sockets.pop(socket, None), Worker):
                     await self.lose(worker, "the connection closed")
             case Idle(token):
@@ -380,7 +388,7 @@ class Engine:
             case Worker() as worker if data == LEAVE:
                 if not worker.leaving:
                     worker.leaving = True
-                    await self.queue(Slot(worker.number, worker.deployed.fingerprint, open=False))
+                    await self.queue(worker.slot(open=False))
             case Worker() as worker:
                 try:
                     await self.hear(worker, data)
@@ -453,9 +461,9 @@ class Engine:
             if not self.numbers:
                 await self.emit(Claim(self.session))
             self.numbers += 1
-            worker = Worker(self.numbers, socket, self.builds[build])
+            worker = Worker(self.numbers, socket, self.processes[socket], self.builds[build])
             self.sockets[socket] = self.slots[worker.number] = worker
-            return Slot(worker.number, build)
+            return worker.slot()
         return None
 
     async def reject(self, socket: int, reason: str):
@@ -476,7 +484,7 @@ class Engine:
         """The session is over. Nothing that its worker still says or does counts."""
         worker.closed = True
         if not worker.leaving:
-            await self.queue(Slot(worker.number, worker.deployed.fingerprint, open=False))
+            await self.queue(worker.slot(open=False))
         match worker.exchange:
             case Stream() as stream:
                 # The rows that it has read are evidence of what went wrong.
