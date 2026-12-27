@@ -77,6 +77,8 @@ class Driver:
         self.stopped: set[int] = set()
         # Why the session is over. An exception would keep the frames of the user's code alive.
         self.closed: str | None = None
+        # Hears that a job has ended well, before anybody sends its last frames.
+        self.done: Callable[[], None] = lambda: None
         # What the core has to tell the runtime about that.
         self.last: list[bytes] = []
         if code:
@@ -102,6 +104,8 @@ class Driver:
                 raise Declined(output.rejected.message)
             case "rejected":
                 raise Rejected(output.rejected)
+            case "idle":
+                self.done()
         return output.frames, getattr(output, transfer)
 
     def receive(self, raw: str | bytes | None, call_budget: int | None = None) -> Step:

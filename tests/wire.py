@@ -116,8 +116,8 @@ def serve(handler: Handler, host: str, port: int, **options: Any) -> AbstractAsy
     """Play the runtime. The handler gets each worker process as if it were its only worker."""
 
     async def accept(socket: server.ServerConnection) -> None:
-        # The Java and TypeScript workers send their frames as messages.
-        await handler(End(socket, runs=False) if socket.subprotocol else socket)
+        assert socket.subprotocol, "a worker process names its protocol"
+        await handler(End(socket, runs=False))
 
     return server.serve(accept, host, port, select_subprotocol=_select, **options)
 

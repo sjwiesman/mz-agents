@@ -456,6 +456,7 @@ public final class WorkerProcess implements AutoCloseable {
                 last = problem;
                 LOG.log(System.Logger.Level.WARNING, "a worker did not start", problem);
                 replace();
+                settle();
             }
         }
     }

@@ -1,10 +1,13 @@
-// The connection between a worker and the runtime. It carries complete binary messages in both directions
-// and does not read them.
+// The two ends of the connection to the runtime: what one worker sees of it, and the socket of its process.
 import { setTimeout as delay } from "node:timers/promises";
 
 const NORMAL = 1000;
 const GOING_AWAY = 1001;
 const CLOSE_LIMIT_MS = 5_000;
+const SUBPROTOCOL = "mz-workflows.process.1";
+
+// Workers take turns before a message is in the socket, and not after that. So little waits there.
+const BUFFER_LIMIT = 256 << 10;
 
 export interface Connection {
   /** Queue a message. After the connection has closed this has no effect. */
@@ -13,6 +16,14 @@ export interface Connection {
   receive(): Promise<Uint8Array>;
   /** Aborts when the connection closes, with a ConnectionClosed as the reason. */
   readonly closed: AbortSignal;
+}
+
+/** A connection whose other end also learns how the worker is doing. */
+export interface Place extends Connection {
+  /** Say hello with the first frame. The second one asks for no more jobs, whenever somebody sends it. */
+  open(hello: Uint8Array, farewell: Uint8Array): void;
+  /** A job begins, or it has ended well and its last messages follow. */
+  working(busy: boolean): void;
 }
 
 export class ConnectionClosed extends Error {
@@ -32,72 +43,63 @@ export class ConnectionClosed extends Error {
   }
 }
 
-/** A connection over the WebSocket of Node. */
-export class SocketConnection implements Connection {
+/** The connection of a worker process, over the WebSocket of Node. */
+export class ProcessSocket {
   readonly #socket: InstanceType<typeof WebSocket>;
-  readonly #messages: unknown[] = [];
-  readonly #ended = new AbortController();
-  #wake = (): void => {};
+  readonly #closed = Promise.withResolvers<void>();
 
-  /** Connect, or reject with a ConnectionClosed. */
-  static async open(address: string | URL): Promise<SocketConnection> {
+  /**
+   * Connect, or reject with a ConnectionClosed. After that `received` gets each message, and `lost` gets the
+   * reason once nothing more can come.
+   */
+  static async open(
+    address: string | URL,
+    received: (message: Uint8Array) => void,
+    lost: (error: Error) => void,
+  ): Promise<ProcessSocket> {
     const { promise, resolve, reject } = Promise.withResolvers<void>();
-    const connection = new SocketConnection(new WebSocket(address), resolve, reject);
-    await promise;
-    return connection;
-  }
-
-  private constructor(
-    socket: InstanceType<typeof WebSocket>,
-    opened: () => void,
-    failed: (error: ConnectionClosed) => void,
-  ) {
-    this.#socket = socket;
+    const socket = new WebSocket(address, SUBPROTOCOL);
     socket.binaryType = "arraybuffer";
-    socket.addEventListener("open", () => opened());
-    socket.addEventListener("message", (event) => {
-      this.#messages.push(event.data);
-      this.#wake();
+    socket.addEventListener("open", () => resolve());
+    socket.addEventListener("message", ({ data }) => {
+      if (data instanceof ArrayBuffer) received(new Uint8Array(data));
+      else lost(new Error("the runtime sent a text message"));
     });
+    const connection = new ProcessSocket(socket);
     // A close also follows each error.
     socket.addEventListener("close", ({ code, reason }) => {
       const error = new ConnectionClosed(code, reason);
-      this.#ended.abort(error);
-      failed(error);
-      this.#wake();
+      connection.#closed.resolve();
+      lost(error);
+      reject(error);
     });
-  }
-
-  get closed(): AbortSignal {
-    return this.#ended.signal;
-  }
-
-  send(frame: Uint8Array): void {
-    this.#socket.send(frame);
-  }
-
-  async receive(): Promise<Uint8Array> {
-    for (;;) {
-      // Nothing can answer a message that is still here after the close.
-      this.closed.throwIfAborted();
-      if (this.#messages.length > 0) {
-        const data = this.#messages.shift();
-        if (!(data instanceof ArrayBuffer)) throw new Error("the runtime sent a text message");
-        return new Uint8Array(data);
-      }
-      await new Promise<void>((resolve) => {
-        this.#wake = resolve;
-      });
+    await promise;
+    if (socket.protocol !== SUBPROTOCOL) {
+      await connection.close();
+      throw new Error("the runtime is older than this worker");
     }
+    return connection;
+  }
+
+  private constructor(socket: InstanceType<typeof WebSocket>) {
+    this.#socket = socket;
+  }
+
+  /** Whether it takes another message now. Nothing tells when that changes. */
+  get hasRoom(): boolean {
+    return this.#socket.bufferedAmount < BUFFER_LIMIT;
+  }
+
+  send(message: Uint8Array): void {
+    this.#socket.send(message);
   }
 
   /** Send what is queued and close. It waits a limited time for the other end. */
   async close(): Promise<void> {
-    if (this.closed.aborted) return;
-    const closed = new Promise<void>((resolve) => {
-      this.closed.addEventListener("abort", () => resolve(), { once: true });
-    });
     this.#socket.close(NORMAL);
-    await Promise.race([closed, delay(CLOSE_LIMIT_MS, undefined, { ref: false })]);
+    const limit = new AbortController();
+    const late = delay(CLOSE_LIMIT_MS, undefined, { signal: limit.signal }).catch(() => {});
+    await Promise.race([this.#closed.promise, late]);
+    limit.abort();
   }
 }

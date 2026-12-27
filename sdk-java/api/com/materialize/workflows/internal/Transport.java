@@ -16,7 +16,7 @@ public interface Transport extends AutoCloseable {
      */
     ByteString receive() throws IOException, InterruptedException;
 
-    /** Hears that a job begins, or that it has ended and the worker is free again. */
+    /** Hears that a job begins, or that it has ended well and its last messages follow. */
     default void working(boolean job) {}
 
     /** Closes the connection. It does not throw, because the outcome of the session is already known. */

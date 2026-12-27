@@ -121,7 +121,7 @@ class Seat:
         return self.frames.popleft()
 
     def job(self, busy: bool) -> None:
-        """Say that a job starts or has ended well."""
+        """Say that a job starts, or that it has ended well and its last frames follow."""
         tell(self.process.loop, self.process.job, self, busy)
 
     async def _wait(self) -> None:
@@ -375,6 +375,7 @@ class Process:
             else:
                 log.error("A worker did not start", exc_info=error)
                 self._replace()
+                self._settle()
 
     # Who works here
 

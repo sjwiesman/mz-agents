@@ -41,7 +41,7 @@ A worker that breaks one of these limits ends, and the others go on. A packet th
 
 When the connection ends, everything that arrived in full still counts. All workers of the process are then lost at the same moment, before any of them can get another job. One end of all this is [link.rs](../sdk-core/core/src/link.rs) in the core of the SDKs, and the other one is [packets.py](../packages/runtime/src/mz_workflows_runtime/packets.py) with [connections.py](../packages/runtime/src/mz_workflows_runtime/connections.py) in the runtime.
 
-A connection without the subprotocol carries the frames of a single worker as plain messages, and closing it ends the worker. The Java and TypeScript workers use that.
+The runtime closes a connection without the subprotocol with code 1008, and the reason tells the user to upgrade the SDK.
 
 ## How a worker leaves
 

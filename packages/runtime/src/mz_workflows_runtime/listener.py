@@ -17,10 +17,8 @@ from uuid import uuid4
 
 from psycopg import AsyncConnection
 from websockets.asyncio.server import ServerConnection, serve
-from websockets.exceptions import ConnectionClosed
 from websockets.typing import Subprotocol
 
-from mz_workflows_contracts.protocol.packet_pb2 import Cause
 from mz_workflows_contracts.protocol.session import SUBPROTOCOL
 
 from .bridge import cuts, insert
@@ -28,7 +26,8 @@ from .connections import Connection
 from .deployment import installed
 from .engine import INPUTS, PROGRAM, Claim, Close, Effect, Engine, Fence, Publish, Send, Settled
 from .inbox import Inbox
-from .journal import Boot, Connected, Fenced, Gone, Idle, Received, writer
+from .journal import Boot, Fenced, Idle, writer
+from .packets import MESSAGE
 from .prefix import connect
 from .registry import Deployed, load
 from .server import Server, server
@@ -147,17 +146,6 @@ async def claim(url: str, session: str, known: Iterable[str]):
             raise SessionError
 
 
-async def speak(socket: ServerConnection, frames: asyncio.Queue[Send | Close]):
-    try:
-        while isinstance(effect := await frames.get(), Send):
-            await socket.send(effect.data)
-        # The protocol has room for 123 bytes.
-        code = 1000 if effect.cause == Cause.CAUSE_LEFT else 1008
-        await socket.close(code, effect.reason.encode()[:123].decode(errors="ignore"))
-    except ConnectionClosed:
-        pass  # The reader reports it.
-
-
 # The most workers of one build that can be connected at once, unless somebody chooses another number.
 WORKERS = 256
 
@@ -200,7 +188,6 @@ async def listen(
     # The engine waits here while Materialize is slow. Nothing in transact waits for the engine.
     outbox: asyncio.Queue[Effect] = asyncio.Queue(maxsize=64)
     numbers, processes = count(1), count(1)
-    speakers: dict[int, asyncio.Queue[Send | Close]] = {}
     connections: dict[int, Connection] = {}
     if drain is not None:
         drain.inbox = inbox
@@ -211,8 +198,6 @@ async def listen(
                 # The connection can be lost already, and then the engine hears of it soon.
                 if peer in connections:
                     connections[peer].emit(effect)
-                elif peer in speakers:
-                    speakers[peer].put_nowait(effect)
             case Claim(name):
                 await claim(db_url, name, known)
             case _:
@@ -222,33 +207,14 @@ async def listen(
         if socket.request is None or socket.request.path != "/connect":
             await socket.close(1008, "wrong endpoint")
             return
-        if socket.subprotocol == SUBPROTOCOL:
-            links.add(socket)
-            try:
-                await Connection(socket, inbox, next(processes), numbers, connections, links, timeout).run()
-            finally:
-                links.sockets.discard(socket)
+        if socket.subprotocol != SUBPROTOCOL:
+            await socket.close(1008, "this worker is too old for the runtime: upgrade its SDK")
             return
-        number, process = next(numbers), next(processes)
         links.add(socket)
-        speakers[number] = asyncio.Queue()
-        speaker = asyncio.create_task(speak(socket, speakers[number]))
-        # Each connection counts as a process of its own.
-        inbox.put(Connected(number, process))
         try:
-            async with asyncio.timeout(timeout) as hello:
-                async for data in socket:
-                    hello.reschedule(None)
-                    # An empty frame is as wrong as a text frame.
-                    if not await inbox.offer(Received(number, data if isinstance(data, bytes) else b"")):
-                        break
-        except (ConnectionClosed, TimeoutError):
-            pass
+            await Connection(socket, inbox, next(processes), numbers, connections, links, timeout).run()
         finally:
-            speaker.cancel()
             links.sockets.discard(socket)
-            del speakers[number]
-            inbox.put(Gone(process))
 
     async with (
         await connect(db_url) as mirror,
@@ -267,7 +233,7 @@ async def listen(
             handler,
             host,
             port,
-            max_size=8 << 20,
+            max_size=MESSAGE,
             ping_interval=20,
             ping_timeout=links.patience,
             select_subprotocol=lambda _, offered: Subprotocol(SUBPROTOCOL) if SUBPROTOCOL in offered else None,

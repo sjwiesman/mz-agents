@@ -682,11 +682,13 @@ async def _work(bound: Bindings, code: str, batch_size: int, seat: Seat) -> None
     try:
         [hello] = driver.hello
         await seat.open(hello, driver.leave)
+        # The runtime can close the connection as soon as it has the last frame. If the process heard of the end
+        # only after that, it would take the job for an interrupted one.
+        driver.done = lambda: seat.job(False)
         while True:
             raw = await seat.recv()
             seat.job(True)
             await _job(driver, raw, seat, batch_size)
-            seat.job(False)
     except Exception as exc:
         # The session is over. The runtime hears why, unless it has ended this worker itself.
         if not isinstance(exc, (Over, ConnectionClosed)):

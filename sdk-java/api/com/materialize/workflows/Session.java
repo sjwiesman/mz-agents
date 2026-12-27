@@ -104,6 +104,9 @@ final class Session {
     /** Has one thread for each run of an action handler. */
     private ExecutorService handlers;
 
+    /** Whether there is a job. */
+    private boolean working;
+
     /** No step follows once this is set. */
     private boolean over;
 
@@ -167,17 +170,14 @@ final class Session {
         try (var threads = Executors.newThreadPerTaskExecutor(HANDLERS)) {
             handlers = threads;
             Output output = deliver(core.opened());
-            long jobs = 0;
             while (true) {
                 output = switch (output.getTransferCase()) {
                     case IDLE -> {
-                        if (jobs++ > 0) {
-                            transport.working(false);
-                        }
                         ByteString frame = receive();
                         if (frame == null) {
                             throw end(Abort.Reason.REASON_CANCELLED, null);
                         }
+                        working = true;
                         transport.working(true);
                         yield step(callBudget == null
                                 ? frame(frame)
@@ -607,6 +607,12 @@ final class Session {
         if (output.hasClosed()) {
             over = true;
             failure = closed(output.getClosed());
+        }
+        if (working && output.hasIdle()) {
+            // The peer can close the connection as soon as it has the last frame. Whoever hears of the end only
+            // after that would take the job for an interrupted one.
+            working = false;
+            transport.working(false);
         }
         try {
             for (ByteString frame : output.getFramesList()) {

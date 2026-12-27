@@ -64,7 +64,11 @@ A handle belongs to the invocation that declared it. Its `outcome()` reports wha
 
 ## Run or test a worker
 
-For a command-line entry point, call `await runCommandLine(definition, () => worker)`. The `build --out app.pb` command writes the artifact and prints its fingerprint. The `serve --connect ws://127.0.0.1:8888/connect --call-budget 16` command binds handlers and starts the worker. Add `--code` to replace the hash of the handlers with [an ID of your own](../README.md#deploy-new-code), such as a commit. `serve` runs provider startup hooks before connecting. The first SIGTERM or Ctrl+C lets the current job finish. In your own entry file `serveUntilStopped` does the same. Use `runWorker` for a custom connection.
+For a command-line entry point, call `await runCommandLine(definition, () => worker)`. The `build --out app.pb` command writes the artifact and prints its fingerprint. The `serve --connect ws://127.0.0.1:8888/connect --call-budget 16` command binds handlers and starts the worker. Add `--code` to replace the hash of the handlers with [an ID of your own](../README.md#deploy-new-code), such as a commit. `serve` runs provider startup hooks before connecting. The first SIGTERM or Ctrl+C lets the current jobs finish. In your own entry file `serveUntilStopped` does the same. Use `runWorker` for a custom connection.
+
+Add `--workers 8` to run eight jobs at a time in one worker process, or pass `{ workers: 8 }` to `serve`. Each worker has a thread of its own, and they share one connection. So a handler that computes holds up nobody else, and an error that nobody catches ends only its own thread. Functions cannot move between threads, so each thread runs your entry file again, up to its call of `serve`. Code before that call runs once in every thread, and code after it only in the main one. Each thread has its own copy of every module and client. [Run several workers in one process](../README.md#run-several-workers-in-one-process) compares threads with processes.
+
+Another worker replaces one that fails. If they keep failing and no job ends, the others finish their jobs and `serve` rejects.
 
 For local tests import the separate testing entry point. It runs the worker and Wasm session with scripted answers, skips provider startup and requires no database. To exercise a provider itself, use the kit’s `apply`, `update`, `undo`, `lookup`, `compensate` or `observe` method.
 

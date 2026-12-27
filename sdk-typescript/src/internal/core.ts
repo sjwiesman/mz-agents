@@ -9,6 +9,8 @@ import {
   Expansion,
   Identity,
   Input,
+  LinkInput,
+  LinkOutput,
   Output,
   RuleRequest,
   RuleResult,
@@ -43,6 +45,9 @@ export interface CoreExports {
   mz_open(data: number, length: number, session: number, output: number): number;
   mz_step(session: number, data: number, length: number, output: number): number;
   mz_close(session: number): void;
+  mz_link_open(link: number): number;
+  mz_link_step(link: number, data: number, length: number, output: number): number;
+  mz_link_close(link: number): void;
 }
 
 // The types of Node do not declare this global, and the library "dom" would add every browser global.
@@ -166,6 +171,21 @@ export class Core {
     }
   }
 
+  /** Open the connection that the workers of a process share. The caller has to close it. */
+  link(): Link {
+    const { session: link } = this.#call("mz_link_open", new Uint8Array(), (_data, _length, handle) =>
+      this.#wasm.mz_link_open(handle),
+    );
+    const close = () => {
+      if (!this.#trap) this.#invoke(() => this.#wasm.mz_link_close(link));
+    };
+    const step = (input: Uint8Array) =>
+      this.#call("mz_link_step", input, (data, length, _session, out) =>
+        this.#wasm.mz_link_step(link, data, length, out),
+      ).output;
+    return new Link(step, close);
+  }
+
   #value(request: object): string {
     const result = unpack(ValueResult, this.#transform("mz_value", pack(ValueRequest, request)));
     if (result.result !== "value") throw new Error(`invalid value: ${result.error}`);
@@ -234,7 +254,7 @@ function built(output: Uint8Array): { artifact: Uint8Array; fingerprint: string 
   return { artifact, fingerprint };
 }
 
-/** One connection to the runtime, as the core sees it. */
+/** One worker, as the core sees it. */
 export class Session {
   /** The output of opening the session, which has the hello. */
   first: Output;
@@ -266,6 +286,30 @@ export class Session {
   }
 
   /** Release the session. Only the first call has an effect. */
+  close(): void {
+    const close = this.#close;
+    this.#close = undefined;
+    close?.();
+  }
+}
+
+/** The connection that the workers of a process share, without its socket. */
+export class Link {
+  readonly #step: (input: Uint8Array) => Uint8Array;
+  #close: (() => void) | undefined;
+
+  constructor(step: (input: Uint8Array) => Uint8Array, close: () => void) {
+    this.#step = step;
+    this.#close = close;
+  }
+
+  /** Apply one input, such as `{ received }` or `{ next: {} }`. */
+  step(input: object): LinkOutput {
+    if (!this.#close) throw new Error("the link is closed");
+    return unpack(LinkOutput, this.#step(pack(LinkInput, input)));
+  }
+
+  /** Release the link. Only the first call has an effect. */
   close(): void {
     const close = this.#close;
     this.#close = undefined;

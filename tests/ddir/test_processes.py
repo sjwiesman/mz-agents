@@ -11,6 +11,8 @@ from decimal import Decimal, localcontext
 
 import pytest
 from pydantic import BaseModel
+from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosedError
 
 from examples.sandbox import sandbox
 from mz_workflows import App, Ctx, per_worker
@@ -146,3 +148,19 @@ def test_the_last_words_of_a_process_count():
         await until(demo, lambda: demo.rows(history) == sent)
 
     run(app, 4, check, each=4)
+
+
+def test_a_worker_of_an_older_sdk_hears_that_it_has_to_upgrade():
+    app = App("old")
+    source = app.view("app.orders", "id", Order)
+
+    @app.workflow(over=source)
+    async def rest(ctx: Ctx, order: Order) -> str:
+        return order.id
+
+    async def check(demo):
+        async with connect(demo.address) as socket:
+            with pytest.raises(ConnectionClosedError, match="upgrade its SDK"):
+                await socket.recv()
+
+    run(app, 0, check)

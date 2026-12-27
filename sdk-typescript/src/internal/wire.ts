@@ -362,3 +362,24 @@ export type Output = { readonly frames: readonly Uint8Array[] } & Transfer;
 
 export const Input = host<object>("Input");
 export const Output = host<Output>("Output");
+
+// The connection that the workers of a process share
+
+export interface Over {
+  readonly worker: number;
+  /** Absent if the runtime gives none. */
+  readonly cause?: "CAUSE_LEFT" | "CAUSE_REFUSED" | "CAUSE_FULL" | "CAUSE_FAILED" | "CAUSE_EXPIRED";
+  readonly reason?: string;
+}
+
+export type LinkOutput =
+  | { readonly output: "quiet"; readonly quiet: object }
+  | { readonly output: "opened"; readonly opened: number }
+  | { readonly output: "message"; readonly message: { readonly data: Uint8Array; readonly sent?: number } }
+  | { readonly output: "frame"; readonly frame: { readonly worker: number; readonly frame?: Uint8Array } }
+  | { readonly output: "over"; readonly over: Over }
+  | { readonly output: "failed"; readonly failed: number }
+  | { readonly output: "broken"; readonly broken: string };
+
+export const LinkInput = host<object>("LinkInput");
+export const LinkOutput = host<LinkOutput>("LinkOutput");
