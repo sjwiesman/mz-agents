@@ -35,7 +35,7 @@ from test_expansion import described
 from test_plans import cases
 
 from mz_workflows_contracts import application_pb2 as app_pb, encode_application
-from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from mz_workflows_contracts.protocol import packet_pb2, runtime_pb2 as pb
 from mz_workflows_contracts.rules_pb2 import Rules
 from mz_workflows_host import _native, host_pb2
 from tests.contracts.test_contracts import RULES
@@ -69,6 +69,14 @@ class Extension:
 
     def close(self, session: _native.Session) -> None:
         session.close()
+
+    link = staticmethod(_native.Link)
+
+    def link_step(self, link: _native.Link, data: bytes) -> bytes:
+        return link.step(data)
+
+    def link_close(self, link: _native.Link) -> None:
+        """It ends with its last reference."""
 
 
 @pytest.fixture
@@ -448,6 +456,123 @@ def test_hostile_sessions(host, adapters):
         assert expected <= seen, sorted(expected - seen)
 
 
+class Links:
+    """One connection of a process on every adapter, driven by a host and a runtime that make mistakes.
+
+    tests/runtime/test_packets.py checks what a link does for two ends that make none.
+    """
+
+    def __init__(self, host: Any, adapters: list[Any], seed: int):
+        self.host, self.adapters, self.rng = host, adapters, random.Random(seed)
+        self.links = [adapter.link() for adapter in adapters]
+        self.opened = 0
+        self.over: set[int] = set()
+        self.broken = ""
+        self.log: Transcript = []
+        self.seen: set[str] = set()
+
+    def run(self) -> None:
+        try:
+            for _ in range(self.rng.randint(1, MAX_STEPS)):
+                self.advance()
+            # Whatever happened, the messages run out.
+            for _ in range(10 * MAX_STEPS):
+                if self.send(self.host.LinkInput(next={})) != "message":
+                    break
+            else:
+                raise AssertionError("the link never falls silent")
+        finally:
+            for adapter, link in zip(self.adapters, self.links, strict=True):
+                adapter.link_close(link)
+
+    def send(self, given: Any) -> str:
+        data = given if isinstance(given, bytes) else given.SerializeToString()
+        outputs = [step.link_step(link, data) for step, link in zip(self.adapters, self.links, strict=True)]
+        assert all(output == outputs[0] for output in outputs)
+        self.log.append((data, outputs[0]))
+        output = self.host.LinkOutput.FromString(outputs[0])
+        name = output.WhichOneof("output")
+        assert name
+        self.seen.add(name)
+        if self.broken:
+            # The first reason stands, and nothing works any more.
+            assert output.broken == self.broken
+        self.broken = output.broken
+        match name:
+            case "opened":
+                self.opened += 1
+                assert output.opened == self.opened
+            case "message":
+                packet = packet_pb2.Packet.FromString(output.message.data)
+                assert 0 < packet.worker <= self.opened and packet.worker not in self.over
+                assert packet.WhichOneof("kind") in ("open", "data", "end")
+                assert output.message.sent in (0, packet.worker)
+            case "frame":
+                assert output.frame.worker not in self.over
+            case "over":
+                assert output.over.worker not in self.over
+                self.over.add(output.over.worker)
+        return name
+
+    def advance(self) -> None:
+        rng = self.rng
+        if rng.random() < 0.01:
+            self.send(mutate(rng, self.valid().SerializeToString()))
+        else:
+            self.send(self.valid())
+
+    def valid(self) -> Any:
+        """Mostly. A few packets are damaged, or name a worker that was never there."""
+        rng, given = self.rng, self.host.LinkInput
+        live = [number for number in range(1, self.opened + 1) if number not in self.over]
+        if not live or rng.random() < 0.1:
+            return given(open=rng.randbytes(rng.choice((0, 5, 65_537 if rng.random() < 0.02 else 9))))
+        worker = rng.choice(live)
+        match rng.randrange(8):
+            case 0 | 1:
+                return given(send=dict(worker=worker, frame=self.piece()))
+            case 2 if rng.random() < 0.3:
+                # The host may name a worker that is over, but none that never was.
+                return given(end=rng.randint(1, self.opened) if rng.random() < 0.97 else self.opened + 1)
+            case 3 | 4 | 5:
+                return given(next={})
+            case _:
+                packet = packet_pb2.Packet(worker=worker if rng.random() < 0.99 else self.opened + 1)
+                match rng.choices(("data", "credit", "end", "open", ""), (60, 20, 10, 0.3, 0.3))[0]:
+                    case "data":
+                        packet.data.piece, packet.data.more = self.piece(), rng.random() < 0.4
+                    case "credit":
+                        packet.credit = rng.choice((0, 100, 1 << 20, 2**32 - 1))
+                    case "end":
+                        # The last cause is one that this version does not know.
+                        cause: Any = rng.choice([*packet_pb2.Cause.values(), 77])
+                        packet.end.MergeFrom(packet_pb2.Ended(cause=cause, reason=rng.choice(("", "why"))))
+                    case "open":
+                        packet.open = b"hello"
+                raw = packet.SerializeToString()
+                return given(received=mutate(rng, raw) if rng.random() < 0.01 else raw)
+
+    def piece(self) -> bytes:
+        size = self.rng.choice((0, 1, 100)) if self.rng.random() < 0.9 else self.rng.choice((65_536, 65_537, 300_000))
+        return self.rng.randbytes(1) * size
+
+
+def test_hostile_links(host, adapters):
+    seen: set[str] = set()
+    for seed in seeds():
+        links = Links(host, adapters, seed)
+        try:
+            links.run()
+        except BaseException as error:
+            error.add_note(f"MZ_SDK_FUZZ_SEED={seed} MZ_SDK_FUZZ_CASES=1")
+            raise
+        seen |= links.seen
+    if CASES >= ENOUGH:
+        # `failed` takes a frame of 8 MiB, which sdk-core/core/tests/link.rs sends.
+        expected = {field.name for field in host.LinkOutput.DESCRIPTOR.oneofs_by_name["output"].fields}
+        assert seen == expected - {"failed"}
+
+
 def corpus(native: Any) -> dict[str, list[Any]]:
     """Valid requests to each stateless function, and artifacts to open."""
     applications = [shop(), app_pb.Application.FromString(application())]
@@ -622,6 +747,13 @@ def record(path: Path) -> None:
             for data, output in walk.log:
                 write("step", data, output)
             write("close", b"", b"")
+        for seed in range(SEED, SEED + CASES // 10):
+            links = Links(host_pb2, [native], seed)
+            links.run()
+            write("link", b"", b"")
+            for data, output in links.log:
+                write("take", data, output)
+            write("drop", b"", b"")
     native._release()
 
 

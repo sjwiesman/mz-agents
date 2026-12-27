@@ -6,6 +6,8 @@ the other's limits to check itself against, so most tests here let the two talk.
 
 import random
 from collections import defaultdict, deque
+from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -13,6 +15,7 @@ from mz_workflows_contracts.protocol.packet_pb2 import Cause, Data, Ended, Packe
 from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_host import host_pb2 as pb
 from mz_workflows_host._native import Link
+from mz_workflows_runtime import packets
 from mz_workflows_runtime.packets import (
     FRAME,
     MESSAGE,
@@ -66,11 +69,10 @@ def opened(*workers: int) -> Packets:
     return runtime
 
 
-@pytest.mark.parametrize("seed", range(30))
-def test_every_frame_arrives_whole_and_in_order(seed):
+def converse(seed: int, runtime: Packets):
     """Two ends talk at random, over two pipes that hold messages for any time."""
     rng = random.Random(seed)
-    process, runtime = Process(), Packets()
+    process = Process()
     up: deque[bytes] = deque()
     down: deque[bytes] = deque()
     said, heard = defaultdict(list), defaultdict(list)
@@ -160,8 +162,16 @@ def test_every_frame_arrives_whole_and_in_order(seed):
     assert ended <= over.keys() and not runtime.lanes.keys() & over.keys()
 
 
-def test_a_long_frame_holds_nobody_up():
-    process, runtime = Process(), opened(1, 2, 3)
+@pytest.mark.parametrize("seed", range(30))
+def test_every_frame_arrives_whole_and_in_order(seed):
+    converse(seed, Packets())
+
+
+def interrupt(runtime: Packets):
+    """A short frame gets its turn while two workers send long ones."""
+    process = Process()
+    for worker in (1, 2, 3):
+        runtime.receive(packet(worker, open=b"hello"))
     for _ in range(3):
         process.open()
     process.drain()
@@ -175,6 +185,39 @@ def test_a_long_frame_holds_nobody_up():
     runtime.send(2, b"short")
     assert 2 in [Packet.FromString(m.data).worker for _ in range(3) if (m := process.next())]
     assert 2 in [m[0] for _ in range(3) if (m := runtime.next())]
+
+
+def test_a_long_frame_holds_nobody_up():
+    interrupt(Packets())
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        pytest.param("(begins and lane.credit <= 0)", "lane.credit <= 0", id="a limit that stops within a frame"),
+        pytest.param("            lane.credit += event.cost\n", "", id="credit that the runtime forgets"),
+        pytest.param("            lane.returned += event.cost\n", "", id="credit that never returns"),
+        pytest.param("end = lane.sent + PIECE", "end = len(first)", id="frames that are not cut"),
+        pytest.param(
+            "self.turns.append(number)\n        return", "self.turns.appendleft(number)\n        return", id="turns"
+        ),
+        pytest.param("lane.out.append(Ended(", "lane.out.appendleft(Ended(", id="an end that overtakes a frame"),
+        pytest.param("            del self.lanes[number]\n", "", id="a worker that is never over"),
+        pytest.param("lane.pieces.clear()\n        lane.size", "lane.size", id="pieces of the frame before"),
+    ],
+)
+def test_a_planted_bug_does_not_stay_hidden(old, new):
+    """A test that no bug can break proves nothing."""
+    source = Path(packets.__file__).read_text()
+    assert source.count(old) == 1
+    space = {"__name__": packets.__name__}
+    exec(compile(source.replace(old, new), packets.__file__, "exec"), space)
+    space.update({kind.__name__: kind for kind in (Opened, Arrived, Closed)})
+    broken: Any = space["Packets"]
+    with pytest.raises((AssertionError, KeyError, IndexError)):
+        interrupt(broken())
+        for seed in range(30):
+            converse(seed, broken())
 
 
 def test_a_worker_without_credit_waits_alone():

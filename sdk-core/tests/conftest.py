@@ -37,6 +37,9 @@ class Native:
             ("mz_value", ctypes.c_int32, [handle, size, out]),
             ("mz_open", ctypes.c_int32, [handle, size, ctypes.POINTER(handle), out]),
             ("mz_step", ctypes.c_int32, [handle, handle, size, out]),
+            ("mz_link_open", ctypes.c_int32, [ctypes.POINTER(handle)]),
+            ("mz_link_step", ctypes.c_int32, [handle, handle, size, out]),
+            ("mz_link_close", None, [handle]),
             ("mz_free", None, [out]),
             ("mz_close", None, [handle]),
         ]:
@@ -70,6 +73,19 @@ class Native:
 
     def close(self, session: int) -> None:
         self.lib.mz_close(session)
+        self._release()
+
+    def link(self) -> int:
+        link = ctypes.c_void_p()
+        assert self.lib.mz_link_open(ctypes.byref(link)) == 0
+        assert link.value
+        return link.value
+
+    def link_step(self, link: int, data: bytes) -> bytes:
+        return self._call(lambda *arguments: self.lib.mz_link_step(link, *arguments), data)
+
+    def link_close(self, link: int) -> None:
+        self.lib.mz_link_close(link)
         self._release()
 
     def _call(self, invoke, data: bytes) -> bytes:
@@ -128,6 +144,15 @@ class Wasm:
 
     def close(self, session: int) -> None:
         self.ask("close", session)
+
+    def link(self) -> int:
+        return self.ask("link")["session"]
+
+    def link_step(self, link: int, data: bytes) -> bytes:
+        return bytes.fromhex(self.ask("link_step", link, data)["data"])
+
+    def link_close(self, link: int) -> None:
+        self.ask("link_close", link)
 
 
 @pytest.fixture(scope="session")

@@ -70,6 +70,21 @@ const operations = {
     release();
     return {};
   },
+  link: () => {
+    const scratch = alloc(SCRATCH);
+    assert.equal(core.mz_link_open(scratch), 0);
+    const [session] = new Uint32Array(core.memory.buffer, scratch, 1);
+    core.mz_dealloc(scratch, SCRATCH);
+    assert.notEqual(session, 0);
+    return { session };
+  },
+  link_step: ({ session, data }) =>
+    call((start, length, _, out) => core.mz_link_step(session, start, length, out), Buffer.from(data, "hex")),
+  link_close: ({ session }) => {
+    core.mz_link_close(session);
+    release();
+    return {};
+  },
   memory: () => ({ bytes: core.memory.buffer.byteLength }),
 };
 
