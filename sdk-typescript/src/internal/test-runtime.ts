@@ -69,7 +69,7 @@ abstract class Peer implements Connection {
   /** Run a worker until the job is done. It rejects with the error of the application or the test. */
   protected async serve({ app, artifact }: Subject): Promise<void> {
     try {
-      await runWorker(app, artifact, this, { callBudget: CALL_BUDGET, startProviders: false });
+      await runWorker(app, artifact, this, { callBudget: CALL_BUDGET, startProviders: false, rethrow: true });
     } catch (error) {
       if (!this.closed.aborted || error !== this.closed.reason) throw error;
     }

@@ -38,7 +38,7 @@ jobs:
   sdk:
     name: Java, Python and TypeScript workers
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     services:
       materialize:
         image: materialize/materialized:v26.47.0
@@ -95,6 +95,10 @@ jobs:
           uv run --locked python -m tests.conformance.embedded.check wasm
           uv run --locked python -m tests.conformance.embedded.mixed --workers java wasm sdk-java/build/tests/shipping.pb
           uv run --locked python -m tests.conformance.embedded.mixed --workers python wasm sdk-java/build/tests/shipping.pb
+      - name: Kill and freeze workers in every language
+        run: |
+          eval "$(bash scripts/build_ddir.sh --release)"
+          uv run --locked python -m tests.conformance.embedded.faults sdk-java/build/tests/shipping.pb
       - name: Share plans, providers and agents across TypeScript and Python
         env:
           MZ_SECOND_SDK: typescript
@@ -173,6 +177,30 @@ jobs:
             uv run --locked pytest -q "tests/ddir/test_$name.py"
           done
 
+  simulation:
+    name: Simulated faults
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: '3.13'
+      - name: Build DDIR
+        shell: bash
+        run: scripts/build_ddir.sh --release | sed -n 's/^export //p' >> "$GITHUB_ENV"
+      - run: uv run --locked pytest -q tests/simulation
+      # Every push tries other schedules. A failure prints the smallest one, and its seed makes it again.
+      - name: Search for new failures
+        run: |
+          uv run --locked python -m tests.simulation.search random -s 600 --start $((GITHUB_RUN_NUMBER * 10000)) -o found
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: schedules
+          path: found/
+          if-no-files-found: ignore
+
   formal:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -247,7 +275,7 @@ jobs:
         run: scripts/enable_repeat_row.sh "${{ job.services.materialize.id }}"
       - name: Check the engine one file at a time
         run: |
-          for name in install quote cli graph compute providers unknown admission; do
+          for name in install quote cli replay graph compute providers unknown failures admission; do
             uv run pytest -q "tests/ddir/test_$name.py"
           done
       - run: uv run python -m examples.workflows.invoices.demo

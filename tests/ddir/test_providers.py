@@ -2,13 +2,20 @@
 
 import asyncio
 from datetime import timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import BaseModel
 
 from examples.sandbox import sandbox
 from mz_workflows import App, Ctx, Live
-from mz_workflows_runtime import engine
+from mz_workflows_contracts.protocol import runtime_pb2 as pb
+from mz_workflows_runtime import listener
+from mz_workflows_runtime.codec import Update
+from mz_workflows_runtime.engine import Close, Engine, Worker
+from mz_workflows_runtime.inputs import NOTHING, OBSERVE, ProviderReply, Settlement
+from mz_workflows_runtime.journal import Received
+from mz_workflows_runtime.registry import load
 from tests.ddir import programs as direct
 from tests.ddir.test_quote import Order
 
@@ -43,15 +50,23 @@ def test_withdrawal_during_delivery(mz, monkeypatch, sent):
         async def claim(ctx: Ctx, order: Order) -> str:
             return await ctx.maintain(hold, order.zone)
 
-        deliver = engine.deliver
+        read, assign = listener.database_time, Engine.assign
+        asked = False
 
-        async def delayed(*args):
-            if not sent:
+        async def assigned(engine, worker, id, row):
+            nonlocal asked
+            asked = asked or row is None
+            await assign(engine, worker, id, row)
+
+        async def delayed(mirror):
+            # The next fence belongs to the authorization, so the withdrawal comes before it.
+            if asked and not sent:
                 paused.set()
                 await release.wait()
-            return await deliver(*args)
+            return await read(mirror)
 
-        monkeypatch.setattr(engine, "deliver", delayed)
+        monkeypatch.setattr(Engine, "assign", assigned)
+        monkeypatch.setattr(listener, "database_time", delayed)
         async with sandbox(app, setup) as demo, asyncio.timeout(20):
             await paused.wait()
             demo.db.execute("DELETE FROM app.orders")
@@ -348,16 +363,15 @@ output "supply" = sampled;
 
 
 @pytest.mark.parametrize(
-    "operation,usage,error", [("late", 1, "wrong invocation"), ("op", 6, "reservation"), ("op", -1, "reservation")]
+    "operation,usage,result,reason",
+    [
+        ("late", 1, '"West"', "wrong invocation"),
+        ("op", 6, '"West"', "set aside"),
+        ("op", -1, '"West"', "set aside"),
+        ("op", 1, "7", "result"),
+    ],
 )
-def test_invalid_reply_cannot_settle(operation, usage, error):
-    from unittest.mock import AsyncMock
-
-    from mz_workflows_contracts.protocol import runtime_pb2 as pb
-    from mz_workflows_contracts.protocol.session import ProtocolError
-    from mz_workflows_runtime.deployment import load
-    from mz_workflows_runtime.inputs import OBSERVE, AssignmentId, Authorize, Command, Service, Slot
-
+def test_an_invalid_reply_counts_as_no_answer(operation, usage, result, reason):
     async def run():
         app = App("meter")
 
@@ -365,18 +379,24 @@ def test_invalid_reply_cannot_settle(operation, usage, error):
         async def ask(zone: str) -> str:
             return zone
 
-        socket = AsyncMock()
-        socket.recv.return_value = pb.Frame(
-            id=operation, assignment=pb.AssignmentId(slot=1, epoch=3), outcome=pb.Outcome(result='"West"', usage=usage)
-        ).SerializeToString()
-        events = asyncio.Queue()
-        job = Service(AssignmentId(1, 3))
-        slot = Slot(1)
-        call = asyncio.create_task(engine.deliver(socket, load(app.build_artifact()), events, job, slot))
-        assert await events.get() == Authorize(job.id)
-        slot.delivery.put_nowait(Command("op", ("quote", "A"), OBSERVE, "ask", "", '["West"]', "", "", "", 5))
-        with pytest.raises(ProtocolError, match=error):
-            await call
-        assert events.empty()
+        effects = []
+
+        async def emit(effect):
+            effects.append(effect)
+
+        engine = Engine(AsyncMock(), "session", 1, 30, emit)
+        engine.sockets[1] = engine.slots[1] = Worker(1, 1, load(app.build_artifact()))
+        command = ("op", ("quote", "A"), OBSERVE, "ask", "", '["West"]', "", "", "", 5)
+        await engine.dispatch(3, {"service": [Update((1, 3), "r")]})
+        await engine.dispatch(4, {"send": [Update((1, 3), command)]})
+        answer = pb.Frame(
+            id=operation, assignment=pb.AssignmentId(slot=1, epoch=3), outcome=pb.Outcome(result=result, usage=usage)
+        )
+        await engine.step(Received(1, answer.SerializeToString()))
+        event = engine.replies.waiting[-1].event
+        assert isinstance(event, Settlement) and isinstance(event.outcome, ProviderReply)
+        assert event.outcome.success == NOTHING and reason in event.outcome.value
+        # Only a frame that breaks the protocol costs the worker its connection.
+        assert any(isinstance(effect, Close) for effect in effects) == (operation == "late")
 
     asyncio.run(run())

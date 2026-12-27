@@ -72,7 +72,7 @@ function kindOf(definition: AnyCompute | AnyWorkflow | AnyDecision): object {
 }
 
 function declareAction(action: AnyAction): object {
-  const { name, allocation, target, receipt, key, timeoutMs, lookupMs, limits, appliedBy } = action;
+  const { name, allocation, target, receipt, key, timeoutMs, lookupMs, idempotent, limits, appliedBy } = action;
   const { update, undo, compensate } = action.capabilities;
   // Without fields the target is its own key. A record can have a field with the name self.
   const fields = key === "self" && target.kind !== "record" ? [] : [key].flat();
@@ -83,7 +83,9 @@ function declareAction(action: AnyAction): object {
     identity: { fields },
     ...(allocation
       ? { allocation: { appliedBy: appliedBy?.name, rules } }
-      : { provider: { receipt: schemaOf(receipt), timeoutMs, lookupMs, update, undo, compensate, rules } }),
+      : {
+          provider: { receipt: schemaOf(receipt), timeoutMs, lookupMs, update, undo, compensate, rules, idempotent },
+        }),
   };
 }
 

@@ -91,7 +91,19 @@ message Input {
     Compensate compensate = 17;
     EnterTool enter_tool = 18;
     LeaveTool leave_tool = 19;
+    Fail fail = 21;
+    Introduce introduce = 22;
   }
+}
+
+// Say which code this worker runs. Only valid before the first frame. The output has the hello to send in
+// place of the one from opening the session. A host that skips this sends that one, and nobody compares
+// its code.
+message Introduce {
+  // Such as "python". Workers in different languages can serve the same application.
+  string language = 1;
+  // Equal for equal code, and so for every worker of one deployment. Empty if the host cannot tell.
+  string code = 2;
 }
 
 // Read a row at the timestamp of the assignment.
@@ -267,6 +279,16 @@ message Wait {
 // An uncaught unknown outcome left the callback. It already ran its cleanup.
 // Like Complete, this ends the call directly. Only valid after seeing an unknown.
 message Pause { int64 token = 1; }
+
+// The code raised an error. It already ran its cleanup. Like Complete, this ends the call directly.
+// With the token of a policy it answers RunPolicy. The caller then gets Unwind, or if it is a
+// decision, the job is over.
+message Fail {
+  int64 token = 1;
+  // The type of the error and where it arose. Not its message, which can hold data. The core cuts it
+  // at 1000 characters.
+  string reason = 2;
+}
 
 // Evaluate a policy against a fresh decoding. The caller stays suspended.
 message RunPolicy {

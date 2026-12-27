@@ -245,8 +245,11 @@ let undo = removed | map(((owner, r), (Request { name, key, target, .. }, prior,
 -- While an outcome is unknown nothing more is sent for its resource, whoever
 -- asks. Another attempt could do the same thing twice. An undo would need the
 -- receipt that nobody has.
+--
+-- Nothing is sent either while a resource rests after a call that had nothing to
+-- show for itself. failures.ddp says for how long.
 let candidates_for_service = create + replace_hold + promote + undo;
-let proposals_for_service = candidates_for_service(r, offer) * !open_doubts(r, _) |- (r, offer);
+let proposals_for_service = candidates_for_service(r, offer) * !open_doubts(r, _) * !resting_calls(r, _) |- (r, offer);
 let failure_keys = failures | map((r, record : Record) ->
     ((r, record.owner, record.request.kind, record.request.target), record.outcome));
 let denied = failure_keys | map((key, _) -> (key, ())) | distinct;
@@ -298,5 +301,6 @@ let backorders = refused_holds(name, v) * local_names(name, _) |- (name, v) | ma
 --   receipts          indexes declarations, active state and refusals
 --   intake            cites the acquisitions used by a saga
 --   doubts            names the resources whose last outcome is unknown
+--   failures          names the resources that rest before the next attempt
 --   allocations       handles local_offers and routes the rest to ledger
 --   delivery          compares an assigned offer with the current one

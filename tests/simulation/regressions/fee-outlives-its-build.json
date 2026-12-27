@@ -1,0 +1,51 @@
+{
+  "edits": [
+    {
+      "at": 0,
+      "table": "app.orders",
+      "key": "o0",
+      "row": {
+        "kind": "fee",
+        "sku": "b",
+        "units": 2
+      }
+    }
+  ],
+  "workers": [
+    {
+      "at": 0,
+      "code": 1,
+      "build": 1
+    },
+    {
+      "at": 0,
+      "code": 2,
+      "build": 2
+    }
+  ],
+  "faults": [],
+  "moods": [
+    {
+      "site": "fee",
+      "key": "b",
+      "how": "hang",
+      "times": 0,
+      "code": 2
+    }
+  ],
+  "switches": [
+    {
+      "at": 676,
+      "build": 2,
+      "ahead": 0
+    }
+  ],
+  "slots": 1,
+  "jitter": 0,
+  "restart": 50,
+  "calm": 1000,
+  "clerk": 100,
+  "batch": 128,
+  "tick": 100,
+  "note": "same end: the next build could not ask for the fee, and the answer that the first one got still counts"
+}

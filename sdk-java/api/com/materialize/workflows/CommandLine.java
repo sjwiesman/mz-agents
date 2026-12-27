@@ -23,15 +23,16 @@ import java.util.concurrent.Callable;
  * <ul>
  *   <li>{@code build --out <path>} writes the artifact to install and prints its fingerprint. It needs no
  *       bound code, so it runs where there are no credentials.
- *   <li>{@code serve [--connect <address>] [--call-budget <calls>]} runs one {@link Worker} until the
- *       runtime closes the connection. The address is {@code ws://127.0.0.1:8888/connect} by default.
+ *   <li>{@code serve [--connect <address>] [--call-budget <calls>] [--code <id>]} runs one {@link Worker}
+ *       until the runtime closes the connection. The address is {@code ws://127.0.0.1:8888/connect} by
+ *       default. {@link Worker#identifiedBy} explains the code.
  * </ul>
  */
 public final class CommandLine {
     private static final String ENDPOINT = "ws://127.0.0.1:8888/connect";
     private static final String USAGE = """
             usage: build --out <path>
-                   serve [--connect <address>] [--call-budget <calls>]""";
+                   serve [--connect <address>] [--call-budget <calls>] [--code <id>]""";
 
     /** A mistake in the arguments or the declarations. Its message is all that the user needs. */
     static final class UsageException extends Exception {
@@ -78,10 +79,10 @@ public final class CommandLine {
                 build(definition, Path.of(path), out);
             }
             case "serve" -> {
-                var options = options(args, Set.of("--connect", "--call-budget"));
+                var options = options(args, Set.of("--connect", "--call-budget", "--code"));
                 URI endpoint = endpoint(options.getOrDefault("--connect", ENDPOINT));
                 int budget = budget(options.get("--call-budget"));
-                serve(definition, application, endpoint, budget);
+                serve(definition, application, endpoint, budget, options.get("--code"));
             }
             default -> throw new UsageException(USAGE);
         }
@@ -95,7 +96,7 @@ public final class CommandLine {
     }
 
     private static void serve(
-            ApplicationDefinition definition, Callable<Application> application, URI endpoint, int budget)
+            ApplicationDefinition definition, Callable<Application> application, URI endpoint, int budget, String code)
             throws Exception {
         byte[] artifact = artifact(definition);
         Application app = application.call();
@@ -104,6 +105,9 @@ public final class CommandLine {
                     definition + ": the code is bound to another definition, " + app.definition());
         }
         try (var worker = Worker.create(app, artifact, endpoint, budget)) {
+            if (code != null) {
+                worker.identifiedBy(code);
+            }
             worker.run();
         }
     }

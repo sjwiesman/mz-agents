@@ -162,6 +162,8 @@ export interface Provider {
   readonly compensate?: boolean;
   /** Present exactly if the action has a lookup handler. */
   readonly lookupMs?: Int64;
+  /** The service recognizes an operation that it has seen. */
+  readonly idempotent?: boolean;
   readonly rules?: RuleSettings;
 }
 

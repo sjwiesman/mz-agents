@@ -1,0 +1,202 @@
+"""Break the runtime on purpose, and see that a property notices.
+
+A property that no defect can break proves nothing. Each case names the defect, the schedule and what breaks.
+"""
+
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+
+from mz_workflows_runtime import engine, listener
+from mz_workflows_runtime.inputs import DONE, NOTHING, OBSERVE, REFUSED, SAMPLE, Greeting, ProviderReply, Slot
+from mz_workflows_runtime.providers import request, silence
+from mz_workflows_runtime.registration import registration
+
+from .generate import PATHS, order, price
+from .run import run
+from .schedule import Fault, Mood, Schedule, Switch, Worker
+
+
+def program(*changes: tuple[str, str]):
+    """Change the dataflow. Each piece of text must occur exactly once."""
+
+    def broken(workers: int) -> str:
+        text = engine.program(workers)
+        for old, new in changes:
+            assert text.count(old) == 1, old
+            text = text.replace(old, new)
+        return text
+
+    return patch.object(listener, "program", broken)
+
+
+def silent(success: int):
+    """Another reading of a call that has no answer."""
+
+    def broken(command, reason):
+        if command.kind in (OBSERVE, SAMPLE):
+            return silence(command, reason)
+        return ProviderReply(success, '"nobody knows"' if success == DONE else reason, -1)
+
+    return patch.object(engine, "silence", broken)
+
+
+def queued(keep: Callable[[Any], bool]):
+    """Forget some of the events that the engine should tell the dataflow about."""
+    real = engine.Engine.queue
+
+    async def broken(self, event):
+        if keep(event):
+            await real(self, event)
+
+    return patch.object(engine.Engine, "queue", broken)
+
+
+ADMIT = engine.Engine.admit
+
+
+async def stop(self, worker, reason):
+    raise RuntimeError(reason)
+
+
+def anew(deployed, id, command):
+    """Send a repeat as if it were another operation."""
+    frame = request(deployed, id, command)
+    if frame.HasField("act"):
+        frame.act.operation = command.operation
+    return frame
+
+
+def unguarded(*args):
+    """Leave the code out of what a final decision depends on."""
+    return (change for change in registration(*args) if change[1].key != "@code")
+
+
+async def believe(self, greeting: Greeting):
+    return await ADMIT(self, replace(greeting, code=""))
+
+
+@dataclass(frozen=True)
+class Mutant:
+    defect: Any
+    schedule: Schedule
+    breaks: str
+    # A healthy runtime is done by then. The unit is a virtual millisecond.
+    patience: int = 20_000
+
+
+def once(path: str, *faults: Fault, **changes) -> Schedule:
+    return replace(Schedule(PATHS[path], faults=faults), **changes)
+
+
+ACTED = Fault(0, "acted", 1, "kill")
+FIRST_REPLY = Fault(0, "send", 2, "kill")
+POISON = Schedule((price(-2), order("x", "price")), clerk=0)
+UNDO = Schedule(PATHS["hold"], moods=(Mood("undo reserve", "x", "refuse"),))
+# The first letter is lost. A person sees that, and writes it down just after the next one has left.
+HASTY = Schedule(
+    PATHS["mail"][:1],
+    workers=(Worker(), Worker()),
+    slots=2,
+    moods=(Mood("mail", "x", "hang", 1),),
+    jitter=0,
+    clerk=1006,
+    calm=3000,
+    tick=20,
+)
+
+# The second build takes over while both have a worker.
+NEXT = (Worker(), Worker(code=2, build=2))
+
+
+def upgrade(path: str, at: int, **changes) -> Schedule:
+    return Schedule(PATHS[path], workers=NEXT, switches=(Switch(at, 2, 1000),), jitter=1, tick=20, **changes)
+
+
+# The worker of the last build is just about to finish.
+LATE = upgrade("claim", 40)
+
+MUTANTS = {
+    "send a lost action again": Mutant(silent(NOTHING), once("ship", ACTED), "one effect"),
+    "take a lost action for refused": Mutant(silent(REFUSED), once("ship", ACTED), "no silent call"),
+    "forget that a slot has closed": Mutant(
+        queued(lambda event: not (isinstance(event, Slot) and not event.open)),
+        once("price", FIRST_REPLY),
+        "progress",
+        3_000,
+    ),
+    "forget a lost run": Mutant(
+        queued(lambda event: not isinstance(event, engine.Lost)), once("price", FIRST_REPLY), "progress"
+    ),
+    "let the error of one worker out": Mutant(
+        patch.object(engine.Engine, "expel", stop), once("price", Fault(0, "send", 2, "garbage")), "contained"
+    ),
+    "never give up a row that kills workers": Mutant(
+        program(("(s.losses, 3) ge) | map((o, _)", "0) | map((o, _)")), POISON, "progress"
+    ),
+    "give up without a word": Mutant(
+        program(("raised_failures + lost_failures", "raised_failures")), POISON, "progress"
+    ),
+    "ignore the person who asks for a retry": Mutant(
+        program(
+            (
+                'let retries = input "retries" : (Owner, ());',
+                'let retries = input "retries" : (Owner, ()) | filter((_, _) -> (0, 1) eq);',
+            )
+        ),
+        once("price", moods=(Mood("fulfil", "x", "raise", 1),)),
+        "progress",
+    ),
+    "repeat a letter as a new operation": Mutant(
+        patch.object(engine, "request", anew), once("mail", ACTED, clerk=0), "one effect"
+    ),
+    "believe a person while a repeat is out": Mutant(
+        program((" * !under_way(op, _) |-", " |-")), HASTY, "no silent call"
+    ),
+    "hide a hold that cannot be undone": Mutant(program((" + undo_failures | min", " | min")), UNDO, "balanced"),
+    "wait forever for a silent worker": Mutant(
+        program(('output "overdue" = leases_now |', 'output "overdue" = leases_now | filter((_, _) -> (0, 1) eq) |')),
+        once("price", Fault(0, "send", 2, "stall", 10_000_000), workers=(Worker(), Worker())),
+        "progress",
+    ),
+    "keep the answers of the last build": Mutant(
+        program(("driver_reads + code_reads +", "driver_reads +")), upgrade("price", 200), "same end"
+    ),
+    "let the last build decide": Mutant(patch.object(engine, "registration", unguarded), LATE, "right then"),
+    "give jobs to every build": Mutant(
+        program(
+            (
+                "(build, slot)) | join(active_build, (_, (slot, _)) -> (slot, ()));",
+                "(build, slot)) | map((_, slot) -> (slot, ()));",
+            )
+        ),
+        upgrade("price", 200),
+        "right then",
+    ),
+    "believe the name of a build": Mutant(
+        patch.object(engine.Engine, "admit", believe),
+        Schedule(
+            (price(3), order("x", "price"), order("y", "price"), price(4, at=300)),
+            workers=(Worker(), Worker(code=2)),
+            slots=2,
+        ),
+        "right then",
+    ),
+    "leave failures alone after an activation": Mutant(
+        program(("let activation = activated + (", "let activation = activated | filter((_, _) -> (0, 1) eq) + (")),
+        upgrade("price", 15_000, moods=(Mood("fulfil", "x", "crash", code=1),), clerk=0, calm=16_000),
+        "progress",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", MUTANTS)
+def test_a_defect_breaks_a_property(name):
+    mutant = MUTANTS[name]
+    with patch("tests.simulation.run.PATIENCE", mutant.patience):
+        assert not run(mutant.schedule).broken
+    with mutant.defect, patch("tests.simulation.run.PATIENCE", mutant.patience):
+        assert mutant.breaks in run(mutant.schedule).properties

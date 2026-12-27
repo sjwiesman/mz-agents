@@ -17,7 +17,8 @@ class ObservationFailed(Exception):
 
     Raise it in the handler of an observable. The await of ctx.call raises it in the workflow, which
     can catch it. The answer is kept like any other, so asking again gives the same failure until its
-    ttl ends. Any other exception in the handler stops the runtime.
+    ttl ends. After any other exception the engine asks again, three times in all. mw.failures then
+    lists the question.
     """
 
 
@@ -26,8 +27,8 @@ class Retryable(Exception):
 
     Raise it in the handler of an action or an observable, and only if it is certain that nothing
     happened. After a timeout or a lost connection the service may have done the work, so let those
-    exceptions propagate. A workflow cannot catch it. It stops the runtime, so retry inside the handler
-    first if that can help. A lookup that raises it is asked again.
+    exceptions propagate. A workflow cannot catch it. The engine asks again after a pause, three times in
+    all, and mw.failures then lists the request. A lookup that raises it is always asked again.
 
     The message goes into the operation history, so do not put secrets in it.
     """

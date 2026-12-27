@@ -50,14 +50,16 @@ def test_install_reads_back_the_same_application(mz):
         db.execute("CREATE SCHEMA app")
         with pytest.raises(psycopg.Error):
             install(db, ARTIFACT)
-        with pytest.raises(ProtocolError, match="one installed"):
+        with pytest.raises(ProtocolError, match="no application"):
             read(mz, db)
         db.execute("CREATE TABLE app.orders (id text, units int)")
         install(db, ARTIFACT)
         # The failed attempt left nothing behind that would count twice.
         assert db.execute("SELECT * FROM mw.pools").fetchall() == [("slots", 2, False)]
-        assert db.execute("SELECT * FROM mw.live_fields").fetchall() == [("app.orders", "units")]
-        assert read(mz, db).fingerprint == application_id(ARTIFACT)
+        assert db.execute("SELECT * FROM mw.live_fields").fetchall() == [
+            (application_id(ARTIFACT), "app.orders", "units")
+        ]
+        assert [build.fingerprint for build in read(mz, db)] == [application_id(ARTIFACT)]
         with pytest.raises(psycopg.Error):
             install(db, ARTIFACT)
         db.execute("UPDATE mw.deployment SET fingerprint = 'other'")
@@ -71,4 +73,5 @@ def test_a_view_can_read_what_the_runtime_publishes(mz):
         prepare(db)
         db.execute("CREATE VIEW app.orders AS SELECT row_key AS id, 1 AS units FROM mw.final_outputs")
         install(db, ARTIFACT)
-        assert read(mz, db).functions.keys() == {"ship"}
+        [build] = read(mz, db)
+        assert build.functions.keys() == {"ship"}

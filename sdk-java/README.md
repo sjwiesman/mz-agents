@@ -130,8 +130,8 @@ Pass `call.id()` to the service as its idempotency key. What the handler throws 
 | `apply` throws | Meaning |
 | --- | --- |
 | `EffectRefusedException` | Nothing happened. The workflow can choose a fallback |
-| `RetryableException` | The provider is unavailable. This stops the runtime |
-| Anything else, or it times out | The outcome is unknown. The request is not sent again |
+| `RetryableException` | Nothing happened, but a later attempt can work. The engine tries three times, and `mw.failures` then lists the request |
+| Anything else, or it times out | The outcome is unknown. The request is not sent again, unless the action is `idempotent()` |
 
 Declare `lookupEvery(duration)` and bind `lookup` to find out what became of an unknown request. Bind `applyMeasured` to report usage that replaces an estimate. [Providers](example/shipping/Providers.java) has both kinds of measured provider, an allocation and rules over live fields.
 
@@ -230,7 +230,7 @@ public static void main(String[] args) throws Exception {
 | Arguments | What it does |
 | --- | --- |
 | `build --out app.pb` | Writes the artifact and prints its fingerprint. It binds no code, so it needs no credentials |
-| `serve --connect ws://127.0.0.1:8888/connect --call-budget 128` | Binds the code and runs one worker |
+| `serve --connect ws://127.0.0.1:8888/connect --call-budget 128 --code 9c2e` | Binds the code and runs one worker. `--code` replaces the hash of the handler classes with [an ID of your own](../README.md#deploy-new-code) |
 
 A [Worker](api/com/materialize/workflows/Worker.java) has one connection and handles one job at a time. Start several to overlap work. `run` returns when the runtime closes the connection normally, and throws if the connection is lost. It does not reconnect.
 

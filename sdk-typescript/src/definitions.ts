@@ -111,6 +111,8 @@ export interface Action<
   /** Absent for an allocation, which has no `apply` handler. */
   readonly timeoutMs: number | undefined;
   readonly lookupMs: number | undefined;
+  /** Whether the service does a request once, however often it arrives. */
+  readonly idempotent: boolean;
   readonly limits: Limits | undefined;
   /** The action that uses up what an allocation sets aside. */
   readonly appliedBy: AnyAction | undefined;
@@ -149,6 +151,12 @@ export interface ActionOptions extends LimitOptions {
   readonly timeoutMs: number;
   /** The wait before each lookup of an unknown outcome. It requires a `lookup` handler. */
   readonly lookupMs?: number;
+  /**
+   * The service does the work once, however often it gets the same `call.id`, and answers each time with the
+   * same receipt. The engine then sends a request again when nobody knows whether it happened, so it needs no
+   * `lookup` handler. If the service does not keep that promise, the work happens twice.
+   */
+  readonly idempotent?: true;
   /** Requires an `update` handler, which changes what is already there to a new target. */
   readonly updatable?: true;
   /** Requires an `undo` handler. Only then can a function maintain the action. */
@@ -179,6 +187,9 @@ export function action<const Name extends string, const O extends ActionOptions>
 export function action(name: string, options: ActionOptions): AnyAction {
   const { target, receipt, key, timeoutMs, lookupMs } = options;
   const what = `action ${name}`;
+  if (options.idempotent && lookupMs !== undefined) {
+    throw new TypeError(`${what}: an idempotent action is sent again, so it needs no lookup`);
+  }
   const definition: AnyAction = {
     kind: "action",
     name,
@@ -188,6 +199,7 @@ export function action(name: string, options: ActionOptions): AnyAction {
     key: keyOf(key),
     timeoutMs: whole(`${what}: timeoutMs`, timeoutMs, 1),
     lookupMs: optional(`${what}: lookupMs`, lookupMs),
+    idempotent: options.idempotent === true,
     limits: limitsOf(what, options),
     appliedBy: undefined,
     capabilities: Object.freeze({
@@ -253,6 +265,7 @@ export function allocation(name: string, options: AllocationOptions): AnyAllocat
     key: keyOf(identity),
     timeoutMs: undefined,
     lookupMs: undefined,
+    idempotent: false,
     limits,
     appliedBy,
     capabilities: ALLOCATED,

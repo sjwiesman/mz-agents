@@ -32,10 +32,10 @@ Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-a
 | How a stock sample retires purchases | A sample may retire a covered prefix and stay unavailable until a later clean read. | [Sampling](packages/runtime/src/mz_workflows_runtime/ddp/program/samples.ddp) discards the entire count if a purchase overlaps. A new count must start after every settlement it retires. The balance disappears while a purchase is in flight. |
 | What numbers fit | SQL uses numeric arithmetic for aggregate balances. | DDIR uses signed 64-bit integers. Keep all intermediate products, sums and time arithmetic in range. |
 | What maintenance removes | The maintainer checkpoints the prefix and retires historical engine rows. | `maintain` only removes superseded output mirror rows. DDIR retains business bindings and guarded source revisions in memory. Ordinary owner versions need no separate index. The delivery log grows separately. |
-| How workers disconnect | A slot can be reused after a disconnect. | A slot lasts for one connection. Run one uninterrupted installation with a fixed pool. |
+| How workers disconnect | A slot can be reused after a disconnect. | A slot lasts for one connection. Workers can come and go, and [a lost job runs again](#when-code-or-a-worker-fails). Run one uninterrupted runtime. |
 | What SQL readers see | Input and output views share one Materialize timeline. | A [bridge](packages/runtime/src/mz_workflows_runtime/bridge.py) publishes each epoch's changed answers atomically. A SQL query can see newer inputs alongside older workflow answers. |
 
-**Installing the typed runtime.** Upgrade workers and the listener together for [protocol v5](docs/protocol.md). `mz-workflows-sdk build` turns an app into an artifact, a file with every declaration and no code. The engine in `mz_workflows_runtime` works from that artifact and never imports the SDK or your modules. From Python, call `install(db, app.build_artifact())` from `mz_workflows_runtime.deployment`. Use a fresh scratch database for the [typed projections and mirror](docs/plans/2026-12-17-ddir-runtime-boundary.md#implementation-boundary). Earlier schemas have different columns. Application values stay JSON. The same DDP program handles every deployment.
+**Installing the typed runtime.** Upgrade workers and the listener together for [protocol v6](docs/protocol.md). `mz-workflows-sdk build` turns an app into an artifact, a file with every declaration and no code. The engine in `mz_workflows_runtime` works from that artifact and never imports the SDK or your modules. From Python, call `install(db, app.build_artifact())` from `mz_workflows_runtime.deployment`. Use a fresh scratch database for the [typed projections and mirror](docs/plans/2026-12-17-ddir-runtime-boundary.md#implementation-boundary). Earlier schemas have different columns. Application values stay JSON. The same DDP program handles every deployment.
 
 **How time advances.** The [bridge](packages/runtime/src/mz_workflows_runtime/bridge.py) sends application changes at their Materialize timestamps. `SUBSCRIBE WITH (PROGRESS)` advances the DDIR frontier even on idle inputs. A single advance can close many milliseconds. For example, when progress jumps from 1000 to 2001, a [timer](packages/runtime/src/mz_workflows_runtime/ddp/program/graph.ddp) due at 1500 can assign an available worker at 1500. The worker keeps that pin even if its first fetch arrives after 2000. A reply must wait for a fresh closed cut. This can add latency when subscription progress is infrequent. See [the timing rules](formal/MODEL.md#native-source-time).
 
@@ -113,7 +113,7 @@ A row in a Materialize view drives an async Python function. Its return is publi
 
 The SDK supports keyed reads, reactive computes, incremental loops, frozen answers, external observations, absolute timers and actions with two lifecycles. Use `maintain` for a state that should last while declared. Use `commit` for a permanent business obligation. Both return awaitable handles. The [runtime](docs/protocol.md#worker-concurrency) streams each invocation under a pinned assignment. DDIR decides which proofs remain valid and which effects may run.
 
-**Research scope.** Start one uninterrupted runtime per installation and connect as many stateless workers as needed. Providers must give definitive answers. Runtime failure, replaying a subscription and upgrading a running installation are outside the model.
+**Research scope.** Start one uninterrupted runtime per installation and connect as many stateless workers as needed. Workers may fail and [new code can take over](#deploy-new-code) while it runs. Restarting the runtime and resuming its subscription are outside the model.
 
 | Use | Meaning | Available in |
 | --- | --- | --- |
@@ -633,7 +633,7 @@ def call_rules(team: str, prompt: str):
 
 Cache hits and skipped deliveries cost nothing. Return `Measured(value, units)` with annotation `Measured[T]` to settle actual usage. A provider must stay within its reservation. The window of a completed call starts when it settles.
 
-Set `timeout=timedelta(seconds=2)` on an action or observable to limit each call to two seconds. The default is ten seconds, and two minutes for a model. The runtime makes one attempt. An observable without a definitive answer stops the experiment.
+Set `timeout=timedelta(seconds=2)` on an action or observable to limit each call to two seconds. The default is ten seconds, and two minutes for a model. An observable without an answer is [asked again](#when-code-or-a-worker-fails). An action is not, because it may have happened.
 
 ### When nobody knows whether it happened
 
@@ -664,6 +664,42 @@ INSERT INTO mw.settlements (operation, refusal) VALUES ('4f0c...', 'they never g
 ```
 
 The receipt must fit what the action returns. One that does not is logged and changes nothing. An undo has no lookup, and its receipt is the JSON value `null`.
+
+### Send it again
+
+Some services recognize a request that they have seen. Stripe does with an idempotency key. Tell the engine, and it finds out by itself.
+
+```python
+@app.action(key="order", idempotent=True)
+async def charge(ctx: ActionCtx, bill: Bill) -> str:
+    return (await stripe.charges.create(bill.cents, idempotency_key=ctx.id)).id
+```
+
+After a timeout or a lost worker the engine calls the handler again with the **same `ctx.id`**, first after a second and then less and less often, until there is a receipt or an `EffectFailed`. An undo works the same way. Pass `ctx.id` on, and set this only if the service gives **its first answer** whenever it sees that ID again. That includes a refusal. A service that refuses a repeat and then accepts the delayed original would leave you with a charge that the workflow believes was refused. Such an action needs no lookup.
+
+A person can still settle it. A `refusal` that you write while the engine is sending the request again does not count, because that request may succeed. If the operation is still in `mw.unknown_outcomes`, look and write again.
+
+### When code or a worker fails
+
+One bad row does not stop the others.
+
+- **An error in workflow code** ends that call. The same rows would raise it again, so the engine waits until one of them changes.
+- **A lost worker** costs nothing but time. Its row runs again on another worker after a second. A row that has lost three workers in a row is left alone until its input changes.
+- **An observable that raises, times out or returns a wrong value** is asked three times in about eleven seconds. Raise `Retryable` in an action for the same treatment, but only if nothing has happened yet.
+- **An undo that is refused** leaves the hold where it is. The row can still finish and have a valid answer.
+- **Holds stay while a row fails**, even if the row has changed and no longer needs them. Only a run that finishes says what to keep. Delete the row to release them at once.
+
+```sql
+SELECT workflow, row_key, kind, name, reason FROM mw.failures;
+```
+
+`reason` has the type and place of an error. The message may be private, so it is only in the log of the worker. The last good answer stays in `mw.decision_status` and is marked as not valid.
+
+When you have repaired whatever it was, ask for another try. A row in `mw.retries` counts once, for the failures up to then.
+
+```sql
+INSERT INTO mw.retries SELECT workflow, row_key FROM mw.failures;
+```
 
 ## Agents
 
@@ -800,11 +836,11 @@ claude = app.model("claude", Claude("claude-opus-5-6", effort="medium", max_toke
 - **Only the worker needs credentials.** It builds the provider's client with no arguments, so `Claude` reads `ANTHROPIC_API_KEY`, an `ant auth login` profile or workload identity, and `OpenAI` reads `OPENAI_API_KEY`. Pass `client=lambda: ...` for anything else, such as a second key, a proxy or Bedrock. Credentials are not part of the version and never reach the database.
 - **Swapping providers changes one line.** `OpenAI` is in `mz_workflows.agents.openai`. For another provider, implement `Adapter`.
 - **Test with `Scripted`** from `mz_workflows.agents.testing`. It plays fixed answers.
-- A rate limit or lost connection that outlasts the client's own retries still stops the session.
+- A rate limit or lost connection that outlasts the client's own retries is [asked again](#when-code-or-a-worker-fails) after a second and after ten. Then the run waits in `mw.failures`.
 
 ## Run an application
 
-Create an `App` with a unique build ID. Change it whenever code or configuration changes. Register each input with a schema-qualified name, a stable non-null text key and a Pydantic model describing the projected columns. Register computes and upstream workflows before their callers, and list them in `uses=`. Give every function typed positional arguments and a return annotation.
+Create an `App` with a unique build ID. Change it whenever code or configuration changes, and [switch to the new build](#deploy-new-code) while the runtime goes on. Register each input with a schema-qualified name, a stable non-null text key and a Pydantic model describing the projected columns. Register computes and upstream workflows before their callers, and list them in `uses=`. Give every function typed positional arguments and a return annotation.
 
 Install in a fresh database containing the application views. Installation owns a new `mw` schema. Run one runtime and one worker for that database in separate terminals. Replace `my_app:app` with an importable module and attribute.
 
@@ -815,9 +851,9 @@ uv run mz-workflows run
 uv run mz-workflows-sdk serve my_app:app
 ```
 
-Use `mz-workflows run --workers 4` and start four `serve` processes to overlap work for different owners. The default limit is one. All workers share [one ordering stream and one dispatch stream](docs/protocol.md#worker-concurrency). Application input views may already contain rows.
+Use `mz-workflows run --workers 4` and start four `serve` processes to overlap work for different owners. The default limit is one, and it counts for each build. A worker that ends can be replaced at any time. One database serves [one session](docs/protocol.md#sessions). A second `run` refuses to start, because it would repeat completed actions. With `--journal FILE` the runtime records its input, and `mz-workflows replay FILE` [repeats the session](docs/protocol.md#one-ordered-input) without a database. All workers share [one ordering stream and one dispatch stream](docs/protocol.md#worker-concurrency). Application input views may already contain rows.
 
-Workers never connect to Materialize. The installer, runtime and any trusted application writer need database access. The worker dials `ws://127.0.0.1:8888/connect` and must have the fingerprint of the installed artifact, which `build` prints. Doc comments are not part of the artifact, except the text an agent's model reads: tool docstrings and the output schema. Use a trusted local worker. The protocol verifies references to supplied values. It cannot prove arbitrary Python is deterministic. Row fetches resume the current stack. New snapshots can run a function again. Keep workflow bodies and computes free of I/O, ambient state and side effects. Only action and observation handlers contact providers. Bind all compute inputs explicitly.
+Workers never connect to Materialize. The installer, runtime and any trusted application writer need database access. The worker dials `ws://127.0.0.1:8888/connect` and must have the fingerprint of an installed or deployed artifact, which `build` prints. Doc comments are not part of the artifact, except the text an agent's model reads: tool docstrings and the output schema. Use a trusted local worker. The protocol verifies references to supplied values. It cannot prove arbitrary Python is deterministic. Row fetches resume the current stack. New snapshots can run a function again. Keep workflow bodies and computes free of I/O, ambient state and side effects. Only action and observation handlers contact providers. Bind all compute inputs explicitly.
 
 ```sql
 SELECT workflow, row_key, value FROM mw.workflow_outputs;
@@ -828,6 +864,40 @@ Invalidation immediately retracts the current return. For reporting during repai
 Duplicate keys block the affected key. A null key blocks the projection. Supply `readiness="schema.coverage"` when empty data could indicate a backfill or outage. That view must contain exactly one row with `ready = true` before the engine can rely on presence or absence. Without this optional check the projection is assumed complete.
 
 To reclaim superseded output mirror rows, run `uv run mz-workflows maintain --limit 128`. Run **one maintainer per installation**. It retires up to that many rows in each batch until none are left. With `enable_repeat_row` enabled, the command writes exact negative copies of the retired rows. Otherwise it deletes them by key and epoch. Only the local setup script changes this system flag. Keep the database for the lifetime of its commitments and seals.
+
+### Deploy new code
+
+Leave the runtime running. It keeps receipts and holds in memory, and new code takes over in place.
+
+```sh
+uv run mz-workflows-sdk build my_app:app --out app-2.pb
+uv run mz-workflows deploy app-2.pb          # prints the fingerprint, and changes nothing yet
+uv run mz-workflows-sdk serve my_app:app     # a worker with the new code, beside the old one
+uv run mz-workflows activate <fingerprint>   # waits for that worker, then switches
+```
+
+Then stop the old workers. To go back, activate the old fingerprint while one of its workers runs. `SELECT * FROM mw.builds` lists every build, whether it is active and how many workers it has.
+
+The switch happens for all rows at one moment. From then on only workers of the active build get jobs.
+
+| At that moment | What happens |
+| --- | --- |
+| A live output | It runs again on the new code. If a step gives the same answer, the steps that use it do not run |
+| A final decision, a completed commit, a frozen answer | It stands |
+| A decision that the old code is still computing | It does not count, and the new code decides |
+| An action or observation that is on its way | It finishes under its operation ID and is not sent again |
+| A hold | It stays if the new code asks for the same target. Otherwise it is updated or undone |
+| A row that has failed | It runs again, because the new code may have the fix |
+
+**The code can change freely. What the old code left behind must keep its meaning.** `deploy` refuses a build that changes the target, receipt or key of an action, the result type of a compute or a decision, the types of an observable with the same `version=`, or a view. It names each problem, and usually another name for the action or function is the answer. Making an action idempotent also needs another name, because calls from before may not have had an ID. A new view needs a new installation.
+
+`activate` refuses if the build has no worker. It also refuses if an open hold or an unknown outcome belongs to an action that the new build cannot undo or look up. `--force` skips both checks. The runtime then lists operations that nobody can end in `mw.failures` or `mw.unknown_outcomes`.
+
+You can go back to any earlier build, with one exception. If a later build stopped declaring an action idempotent, `activate` refuses the earlier one even with `--force`, because it could send a call again that had no ID.
+
+**Change the build with every change of the code.** Each worker sends a hash of the files that define its handlers. The runtime turns away a worker with the build of another one and other code. The hash misses other modules that your handlers import. To cover those pass your commit or image ID with `serve --code`.
+
+Every live output runs again after an activation, so activate when the providers and workers can take that load. Observations keep their answers.
 
 The [protocol](docs/protocol.md) explains the transaction boundaries and current limits. See [PLAN.md](PLAN.md) for tests and measurements.
 

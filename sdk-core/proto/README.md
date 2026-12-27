@@ -40,6 +40,8 @@ Send all `frames` in order, then act on `transfer`.
 | `Rejected` | Raise an error where the input came from | Whatever was valid before |
 | `Closed` | Unwind all callbacks and close the session | None |
 
+`introduce` is valid before the first `frame`. Its output has a `Hello` with the language and a digest of the code of this worker. Send it instead of the one from `open`. Give equal code an equal digest in every process, and leave it empty if you cannot tell.
+
 `abort` is valid in every state before `Closed`. A step after `Closed` returns the same `Closed` without frames.
 
 In this trace `support` asks `quote` the same question twice.
@@ -79,7 +81,7 @@ The core emits the final proposal. The runtime owns settlement and the ledger.
 ## Errors
 
 - **`Rejected` changes nothing.** The error goes to the code that made the request, which can catch it. After `CODE_STOPPED` the host unwinds that code again. If the error leaves the callback, the host sends `abort`.
-- **An unexpected workflow or policy exception ends the session.** The host sends `abort` with `REASON_HOST_FAILED` first and unwinds afterwards, so cleanup cannot ask for more work. Exception names, messages and stack traces stay in the host.
+- **An unexpected workflow or policy exception ends its call.** When the callback has ended, the host sends `fail` with its token and a `reason`. The core reports it to the runtime and unwinds the callers. The reason is public, so it holds the type of the exception and its place in the code. The message can hold secrets and stays in the log of the host.
 - **An error during `Unwind` does not count.** The suspension came first, so the host logs the error and sends `unwound`.
 - **Cancellation sends nothing.** The host waits for an active `step` to return and then sends `abort` with `REASON_CANCELLED`. A late completion gets `Closed`.
 - **Other failures of an open job** can put a last failure frame into the output with `Closed`. The host tries to send it.

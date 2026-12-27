@@ -10,6 +10,8 @@ while user code runs or the worker waits.
 """
 
 import logging
+import os
+import traceback
 from collections.abc import Callable, Sequence
 
 from mz_workflows.sdk.export import Bindings
@@ -43,19 +45,32 @@ class Rejected(ProtocolError):
         self.code = rejected.code
 
 
+def blame(error: Exception) -> str:
+    """The type of an error and the line that raised it. The message can hold data, so only the log has it."""
+    frames = traceback.extract_tb(error.__traceback__)
+    # Name the user's own line, even if the error comes from a library below it.
+    own = [f for f in frames if not any(part in f.filename for part in ("mz_workflows", "site-packages"))]
+    where = (own or frames)[-1:]
+    at = "".join(f" at {os.path.basename(f.filename)}:{f.lineno} in {f.name}" for f in where)
+    return type(error).__name__ + at
+
+
 class Driver:
-    """One session, which runs one job at a time.
+    """One session, which runs one job at a time. code identifies what the worker runs.
 
     User code runs in a greenlet, so that a plain ctx.read can wait. `switch` hands frames to the worker
     and says whether the core waits for a reply, which it then returns.
+
+    An error of the user's code goes to the engine as a failure of that call. With rethrow it ends the
+    session and goes to the caller, which is a test in the same process.
     """
 
-    def __init__(self, app: Bindings):
+    def __init__(self, app: Bindings, *, code: str = "", rethrow: bool = False):
         session, raw = _native.open(app.artifact)
         opened = pb.Output.FromString(raw)
         if session is None:
             raise ProtocolError(opened.closed.message)
-        self.app, self.session = app, session
+        self.app, self.session, self.rethrow = app, session, rethrow
         self.hello: list[bytes] = list(opened.frames)
         self.switch: Callable[[Sequence[bytes], bool], str | bytes | None]
         # The calls that were told to unwind and have not ended yet.
@@ -64,6 +79,9 @@ class Driver:
         self.closed: str | None = None
         # What the core has to tell the runtime about that.
         self.last: list[bytes] = []
+        if code:
+            who = pb.Introduce(language="python", code=code)
+            self.hello = list(self.step(pb.Input(introduce=who))[0])
 
     def step(self, operation: pb.Input) -> Step:
         """Give the core one input, and return its frames and transfer. It raises unless the core goes on."""
@@ -111,14 +129,21 @@ class Driver:
     def _evaluate(self, run: pb.RunPolicy) -> Step:
         """Run a policy on a fresh decoding, so that it sees its arguments as the runtime does.
 
-        The core waits for the rules, so nothing can go on after a policy that fails.
+        The core waits for the rules. If the policy fails, so does the call that needs them.
         """
         try:
             rules = self._rules(run)
             result = pb.PolicyResult(token=run.token, rules=rules.SerializeToString(deterministic=True))
             return self.step(pb.Input(policy_result=result))
+        except Exception as error:
+            if self.closed is not None or self.rethrow:
+                self.fail(error, f"the rules of {run.name} failed")
+                raise
+            log.exception("The rules of %s failed", run.name)
+            reason = f"the rules of {run.name} raised {blame(error)}"
+            return self.step(pb.Input(fail=pb.Fail(token=run.token, reason=reason)))
         except BaseException as error:
-            self.fail(error, f"the rules of {run.name} failed")
+            self.fail(error, f"the rules of {run.name} were interrupted")
             raise
 
     def _rules(self, run: pb.RunPolicy) -> Rules:

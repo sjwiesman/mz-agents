@@ -52,6 +52,7 @@ export type End =
   | { readonly outcome: "result"; readonly result: string }
   | { readonly outcome: "final"; readonly final: Final }
   | { readonly outcome: "deadlineMs"; readonly deadlineMs: Int64 }
+  | { readonly outcome: "failure"; readonly failure: string }
   | { readonly outcome: "suspended" | "paused" | "step" | "gap" };
 
 export type Fact =

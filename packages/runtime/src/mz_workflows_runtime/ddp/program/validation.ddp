@@ -65,7 +65,8 @@ let future_use = consumed_sites | filter((_, u : UseSite) -> (u.position, u.decl
 -- A suspension ends a call without an answer. A timer asks to run again
 -- at a deadline. A gap means the worker reached its work limit. A step
 -- waits for the engine to freeze a child's answer permanently. A pause waits
--- for somebody to settle an unknown outcome that the call read.
+-- for somebody to settle an unknown outcome that the call read. A failure is
+-- an error that the code raised.
 --
 --   awaits          call -> () once per pending group
 --   child_stops     call -> () for an empty result
@@ -80,7 +81,7 @@ let blocked_sites = (read_sites(k, (p, _, _, _, 1)) |- (k, p))
 let continued = blocked_sites | join(terminals, (k, (p, (_, e : EndSite))) -> (k, (p, e.size)))
     | filter((_, (p, n)) -> ((p, 1) add, n) ne) | map(((t, _), _) -> (t, ()));
 
--- Account for each empty result exactly once. A timer, gap or step can
+-- Account for each empty result exactly once. A timer, gap, step or failure can
 -- also explain it. A call with a value must have no suspension reason.
 -- Two missing members of the same wait count once through check_waits.
 --
@@ -90,9 +91,10 @@ let continued = blocked_sites | join(terminals, (k, (p, (_, e : EndSite))) -> (k
 --   short_stream_result empty result with zero or several reasons
 --   unexpected_result   value returned despite a suspension
 let pauses = terminals(k, (_, (_, _, _, 2))) |- (k, ());
-let suspensions = awaits + (blocked_sites | map((k, _) -> (k, ())))
+let raises = terminals | filter((_, (_, e : EndSite)) -> (e.node.failure len, 0) gt) | map((k, _) -> (k, ()));
+let suspensions = awaits + raises + (blocked_sites | map((k, _) -> (k, ())))
     + (terminals | filter((_, (_, e : EndSite)) -> (e.node.deadline, 0) gt) | map((k, _) -> (k, ())))
-    + (terminals(k, (_, (_, (_, _, 1), _, _))) |- (k, ()))
+    + (terminals(k, (_, (_, (_, _, 1, _), _, _))) |- (k, ()))
     + (terminals(k, (_, (_, _, _, 1))) |- (k, ())) + pauses;
 let suspend_counts = suspensions | count;
 let short_stream_result = child_stops((t, h), _) * !suspend_counts((t, h), 1) |- (t, ());
@@ -118,18 +120,19 @@ let unknown_read = read_again((t, h), (_, p)) * !pinned_reads((t, h), (p, _, _, 
 
 -- 6. A saga can undo actions it obtained before a failure. Intake
 -- records those acquisitions only if the whole reply passes validation. A
--- pause on an unknown outcome explains an unfinished unwind like a wait does.
+-- pause on an unknown outcome and a failure explain an unfinished unwind like
+-- a wait does.
 let saga_check = call check_saga {
     terminals = terminals, sagas = sagas, effects_at = effects_at, uses_at = uses_at,
-    reversals = reversals, inverses = inverses, awaits = awaits + pauses
+    reversals = reversals, inverses = inverses, awaits = awaits + pauses + raises
 };
 let saga_earned = saga_check::saga_earned;
 
 -- 7. Return one verdict per ticket.
 --
 -- Only a complete attempt without a counterexample supplies an owner and
--- question to intake. The pump sees invalid separately. Rejection still
--- clears the provisional inbox and releases the assignment.
+-- question to intake. Rejection still clears the provisional inbox and releases
+-- the assignment. failures.ddp counts it like a lost worker.
 --
 --   invalid_stream    rejected ticket -> ()
 --   accepted_stream   surviving ticket -> (assigned owner, question)
@@ -144,5 +147,5 @@ let accepted_stream = assignments(t, job) * !invalid_stream(t, _) |- (t, job);
 -- Place in the program
 --   intake       supplies finishes, call occurrences and their ordered sites
 --   deployment   supplies saga and inverse registrations
---   invalid      reports rejected tickets on the pump tail
+--   invalid      reports rejected tickets on a tail, for the log
 --   intake       uses accepted_stream to select evidence for the resolver

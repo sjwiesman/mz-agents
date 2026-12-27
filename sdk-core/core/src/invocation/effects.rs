@@ -102,7 +102,7 @@ impl Group {
 /// A policy that runs for the call on top of the stack, and the request that needs its rules.
 pub(super) struct Policy {
     pub token: i64,
-    then: Then,
+    pub then: Then,
 }
 
 pub(super) enum Then {

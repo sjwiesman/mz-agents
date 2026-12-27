@@ -24,5 +24,19 @@
   ["final_names", "admit", []],
   ["final_names", "screen", []],
   ["pages", "screen", 32],
-  ["nonce", [], ["$nonce", "a rule failed: "]]
+  ["leases", "", 30000],
+  ["leases", "available", 30000],
+  ["leases", "charge", 30000],
+  ["leases", "charge$compensate", 30000],
+  ["leases", "model", 125000],
+  ["leases", "purchase", 30000],
+  ["leases", "reserve", 30000],
+  ["nonce", [], ["$nonce", "a rule failed: "]],
+  ["active", [], "7b8b488728d8ecd762d24f690ae87b111333c53af1aa2ab88a0bc1f9ee9d68be"],
+  ["tracked", "@code", []],
+  ["rows", ["@code", "admit"], "7b8b488728d8ecd762d24f690ae87b111333c53af1aa2ab88a0bc1f9ee9d68be"],
+  ["rows", ["@code", "fulfill"], "7b8b488728d8ecd762d24f690ae87b111333c53af1aa2ab88a0bc1f9ee9d68be"],
+  ["rows", ["@code", "quote"], "7b8b488728d8ecd762d24f690ae87b111333c53af1aa2ab88a0bc1f9ee9d68be"],
+  ["rows", ["@code", "screen"], "7b8b488728d8ecd762d24f690ae87b111333c53af1aa2ab88a0bc1f9ee9d68be"],
+  ["rows", ["@code", "sell"], "7b8b488728d8ecd762d24f690ae87b111333c53af1aa2ab88a0bc1f9ee9d68be"]
 ]

@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from itertools import count
 from pathlib import Path
 
-from .codec import Change, Term, Update, term, updates
+from .codec import Change, Term, Update, order, term, updates
 
 ROOT = Path(__file__).parent
 
@@ -35,7 +35,9 @@ class Tail:
             if row.time <= epoch:
                 net[row.time, row.key, row.value] += row.diff
         self.pending[:] = [r for r in self.pending if r.time > epoch]
-        return [Update(k, v, d, t) for (t, k, v), d in net.items() if d]
+        # They also interleave in any order. Sort, so that the number of workers changes nothing.
+        rows = [Update(k, v, d, t) for (t, k, v), d in net.items() if d]
+        return sorted(rows, key=lambda r: (r.time, order(r.key), order(r.value), r.diff))
 
 
 class Server:
@@ -109,7 +111,7 @@ class Server:
         return commands
 
     async def stage(self, rows: Iterable[Change]):
-        """The pump can stream facts without advancing the source frontier."""
+        """The engine can stream facts without advancing the source frontier."""
         time = self.epoch + 1
         edits = (change for name, row in rows for change in pulse(name, row.key, row.value, time))
         await self.request("\n".join([*self.feed(edits, time), "shut"]))
@@ -138,6 +140,11 @@ async def point(db: Server, name: str, epoch: int, key: Term) -> Term | None:
     if len(rows) != 1 or rows[0].key != key or rows[0].diff != 1:
         raise ServerError(f"ambiguous {name} lookup")
     return rows[0].value
+
+
+async def points(db: Server, name: str, epoch: int, keys: Iterable[Term]) -> list[Term | None]:
+    """Several answers in the order of the keys. The requests share one round trip."""
+    return await asyncio.gather(*(point(db, name, epoch, key) for key in keys))
 
 
 def pulse(channel: str, key: Term, value: Term, epoch: int) -> Iterator[Change]:

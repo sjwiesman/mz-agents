@@ -29,6 +29,17 @@ def term(value: Term) -> str:
             raise ValueError(f"not a DDIR term: {value!r}")
 
 
+def order(value: Term) -> tuple:
+    """A sort key for terms of any shape. Integers come before text, and text before tuples."""
+    match value:
+        case int():
+            return 0, value
+        case str():
+            return 1, value
+        case _:
+            return 2, tuple(map(order, value))
+
+
 # What a record holds, field by field. A range is an integer within bounds, such as a flag.
 type Shape = type[int] | type[str] | range | tuple[Shape, ...]
 
@@ -49,7 +60,7 @@ def _fits(shape: Shape, value: Any) -> bool:
 
 
 # A positive diff adds copies and a negative diff retracts them. On input, time zero asks the
-# pump to use the epoch being assembled.
+# engine to use the epoch being assembled.
 @dataclass(frozen=True)
 class Update:
     key: Term
@@ -134,7 +145,7 @@ class Image:
 def updates(payload: bytes) -> Iterator[Update]:
     image = Image(payload)
     rows, lanes, ks, vs = image.take(4)
-    # A peek can omit time. A tail carries one scalar epoch per change. The pump cannot order
+    # A peek can omit time. A tail carries one scalar epoch per change. The engine cannot order
     # changes with more than one time coordinate.
     if lanes not in (0, 1):
         raise ValueError("expected scalar time")

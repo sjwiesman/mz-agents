@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 
 use super::contracts::{function::Kind, r#type::Kind as Shape};
-use super::effects::{ORDER, answer_policy, commit, of, record, schema, shipping, take, text};
+use super::effects::{
+    ORDER, answer_policy, commit, fail, of, record, schema, shipping, take, text,
+};
 use super::proto::mz_workflows::host::{Clock, Decide, Pause, Review, RunPolicy, Sleep};
 use super::proto::mz_workflows_contracts::protocol::{Final, Until};
 use super::rejected::Code::{InactiveToken, InvalidInput, NotGranted, Stopped, UnexpectedInput};
@@ -254,6 +256,14 @@ fn the_policy_of_a_decision_ends_the_job() {
         answer_policy(2, &Default::default()),
         last(1, Outcome::Final(made)),
     );
+
+    // The callback has returned, so it cannot unwind if the policy raises an error.
+    let mut host = start("ruled", ROW);
+    host.step(Operation::Decide(Decide {
+        otherwise: Some("\"late\"".into()),
+        ..proposal("\"paid\"")
+    }));
+    host.idle(fail(2, "rules"), last(1, Outcome::Failure("rules".into())));
 }
 
 #[test]

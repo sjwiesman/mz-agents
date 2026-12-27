@@ -34,7 +34,7 @@ URL = os.environ.get("MZ_URL", "postgresql://materialize@localhost:16875/materia
 RUNTIME = [sys.executable, "-I", "-m", "mz_workflows_runtime.cli"]
 ABSENT = ["mz_workflows", "mz_workflows_host", "greenlet", "pydantic", "examples", "tests"]
 CHECKOUT = Path(__file__).resolve().parents[3]
-VERSION = 5
+VERSION = 6
 
 TEXT = schema.Type(text=schema.Text())
 INTEGER = schema.Type(integer=schema.Integer())
@@ -78,6 +78,7 @@ OUTPUT = "SELECT row_key, value FROM mw.workflow_outputs ORDER BY row_key"
 HISTORY = "SELECT owner, action, subkey, result, status FROM mw.operation_history"
 POOLS = "SELECT pool, pool_key, pool_limit, used FROM mw.pool_balances"
 WAITING = "SELECT row_key, action, reason, name, needs, available FROM mw.waiting_requests"
+FAILURES = "SELECT row_key, kind, reason FROM mw.failures"
 
 
 def check_environment():
@@ -110,10 +111,10 @@ def installation(artifact: Path) -> Generator[tuple[psycopg.Connection, str]]:
 
 
 @asynccontextmanager
-async def running(url: str, stderr: int | None = None):
+async def running(url: str):
     """The runtime in a process of its own. It gets a database URL and nothing about the application."""
     process = await asyncio.create_subprocess_exec(
-        *RUNTIME, "run", "--port", "0", "--url", url, stdout=asyncio.subprocess.PIPE, stderr=stderr
+        *RUNTIME, "run", "--port", "0", "--url", url, stdout=asyncio.subprocess.PIPE
     )
     try:
         assert process.stdout
@@ -222,18 +223,30 @@ async def check_outputs(artifact: Path):
     assert calls == [("ship:A", "book", "West", '"West"')]
 
 
-async def check_rejected(artifact: Path, fault: str, error: str):
-    """Bad evidence stops the runtime before it publishes anything or calls the provider."""
+async def check_rejected(artifact: Path, fault: str, reason: str):
+    """Bad evidence is never published. The runtime goes on, and an honest worker does the job."""
     calls: list[tuple[str, ...]] = []
     with installation(artifact) as (db, url):
-        async with asyncio.timeout(60), running(url, asyncio.subprocess.PIPE) as (address, process):
-            try:
-                await serve(address, calls, fault)
-            except ConnectionClosed:
-                pass
-            _, stderr = await process.communicate()
-        assert process.returncode and error in stderr.decode(), (fault, process.returncode, stderr.decode())
-        assert db.execute(OUTPUT).fetchall() == db.execute(HISTORY).fetchall() == calls == []
+        async with asyncio.timeout(90), running(url) as (address, _):
+            if fault == "forged result":
+                # Only the dataflow can tell. It lets workers try three times and then gives up on the row.
+                async with asyncio.TaskGroup() as group:
+                    worker = group.create_task(serve(address, calls, fault))
+                    await expect(db, FAILURES, [("A", "lost", reason)])
+                    worker.cancel()
+                db.execute("INSERT INTO mw.retries SELECT workflow, row_key FROM mw.failures")
+            else:
+                try:
+                    await serve(address, calls, fault)
+                except ConnectionClosed as closed:
+                    assert closed.rcvd and (closed.rcvd.code, closed.rcvd.reason) == (1008, reason), closed
+            assert db.execute(OUTPUT).fetchall() == db.execute(HISTORY).fetchall() == calls == []
+            async with asyncio.TaskGroup() as group:
+                worker = group.create_task(serve(address, calls))
+                await expect(db, OUTPUT, [("A", "truck-1/12")])
+                await expect(db, FAILURES, [])
+                worker.cancel()
+    assert calls == [("ship:A", "book", "West", '"West"')]
 
 
 def main():
@@ -242,9 +255,9 @@ def main():
         artifact = Path(directory) / "app.pb"
         artifact.write_bytes(ARTIFACT)
         asyncio.run(check_outputs(artifact))
-        # The relay sees the gap. Only DDIR can tell that the result ignores a pending receipt.
+        # The relay sees the gap. Only DDIR can tell that the receipt in the result is made up.
         asyncio.run(check_rejected(artifact, "skipped fact", "invalid fact sequence"))
-        asyncio.run(check_rejected(artifact, "forged result", "invalid invocation facts"))
+        asyncio.run(check_rejected(artifact, "forged result", "the reply contradicts itself"))
     print("standalone conformance: ok")
 
 

@@ -12,8 +12,8 @@ from mz_workflows.sdk.app import encode
 from mz_workflows.sdk.worker import evaluate
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError
-from mz_workflows_runtime.deployment import load
 from mz_workflows_runtime.evidence import final_values
+from mz_workflows_runtime.registry import load
 from tests.protocol.relay import terminal
 from tests.rules import policy
 

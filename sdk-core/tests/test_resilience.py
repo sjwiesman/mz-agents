@@ -251,7 +251,8 @@ class Walk:
         elif frame.HasField("finish"):
             assert frame.finish.count == self.facts
         else:
-            assert frame.WhichOneof("message") in ("outcome", "failure")
+            allowed = ("outcome", "failure") if self.last_token else ("hello",)
+            assert frame.WhichOneof("message") in allowed
 
     def refuse(self, message: Any) -> None:
         output = self.send(message)
@@ -265,6 +266,8 @@ class Walk:
             lambda: rng.choice((b"", b"\xff", b"\x0a\x05a", b"\xfa\x3f\x00")),
             lambda: self.operation(self.any_operation(), self.stale_token()),
         ]
+        if self.last_token:
+            choices.append(self.introduction)
         if self.turn not in ("idle", "await_reply"):
             choices.append(lambda: self.receive(invoke=pb.Invoke(owner="total:A", fn="total", args="{}")))
         if self.turn in RUNNING:
@@ -272,7 +275,9 @@ class Walk:
             choices += [lambda: self.operation(rng.choice(wrong), self.token), self.foreign_handle]
         elif self.turn in ("unwind", "policy", "provider"):
             own = {"unwind": "unwound", "policy": "policy_result", "provider": "provider_result"}[self.turn]
-            choices.append(lambda: self.operation(self.any_operation(but=own), self.token))
+            # The rules of a policy can raise an error, like the code of a function.
+            also = "fail" if self.turn == "policy" else ""
+            choices.append(lambda: self.operation(self.any_operation(own, also), self.token))
         return rng.choice(choices)()
 
     def stale_token(self) -> int:
@@ -300,21 +305,30 @@ class Walk:
     # Inputs that fit the state
 
     def valid(self) -> Any:
+        rng = self.rng
         match self.turn:
+            case "idle" if not self.last_token and rng.random() < 0.3:
+                return self.introduction()
             case "idle":
                 return self.assignment()
             case "await_reply":
                 return self.reply()
             case "unwind":
                 return self.operation("unwound", self.token)
+            case "policy" if rng.random() < 0.1:
+                return self.operation("fail", self.token)
             case "policy" | "provider":
                 return self.operation(f"{self.turn}_result", self.token)
             case _:
-                return self.operation(self.any_operation(but="unwound"), self.token)
+                return self.operation(self.any_operation("unwound"), self.token)
 
     def receive(self, **message: Any) -> Any:
         assignment = pb.AssignmentId(slot=1, epoch=self.epoch)
         return self.host.Input(frame=pb.Frame(assignment=assignment, **message).SerializeToString())
+
+    def introduction(self) -> Any:
+        """Valid until the first assignment, and any number of times."""
+        return self.host.Input(introduce=dict(language=self.rng.choice(("", "python")), code="c"))
 
     def assignment(self) -> Any:
         rng = self.rng
@@ -355,11 +369,11 @@ class Walk:
         known = [pb.Answer(result=RECEIPT, acquired=True)] * 5
         return self.rng.choice([*known, pb.Answer(refusal="full"), pb.Answer(unknown="lost"), pb.Answer()])
 
-    def any_operation(self, but: str = "") -> str:
+    def any_operation(self, *but: str) -> str:
         """Only a sender with control may use one, and the function may still lack the grant."""
-        names = "read call declare declare observe wait wait inspect compensate compensate complete pause"
+        names = "read call declare declare observe wait wait inspect compensate compensate complete pause fail"
         names += " clock sleep decide enter_tool leave_tool unwound"
-        return self.rng.choice([name for name in names.split() if name != but])
+        return self.rng.choice([name for name in names.split() if name not in but])
 
     def operation(self, name: str, token: int) -> Any:
         rng = self.rng
@@ -384,6 +398,8 @@ class Walk:
                 fields = dict(handle=rng.choice(mine))
             case "complete":
                 fields = dict(result=rng.choice(("4", RECEIPT, "null")))
+            case "fail":
+                fields = dict(reason=rng.choice(("KeyError", "")))
             case "sleep":
                 fields = dict(deadline_ms=rng.choice((0, self.epoch, 10**9)))
             case "decide":

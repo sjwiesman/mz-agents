@@ -8,12 +8,16 @@ from typing import ClassVar as _ClassVar, Optional as _Optional, Union as _Union
 DESCRIPTOR: _descriptor.FileDescriptor
 
 class Hello(_message.Message):
-    __slots__ = ("manifest", "version")
+    __slots__ = ("manifest", "version", "language", "code")
     MANIFEST_FIELD_NUMBER: _ClassVar[int]
     VERSION_FIELD_NUMBER: _ClassVar[int]
+    LANGUAGE_FIELD_NUMBER: _ClassVar[int]
+    CODE_FIELD_NUMBER: _ClassVar[int]
     manifest: str
     version: int
-    def __init__(self, manifest: _Optional[str] = ..., version: _Optional[int] = ...) -> None: ...
+    language: str
+    code: str
+    def __init__(self, manifest: _Optional[str] = ..., version: _Optional[int] = ..., language: _Optional[str] = ..., code: _Optional[str] = ...) -> None: ...
 
 class AssignmentId(_message.Message):
     __slots__ = ("slot", "epoch")
@@ -199,7 +203,7 @@ class Final(_message.Message):
     def __init__(self, result: _Optional[str] = ..., otherwise: _Optional[str] = ..., pending: _Optional[_Union[Until, _Mapping]] = ..., deadline_ms: _Optional[int] = ..., rules: _Optional[_Union[_rules_pb2.Rules, _Mapping]] = ...) -> None: ...
 
 class End(_message.Message):
-    __slots__ = ("result", "suspended", "deadline_ms", "step", "gap", "final", "paused")
+    __slots__ = ("result", "suspended", "deadline_ms", "step", "gap", "final", "paused", "failure")
     RESULT_FIELD_NUMBER: _ClassVar[int]
     SUSPENDED_FIELD_NUMBER: _ClassVar[int]
     DEADLINE_MS_FIELD_NUMBER: _ClassVar[int]
@@ -207,6 +211,7 @@ class End(_message.Message):
     GAP_FIELD_NUMBER: _ClassVar[int]
     FINAL_FIELD_NUMBER: _ClassVar[int]
     PAUSED_FIELD_NUMBER: _ClassVar[int]
+    FAILURE_FIELD_NUMBER: _ClassVar[int]
     result: str
     suspended: bool
     deadline_ms: int
@@ -214,7 +219,8 @@ class End(_message.Message):
     gap: bool
     final: Final
     paused: bool
-    def __init__(self, result: _Optional[str] = ..., suspended: _Optional[bool] = ..., deadline_ms: _Optional[int] = ..., step: _Optional[bool] = ..., gap: _Optional[bool] = ..., final: _Optional[_Union[Final, _Mapping]] = ..., paused: _Optional[bool] = ...) -> None: ...
+    failure: str
+    def __init__(self, result: _Optional[str] = ..., suspended: _Optional[bool] = ..., deadline_ms: _Optional[int] = ..., step: _Optional[bool] = ..., gap: _Optional[bool] = ..., final: _Optional[_Union[Final, _Mapping]] = ..., paused: _Optional[bool] = ..., failure: _Optional[str] = ...) -> None: ...
 
 class Fact(_message.Message):
     __slots__ = ("declare", "fetch", "lookup", "repeat", "end", "reread", "compensate")

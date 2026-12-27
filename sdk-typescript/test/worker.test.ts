@@ -224,6 +224,7 @@ type End =
   | { readonly outcome: "result"; readonly result: string }
   | { readonly outcome: "deadlineMs"; readonly deadlineMs: string }
   | { readonly outcome: "final"; readonly final: Final }
+  | { readonly outcome: "failure"; readonly failure: string }
   | { readonly outcome: "suspended" }
   | { readonly outcome: "gap" }
   | { readonly outcome: "paused" };
@@ -235,7 +236,7 @@ type Outcome =
   | { readonly status: "unknown"; readonly unknown: string };
 
 type SentFrame =
-  | { readonly message: "hello"; readonly hello: { readonly manifest: string } }
+  | { readonly message: "hello"; readonly hello: { readonly manifest: string; readonly language: string; readonly code?: string } }
   | { readonly message: "batch"; readonly batch: { readonly first: string; readonly facts: readonly Fact[] } }
   | { readonly message: "finish" }
   | { readonly message: "failure"; readonly failure: string }
@@ -382,8 +383,13 @@ async function runToClose(
 }
 
 /** Run a worker that has to fail and tell the runtime, and return the error. */
-async function runToFailure(definition: Application, app: Bindings, peer: Peer): Promise<unknown> {
-  const error = await run(definition, app, peer);
+async function runToFailure(
+  definition: Application,
+  app: Bindings,
+  peer: Peer,
+  options?: WorkerOptions,
+): Promise<unknown> {
+  const error = await run(definition, app, peer, options);
   assert.ok(!peer.closed.aborted, "the worker did not fail by itself before the connection closed");
   assert.equal(peer.sent.at(-1)?.message, "failure");
   return error;
@@ -510,7 +516,20 @@ test("a caught unwinding still ends the job, and a later job starts from the top
   assert.deepEqual(peer.declarations(), []);
 });
 
-test("an error ends the session, and cleanup cannot ask for more", async (t) => {
+test("an error ends its call, and the worker goes on with the next job", async (t) => {
+  silenceLog(t);
+  const app = shippingWith({ quote: throwing(new TypeError("secret")) });
+  const peer = new Peer(invoke("ship"), missing, invoke("ship"), missing);
+  await runToClose(shipping, app, peer);
+  assert.deepEqual(peer.ends(), ["failure", "suspended", "failure", "suspended"]);
+  // The engine learns what and where, and the message stays here.
+  const reasons = peer.facts().flatMap((fact) => (fact.site === "end" ? [fact.end] : []));
+  const failed = reasons.find((end) => end.outcome === "failure");
+  assert.match(failed?.outcome === "failure" ? failed.failure : "", /^TypeError at worker\.test\.js:\d+$/);
+  assert.ok(!peer.leaked("secret"));
+});
+
+test("a test gets the error itself, and cleanup cannot ask for more", async (t) => {
   silenceLog(t);
   const failure = new Error("secret");
   const late = Promise.withResolvers<unknown>();
@@ -525,27 +544,27 @@ test("an error ends the session, and cleanup cannot ask for more", async (t) => 
     },
   });
   const peer = new Peer(invoke("ship"), missing);
-  assert.equal(await runToFailure(shipping, app, peer), failure);
+  assert.equal(await runToFailure(shipping, app, peer, { rethrow: true }), failure);
   assert.ok((await late.promise) instanceof Error);
   assert.deepEqual(peer.declarations(), []);
   assert.deepEqual(peer.ends(), []);
   assert.ok(!peer.leaked("secret"));
 });
 
-test("a policy that fails ends the session before the declaration", async (t) => {
+test("a policy that fails ends its call before the declaration", async (t) => {
   silenceLog(t);
-  const failure = new Error("secret");
   const rules = () => {
-    throw failure;
+    throw new Error("secret");
   };
   const peer = new Peer(invoke("ship"), missing, noRow);
   const app = shippingWith({ book: { ...shippingCode.book, rules } });
-  assert.equal(await runToFailure(shipping, app, peer), failure);
+  await runToClose(shipping, app, peer);
+  assert.deepEqual(peer.ends(), ["0", "failure"]);
   assert.deepEqual(peer.declarations(), []);
   assert.ok(!peer.leaked("secret"));
 });
 
-test("a value that does not fit its type ends the session", async (t) => {
+test("a value that does not fit its type ends its call", async (t) => {
   silenceLog(t);
   // The compiler accepts all of these.
   const noted = { ...order, note: "fragile" };
@@ -559,9 +578,9 @@ test("a value that does not fit its type ends the session", async (t) => {
     ["a row with text for a number", shippingWith(), new Peer(invoke("ship"), missing, row('{"price":"4"}'))],
   ];
   for (const [what, app, peer] of cases) {
-    assert.ok((await runToFailure(shipping, app, peer)) instanceof Error, what);
+    await runToClose(shipping, app, peer);
     assert.deepEqual(peer.declarations(), [], what);
-    assert.deepEqual(peer.ends(), [], what);
+    assert.equal(peer.ends()[0], "failure", what);
   }
 });
 
@@ -1011,4 +1030,32 @@ test("serve checks the code and the artifact before it connects", async (t) => {
     });
   }
   assert.equal(server.connections, 0);
+});
+
+test("a worker names its code, and other code has another name", async () => {
+  const code = async (app: Bindings, options?: WorkerOptions): Promise<string> => {
+    const peer = new Peer();
+    await runToClose(shipping, app, peer, options);
+    const [hello] = peer.sent;
+    assert.ok(hello?.message === "hello");
+    assert.equal(hello.hello.language, "typescript");
+    return hello.hello.code ?? "";
+  };
+  const usual = await code(shippingWith());
+  assert.match(usual, /^[0-9a-f]{32}$/);
+  assert.equal(await code(shippingWith()), usual);
+  assert.notEqual(await code(shippingWith({ quote: async () => 7 })), usual);
+  // The methods of an instance are on its class.
+  class Booking {
+    rules = shippingCode.book.rules;
+    lookup = shippingCode.book.lookup;
+    apply(): string {
+      return "truck";
+    }
+  }
+  const instance = await code(shippingWith({ book: new Booking() }));
+  assert.notEqual(instance, usual);
+  assert.equal(await code(shippingWith({ book: new Booking() })), instance);
+  assert.equal(await code(shippingWith(), { code: "9c2e" }), "9c2e");
+  assert.equal(await code(shippingWith(), { code: "" }), "");
 });

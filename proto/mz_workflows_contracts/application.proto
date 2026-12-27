@@ -86,6 +86,8 @@ message Provider {
   // The wait before each lookup. Zero if there is no lookup handler.
   int64 lookup_ms = 6;
   RuleSettings rules = 7;
+  // The service recognizes an operation that it has seen, so an unknown one may be sent again.
+  bool idempotent = 8;
 }
 // The runtime carries this out itself. The receipt is the target.
 message Allocation {

@@ -140,7 +140,8 @@ let consumers = questions(row, slot) * producers(row, producer) |- (producer, sl
 
 -- A timer becomes a reason to run at its deadline, including equality.
 -- Replacing the node early retracts its future wake. A gap marks work the
--- worker could not finish within its execution budget.
+-- worker could not finish within its execution budget. A call that raised an
+-- error is no reason to run. It becomes one when somebody asks for a retry.
 let timers = graph | filter((_, node : Node) -> (node.deadline, 0) gt)
     | map((n, node : Node) -> (n, node.deadline));
 
@@ -170,7 +171,7 @@ invalidate: {
     let via_child = bad | join(callers, (_, (_, np)) -> (np, ()));
     let via_output = bad | join(consumers, (_, (_, np)) -> (np, ()));
     let indirect = via_child + via_output | map(((n, _), _) -> (n, ()));
-    set bad = bad_local + awake + gaps + indirect | distinct;
+    set bad = bad_local + awake + gaps + revived + indirect | distinct;
 }
 let invalid = invalidate::bad;
 
@@ -291,7 +292,7 @@ let descend = callers | join(follow, (child, (np, _)) -> (np, child))
 
 -- A wanted node can run here only when it neither waits on an input nor
 -- needs a child repaired first. A timer or gap can qualify without a bad
--- read at any particular site.
+-- read at any particular site. So can a retry.
 let wanted = invalid + resume | distinct;
 
 --   wanted      nodes needing repair or resumption
@@ -338,6 +339,7 @@ let evaluations = helpers + (roots_due | map(((fn, k), v) -> ((fn, k), (fn, v)))
 --   admission   terminal decisions and the owners eligible to run
 --   receipts    receipt_issues by position and collisions by owner
 --   providers   relies on validity before authorizing actions
+--   failures    asks for retries, and says which evaluations have to rest
 --   assignment  takes evaluations into the job queue
 --   workers     look up rows, blocked, reuse and steps
 --   bridge      mirrors live and standing on separate tails

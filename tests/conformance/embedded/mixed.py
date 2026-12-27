@@ -31,6 +31,10 @@ from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import VERSION
 from tests.conformance.embedded.check import ROOT, START, STEP, scratch
 from tests.conformance.standalone.check import OUTPUT, POOLS, RUNTIME
+from tests.protocol.traces import unnamed
+
+# What each worker calls its language. The digests of its code are only comparable within one.
+LANGUAGES = {"python": "python", "java": "java", "wasm": "typescript"}
 
 # Each takes an artifact, an address and the log of its carrier.
 WORKERS = {
@@ -193,7 +197,7 @@ async def serve_orders(
     jobs: list[Job] = []
 
     async def accept(socket: ServerConnection) -> None:
-        # The path tells the workers apart, because their hellos are equal.
+        # The path tells the workers apart.
         assert socket.request
         name = socket.request.path.removeprefix("/")
         hello = await socket.recv()
@@ -222,8 +226,10 @@ async def serve_orders(
             await until(lambda: hosts.keys() == workers.keys(), processes, START, "hello from both workers")
             expected = pb.Hello(manifest=hashlib.sha256(artifact.read_bytes()).hexdigest(), version=VERSION)
             for host in hosts.values():
-                hello = pb.Frame.FromString(host.hello)
+                hello = unnamed(host.hello)
                 assert hello == pb.Frame(hello=expected), f"{host.name} said {hello}, expected {expected}"
+                named = pb.Frame.FromString(host.hello).hello
+                assert (named.language, len(named.code)) == (LANGUAGES[host.name], 32), named
 
             outputs = [(order.id, f"truck-{order.id}/{order.price}") for order in scenario.orders]
             # A relay that fails cancels this block, and its error is the one that is reported.
@@ -304,7 +310,7 @@ async def lookup(commands: Commands, artifact: Path) -> None:
                 launched(*right, str(artifact), address, str(log)) as two,
             ):
                 first, second = await connections.get(), await connections.get()
-                hellos = [pb.Frame.FromString(await socket.recv(decode=False)) for socket in (first, second)]
+                hellos = [unnamed(await socket.recv(decode=False)) for socket in (first, second)]
                 assert hellos[0] == hellos[1] and hellos[0].HasField("hello")
                 for i, (writer, reader) in enumerate(((first, second), (second, first)), start=1):
                     request = pb.Act(

@@ -62,7 +62,7 @@ A first binding can open an artifact that another SDK built, and add declaration
 
 ### 3. Drive a session
 
-1. Open the artifact with `mz_open`, connect to `/connect` and send the frames of the first output.
+1. Open the artifact with `mz_open` and name the language and the code with `introduce`. Connect to `/connect` and send the frames of that output, which replace those of `mz_open`.
 2. After each output, send all `frames` in order. Then do what `transfer` says. The [table of transfers](../sdk-core/proto/README.md#drive-a-session) has the next input for each.
 3. Pass each binary message to the core whole, as `Input.frame`. Accept messages up to 8 MiB.
 4. Return from the native call before you run a callback or wait for anything. The core never calls the host.
@@ -110,8 +110,8 @@ An inverse is applied like any action. Its target has the text fields `operation
 | --- | --- | --- |
 | `returned` | `result` | `result` |
 | `refusal` | `refusal` | `refusal` |
-| `unknown`, `timed_out` or `failed` | `unknown` | `unknown`, which stops the runtime |
-| `retryable` | `retryable`, which stops the runtime. For a lookup it is `unknown` | `retryable`, which stops the runtime |
+| `unknown`, `timed_out` or `failed` | `unknown` | `unknown`, and the runtime asks again later |
+| `retryable` | `retryable`, and the runtime sends it again later. For a lookup it is `unknown` | `retryable`, and the runtime asks again later |
 | `invalid`, or a value that does not match the schema | `unknown` | The session closes with a failure |
 | `returned` or `invalid` with a usage outside 0 to 10^15 | `unknown` without a usage | The session closes with a failure |
 
@@ -200,7 +200,7 @@ The core handles every kind of assignment in the protocol. The hosts expose diff
 
 ## Artifact and worker identity
 
-- **The ID of the artifact names the declarations.** It covers schemas, grants, limits, timeouts, versions and the `settings` of a loop or agent. It does not cover the code of functions, policies, handlers or prompts. Two workers with the same declarations and different code both pass the handshake, so change `build` with every change to the code.
+- **The ID of the artifact names the declarations.** It covers schemas, grants, limits, timeouts, versions and the `settings` of a loop or agent. It does not cover the code of functions, policies, handlers or prompts. So change `build` with every change to the code. As a safeguard each worker sends a digest of its handlers with [`introduce`](../sdk-core/proto/README.md#drive-a-session), and the runtime refuses a second digest for the same build and language. Python hashes the source files that define handlers, Java their classes and TypeScript their source text. None of them follows calls into other modules. A deployment can name its code itself, such as by its commit.
 - **The ID is not a credential.** Anyone who can reach the port and knows it can take a slot.
 - **A worker has no identity of its own.** The runtime gives its connection a slot, and `(slot, epoch)` names one assignment. Owners, operations and resources belong to the application, and any worker can take the next step of any of them.
 - **Languages can share an application only if they serve the same bytes.** The core gives equal declarations equal bytes. Schemas come from native types and can differ in a detail, so [compare the exports](../sdk-core/README.md#compare-artifacts-between-languages).
@@ -240,14 +240,14 @@ The [contracts](contracts.md#values) define the one text of each value. The host
 
 `mz_build`, `mz_expand`, `mz_rules` and `mz_plan` return an error as data. Branch on codes and never on messages.
 
-The runtime checks every message. It checks the sequence, the grants, each value against its schema and the shape of the rules. DDIR checks the call tree, the waits and the reason for each suspension. An invalid stream stops the runtime before the invocation publishes anything. A failure stops it too, because an exception in user code has no retry.
+The runtime checks every message. It checks the sequence, the grants, each value against its schema and the shape of the rules. DDIR checks the call tree, the waits and the reason for each suspension. An invalid stream publishes nothing. If a message is wrong, the runtime closes the connection and gives the job to another worker. A binding connects again after that.
 
 ## Cancellation
 
 - **Suspension is not cancellation.** It is a normal end. Nothing of the call survives in the worker, and cleanup in user code runs. A later assignment runs the function from the top, possibly in another language.
 - **Cancellation reaches the worker as a closed socket.** The runtime allows 30 seconds by default for an evaluation, and for a provider at least 5 seconds beyond the longest declared timeout.
-- **A provider call that has started can still take effect** after its timeout or after the socket closes. Nobody sends it again.
-- **A disconnected worker is not replaced.** An idle one loses its slot. One with an open assignment stops the runtime.
+- **A provider call that has started can still take effect** after its timeout or after the socket closes. The runtime sends it again only if the action is idempotent, with the same operation ID.
+- **A worker can come and go at any time.** Each connection is a new worker to the runtime. The [protocol](protocol.md#when-a-worker-or-its-code-fails) says what happens to the job of a lost one.
 
 ## Trust
 
@@ -258,5 +258,5 @@ Run workers that you trust. The checks above catch mistakes in a binding. They c
 | User code is deterministic and does I/O only in handlers | A saved answer differs from what a new run would give |
 | Rules are what the policy yields | A request takes the wrong amounts. The runtime only sees that the rules are well formed |
 | A refusal is definitive, and a receipt is real | An effect can happen twice or not at all |
-| The code belongs to the `build` | Answers of two versions mix |
+| The code belongs to the `build`. The digest catches a changed handler, and not a changed library | Answers of two versions mix |
 | The worker enforces the grants of each tool and the limits of an agent | A tool can use everything that its step lists. The runtime sees only the step |

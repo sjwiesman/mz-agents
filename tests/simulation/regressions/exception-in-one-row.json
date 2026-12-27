@@ -1,0 +1,37 @@
+{
+ "edits": [
+  {
+   "at": 0,
+   "table": "app.orders",
+   "key": "x",
+   "row": {
+    "kind": "price",
+    "sku": "a",
+    "units": 1
+   }
+  }
+ ],
+ "workers": [
+  {
+   "at": 0,
+   "code": 1
+  }
+ ],
+ "faults": [],
+ "moods": [
+  {
+   "site": "fulfil",
+   "key": "x",
+   "how": "raise",
+   "times": 0
+  }
+ ],
+ "slots": 1,
+ "jitter": 0,
+ "restart": 50,
+ "calm": 1000,
+ "clerk": 100,
+ "batch": 128,
+ "tick": 100,
+ "note": "contained"
+}

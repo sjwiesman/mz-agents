@@ -24,6 +24,7 @@ import {
 } from "./internal/code.js";
 import { Core } from "./internal/core.js";
 import { declareApplication } from "./internal/declare.js";
+import { digest } from "./internal/digest.js";
 import { type Sampler, poolDependencies } from "./rules.js";
 
 /** An artifact to install, and the ID by which the runtime recognizes it. */
@@ -210,8 +211,10 @@ export class Bindings {
       }
     }
     if (missing.length > 0) throw new Error(`no code is bound to ${missing.join(", ")}`);
+    const code = [...this.#code, ...[...this.#advanced].map(([definition, { code }]) => [definition, code] as const)];
     return {
       application: this.#application,
+      digest: digest(code.map(([definition, implementation]) => [idOf(definition), implementation])),
       definitions: this.#registry,
       functions,
       actions,
@@ -230,6 +233,8 @@ export class Bindings {
  */
 export interface ResolvedApplication {
   readonly application: Application;
+  /** A hash of the source of the handlers. */
+  readonly digest: string;
   /** Every definition, including those that others refer to. */
   readonly definitions: Iterable<Definition>;
   readonly functions: ReadonlyMap<string, ResolvedFunction>;

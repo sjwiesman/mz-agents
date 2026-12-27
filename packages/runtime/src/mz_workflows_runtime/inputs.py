@@ -1,9 +1,7 @@
 """Encode signed source rows and worker events in DDP declaration order."""
 
-import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Literal, NamedTuple
-from uuid import uuid4
 
 from .codec import Change, Items, Update
 from .rules import Compiled, fact
@@ -14,8 +12,9 @@ from .server import pulse
 # enter that history.
 OBSERVE, MAINTAIN, COMMIT, PROMOTE, UNDO, SAMPLE, LOOKUP = range(7)
 
-# How a provider call ended. The third may have happened.
-REFUSED, DONE, UNKNOWN = range(3)
+# How a provider call ended. An unknown one may have happened. After the last one nothing has changed that
+# anybody needs to know about, so it can be asked again.
+REFUSED, DONE, UNKNOWN, NOTHING = range(4)
 
 
 class AssignmentId(NamedTuple):
@@ -31,11 +30,6 @@ class Evaluation:
     args: str
 
 
-@dataclass(frozen=True)
-class Service:
-    id: AssignmentId
-
-
 class Command(NamedTuple):
     operation: str
     owner: tuple[str, str]
@@ -49,40 +43,57 @@ class Command(NamedTuple):
     limit: int
 
 
-@dataclass
+@dataclass(frozen=True)
 class Slot:
+    """A worker of this build connected, or its connection is over."""
+
     number: int
-    jobs: asyncio.Queue[Evaluation | Service] = field(default_factory=asyncio.Queue)
-    delivery: asyncio.Queue[Command | str] = field(default_factory=lambda: asyncio.Queue(1))
-    epoch: int | None = None
-    closed: bool = False
+    build: str
+    open: bool = True
 
 
-@dataclass
+@dataclass(frozen=True)
+class Greeting:
+    """A worker says which build it has. code identifies its source, and is empty if the worker cannot tell."""
+
+    socket: int
+    build: str
+    language: str
+    code: str
+
+
+@dataclass(frozen=True)
 class Authorize:
+    """Ask whether the offer still stands, and name the operation in case it does."""
+
     id: AssignmentId
+    operation: str
 
 
-@dataclass
-class Stage:
-    rows: list[Change]
-
-
-@dataclass
+@dataclass(frozen=True)
 class Completion:
     id: AssignmentId
     count: int
 
 
 class ProviderReply(NamedTuple):
-    success: int  # REFUSED, DONE or UNKNOWN
+    success: int  # REFUSED, DONE, UNKNOWN or NOTHING
     value: str
     usage: int
 
 
-@dataclass
+@dataclass(frozen=True)
+class Lost:
+    """No reply will come for this evaluation. started is false if the worker never got it."""
+
+    id: AssignmentId
+    started: bool
+    reason: str
+
+
+@dataclass(frozen=True)
 class Settlement:
-    """A provider reply, a stock count or no outcome for a skipped delivery."""
+    """A provider reply, a stock count or no outcome for a call that was never sent."""
 
     id: AssignmentId
     outcome: ProviderReply | int | None = None
@@ -93,7 +104,7 @@ class Question(NamedTuple):
     args: str
 
 
-type WorkerEvent = Slot | Authorize | Completion | Settlement
+type WorkerEvent = Slot | Greeting | Authorize | Completion | Lost | Settlement
 
 
 def source_change(
@@ -111,6 +122,10 @@ def source_change(
             value = (fact(source, label, key), n)
         case "labels" if label is not None:
             value = (label, payload)
+        case "builds":
+            value = payload
+        case "retries" | "active":
+            value = ()
         case "by_hand" if n is not None and p is not None:
             # providers.finding checks these before they reach the dataflow.
             value = (n, payload, p)
@@ -119,12 +134,14 @@ def source_change(
     return channel, Update((source, key), value, diff)
 
 
-def changes(event: WorkerEvent, ticket: int, epoch: int):
+def changes(event: Slot | Authorize | Completion | Lost | Settlement, ticket: int, epoch: int):
     match event:
-        case Slot(number):
-            yield "slots", Update(number)
-        case Authorize(key):
-            yield from pulse("authorize", key, uuid4().hex, epoch)
+        case Slot(number, build, is_open):
+            yield "workers", Update(number, build, 1 if is_open else -1)
+        case Lost(key, started, reason):
+            yield from pulse("lost", key, (int(started), reason), epoch)
+        case Authorize(key, operation):
+            yield from pulse("authorize", key, operation, epoch)
         case Completion(key, count):
             yield from pulse("finish", key, (ticket, count), epoch)
         case Settlement(key, outcome):
@@ -145,6 +162,7 @@ class NodeInput(NamedTuple):
     result: str
     deadline: int
     gap: int
+    failure: str = ""
 
 
 class StepAnswer(NamedTuple):

@@ -6,6 +6,7 @@ These checks start workers in different languages as separate processes. Some pl
 | --- | --- | --- | --- |
 | [check](check.py) | Any one | For `--stage live` | A read, a nested call and a changed price |
 | [mixed](mixed.py) | Any two | Yes | One shipping application, with lookups across workers |
+| [faults](faults.py) | Any, one at a time | Yes | Workers that are killed or frozen before, during and after a call |
 | [paired](paired.py) | Python and Java | No | Timers, decisions, holds, loops, sagas and an agent called from a workflow |
 | [providers](providers.py) | Python and Java | No | Observables, updates, usage, allocations, and rules over live fields |
 | [live_plans](live_plans.py) | Python and Java | Yes | A saga with a loop, and an agent that proposes |
@@ -65,7 +66,7 @@ The default workers are `python` and `java`. If one of the two is `python`, the 
 uv run --locked mz-workflows-sdk build examples.workflows.shipping.app --out <artifact-path>
 ```
 
-Both workers connect to a relay in the check. The relay requires equal hellos, sends every reply to the worker that has the assignment, and records who did what. For Python and Java the scenarios are
+Both workers connect to a relay in the check. The relay requires hellos that name the same artifact, sends every reply to the worker that has the assignment, and records who did what. For Python and Java the scenarios are
 
 | Scenario | Connections to the runtime | Who does the work |
 | --- | --- | --- |
@@ -76,6 +77,17 @@ Both workers connect to a relay in the check. The relay requires equal hellos, s
 A separate lookup check shares a carrier log between the workers. Each asks about the other worker’s operation before and after the write. Both must discover the booking without repeating it.
 
 Each live scenario checks the outputs, one operation for each order, the boxes charged to the pool, and that the carrier of the assigned worker logged each operation ID exactly once.
+
+## Kill and freeze workers
+
+```sh
+uv run --locked python -m tests.conformance.embedded.faults sdk-java/build/tests/shipping.pb
+uv run --locked python -m tests.conformance.embedded.faults sdk-java/build/tests/shipping.pb --workers python
+```
+
+Five orders meet one `SIGKILL` or `SIGSTOP` each, while other workers of the same language go on. A relay reads the frames, so each signal arrives at a known moment. The frozen workers continue at the end and send what they had to say. Then every order has one output, the carrier has seen no order twice, the pool is charged once for each, and `mw.failures` is empty. One call cannot be decided by a lookup. It has to stay unknown until the check settles it by hand. At last the journal is replayed, and has to give every frame that the workers got.
+
+It takes a minute or two for each language, because the runtime waits 30 seconds for a silent worker. The [simulator](../../../docs/simulation.md) tries many more moments, but only with Python workers in its own process.
 
 ## Compare the SDKs
 

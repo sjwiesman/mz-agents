@@ -52,8 +52,19 @@ let closing = finishes(id, (t, n)) * evaluating(id, (o, q)) |- (id, (t, n, o, q)
 
 -- wire_done releases the slot even if validation rejects the stream. The
 -- next occupant can enter at this same timestamp with a different ID.
-let wire_done = settled_slots + (closing | map((id, _) -> (id, ())));
+--
+-- A lost run has no finish. failures.ddp decides when it runs again.
+let wire_done = settled_slots + (closing | map((id, _) -> (id, ()))) + lost_runs;
 set evaluating = eval_starts + (evaluating(id, v) * !wire_done(id, _) |- (id, v));
+
+--   run_by    (2,7) -> v1, the build that was active when the job was assigned
+--
+-- Only a worker of the active build gets a job, so this is also the code that it
+-- runs. The active build can be another one before the worker is done.
+var run_by : (AssignmentId, Text);
+let run_starts = eval_starts | map((id, _) -> ((), id)) | join(current_build, (_, (id, build)) -> (id, build));
+let ran = closing(id, (t, _, _, _)) * run_by(id, build) |- (t, build);
+set run_by = run_starts + (run_by(id, build) * !wire_done(id, _) |- (id, build));
 
 -- 2. What can one occurrence of a call say?
 --
@@ -254,6 +265,13 @@ let driver_keys = drivers | map((s, fn) -> (fn, s));
 let driver_reads = accepted_stream(t, ((fn, k), (fn, args))) * driver_keys(fn, source) |- (t, (fn, source, k, args))
     | map((t, (fn, source, k, args)) -> (t, ((fn, (0, 0) range), (-1, source, k, args, 0))));
 
+-- Every call also read its own code. That read is at position -2, before
+-- everything else, so new code is always the first reason to run a call again.
+--
+--   code_reads   3 -> (price(West), (-2, @code, price, v1, 0))
+let code_reads = selected_sites((t, h), q) * ran(t, build) |- (t, (q, build))
+    | map((t, (q : Question, build)) -> (t, (q, (-2, "@code", q.fn, build, 0))));
+
 -- 6. Split the two publication paths.
 --
 -- Ordinary answers give nodes.ddp a return with any deadline and gap.
@@ -270,7 +288,7 @@ let wire_returns = live_sites((t, h), q) * terminals((t, h), (_, (_, node, _, _)
 --   wire_final_reads   ticket -> ((source, key), missing)
 --
 -- An encoded JSON null is present. Only an empty byte string denotes absence.
-let all_evidence = driver_reads +
+let all_evidence = driver_reads + code_reads +
     (read_sites((t, h), r) * selected_sites((t, h), q) |- (t, (q, r)));
 
 --   wire_evidence   3 -> (price(West), (0, prices, West, $4, 0))

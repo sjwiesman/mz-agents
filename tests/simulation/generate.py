@@ -1,0 +1,226 @@
+"""Where schedules come from: every short one around each fault, then random long ones."""
+
+from collections.abc import Iterator
+from dataclasses import replace
+from random import Random
+
+from .run import run
+from .schedule import FRAME, Edit, Fault, Mood, Schedule, Switch, Worker
+
+
+def order(key: str, kind: str, units: int = 1, sku: str = "a", at: int = 0) -> Edit:
+    return Edit(at, "app.orders", key, {"kind": kind, "sku": sku, "units": units})
+
+
+def price(cents: int, sku: str = "a", at: int = 0) -> Edit:
+    return Edit(at, "app.prices", sku, {"cents": cents})
+
+
+def stock(units: int, sku: str = "a", at: int = 0) -> Edit:
+    return Edit(at, "app.stock", sku, {"units": units})
+
+
+def trip(key: str, at: int = 0) -> Edit:
+    return Edit(at, "app.trips", key, {})
+
+
+def request(key: str, at: int = 0) -> Edit:
+    return Edit(at, "app.requests", key, {})
+
+
+# One small workload for each path through the engine. The second row shows whether a failure spreads.
+PATHS = {
+    "price": (price(3), order("x", "price"), order("y", "price", 2, at=300)),
+    "fee": (price(3), order("x", "fee"), order("y", "price", at=300)),
+    "ship": (order("x", "ship"), order("y", "ship", at=300)),
+    "mail": (order("x", "mail"), order("y", "mail", at=300)),
+    "hold": (
+        stock(3),
+        order("x", "hold", 2),
+        order("y", "hold", 2, at=300),
+        order("x", "hold", at=400),
+        order("x", "hold", 2, at=600),
+        Edit(800, "app.orders", "x"),
+    ),
+    "trip": (trip("x"), trip("y", at=300)),
+    "claim": (request("x"), request("y"), request("z", at=300)),
+}
+
+
+def enumerate_faults(workers: int = 1) -> Iterator[Schedule]:
+    """Strike once, at every event of every path, in every way."""
+    for path, edits in PATHS.items():
+        plain = Schedule(edits, tuple(Worker() for _ in range(workers)), slots=workers, note=path)
+        yield plain
+        for event, n in sorted(run(plain).events[0].items()):
+            for nth in range(1, n + 1):
+                # The runtime can hear of a loss at once, or after it has moved on.
+                yield replace(plain, faults=(Fault(0, event, nth, "kill"),))
+                yield replace(plain, faults=(Fault(0, event, nth, "kill", 400),))
+                yield replace(plain, faults=(Fault(0, event, nth, "cut", 400),))
+                yield replace(plain, faults=(Fault(0, event, nth, "stall", 3000),), calm=4000)
+                if event == "send":
+                    for action in FRAME[:-1]:
+                        yield replace(plain, faults=(Fault(0, event, nth, action),))
+                    for choice in range(8):
+                        yield replace(plain, faults=(Fault(0, event, nth, "corrupt", choice),))
+        for at in (150, 250, 299, 301):
+            yield replace(plain, faults=(Fault(0, "at", at, "kill"),))
+            yield replace(plain, faults=(Fault(0, "at", at, "cut", 200),))
+        # Between two events of the worker, the runtime can be at any point of its own work.
+        for at in range(3, 400, 9):
+            yield replace(plain, faults=(Fault(0, "at", at, "kill"),), jitter=1)
+
+
+# Which piece of user code can misbehave in which ways, by the kind of the row.
+SITES = {
+    "price": [("fulfil", "raise"), ("fulfil", "crash")],
+    "fee": [("fee", how) for how in ("raise", "refuse", "retry", "hang", "invalid", "late")],
+    "ship": [("ship", how) for how in ("raise", "refuse", "retry", "unknown", "hang", "invalid", "late", "stray")],
+    "mail": [("mail", how) for how in ("raise", "retry", "hang", "late", "stray")],
+    "hold": [("reserve", how) for how in ("raise", "refuse", "unknown", "hang", "late", "stray")]
+    + [("update reserve", how) for how in ("raise", "refuse", "late")]
+    + [("undo reserve", how) for how in ("raise", "refuse", "unknown", "hang", "late", "stray")],
+    "trip": [
+        ("travel", "raise"),
+        ("ship", "refuse"),
+        ("ship", "late"),
+        *(("charge", how) for how in ("raise", "late", "stray")),
+    ],
+    "claim": [("claim", "raise")],
+}
+
+
+def enumerate_moods() -> Iterator[Schedule]:
+    """Let each piece of user code fail once, and always."""
+    for path, sites in SITES.items():
+        for site, how in sites:
+            key = "a" if site == "fee" else "x"
+            for times in (1, 0):
+                yield Schedule(PATHS[path], moods=(Mood(site, key, how, times),), note=path)
+
+
+def enumerate_switches(step: int = 23) -> Iterator[Schedule]:
+    """Activate another build at every moment of every path, with and without a way back."""
+    workers = (Worker(), Worker(build=2, code=2))
+    for path, edits in PATHS.items():
+        plain = Schedule(edits, workers, jitter=1, tick=20, calm=2000, note=path)
+        for at in range(1, 1000, step):
+            yield replace(plain, switches=(Switch(at, 2, 1000),))
+            for back in (1, 30, 200):
+                yield replace(plain, switches=(Switch(at, 2, 1000), Switch(at + back, 1)))
+
+
+def healthy(seed: int) -> Schedule:
+    """The same workload and upgrades, and nothing goes wrong. What breaks here is a wrong property or a plain bug."""
+    return replace(scenario(seed), faults=(), moods=())
+
+
+def scenario(seed: int) -> Schedule:
+    """A random workload with a random choice of faults. Few kinds at a time, so that runs get far."""
+    rng = Random(seed)
+    span = rng.choice([200, 600, 1500])
+    skus = ["a", "b"][: rng.randint(1, 2)]
+    edits: list[Edit] = [price(rng.randint(1, 5), sku) for sku in skus]
+    edits += [stock(rng.randint(1, 4), sku) for sku in skus]
+    paths = rng.sample(sorted(PATHS), rng.randint(1, 4))
+    keys: list[tuple[str, str]] = []
+    for i in range(rng.randint(2, 7)):
+        path, key, at = rng.choice(paths), f"o{i}", rng.choice([0, rng.randrange(span)])
+        keys.append((path, key))
+        if path == "trip":
+            edits.append(trip(key, at))
+        elif path == "claim":
+            edits.append(request(key, at))
+        else:
+            edits.append(order(key, path, rng.randint(1, 2), rng.choice(skus), at))
+    gone: set[str] = set()
+    for _ in range(rng.choice([0, 1, 3])):
+        at, sku = rng.randrange(1, span), rng.choice(skus)
+        path, key = rng.choice(keys)
+        change = rng.choice(["price", "price", "bug", "poison", "stock", "delete", "kind"])
+        if change in ("delete", "kind"):
+            # A withdrawal says more once the order has done something.
+            at += next((edit.at for edit in edits if edit.key == key), 0)
+        match change:
+            case "price":
+                edits.append(price(rng.randint(1, 5), sku, at))
+            case "bug":
+                edits += [price(-1, sku, at), price(rng.randint(1, 5), sku, at + rng.randint(1, 300))]
+            case "poison":
+                edits += [price(-2, sku, at), price(rng.randint(1, 5), sku, at + rng.randint(1, 3000))]
+            case "stock":
+                edits.append(stock(rng.randint(1, 4), sku, at))
+            case "delete" if path not in ("trip", "claim"):
+                edits.append(Edit(at, "app.orders", key))
+                gone.add(key)
+            case "kind" if path not in ("trip", "claim"):
+                kind = rng.choice(["price", "fee", "hold"])
+                edits.append(order(key, kind, 1, sku, at))
+                if kind != "hold":
+                    gone.add(key)
+    workers = rng.randint(1, 3)
+    faults: list[Fault] = []
+    actions = rng.sample(["kill", "cut", "stall", *FRAME], rng.randint(0, 3))
+    for _ in range(rng.randint(1, 5) if actions else 0):
+        action = rng.choice(actions)
+        event = "send" if action in FRAME else rng.choice(["send", "recv", "act", "acted", "at", "sent"])
+        # A worker makes few calls, and a fault at a call that never comes tests nothing.
+        nth = rng.randint(1, 3 if event in ("act", "acted") else 12)
+        if event == "at":
+            # Half of them strike while a change is on its way, so both can arrive in one cut.
+            nth = rng.choice([rng.randrange(1, span), rng.choice(edits).at + rng.randint(1, 25)])
+        ms = rng.choice([0, 20, 400, 1500]) if action != "stall" else rng.choice([20, 400, 1500])
+        if event == "sent":
+            # A run that got a hold runs again before the next cut, maybe on a worker that has left by then.
+            ms = rng.randint(0, 60)
+        if action == "corrupt":
+            ms = rng.randrange(1000)
+        if action != "stall" or event not in ("at", "sent"):
+            faults.append(Fault(rng.randrange(workers), event, nth, action, ms))
+    moods: list[Mood] = []
+    for path, key in keys:
+        # Only an order that no longer needs its hold can show what a failing undo does.
+        undo = path == "hold" and key in gone and rng.random() < 0.6
+        if undo or (rng.random() < 0.15 and path in SITES):
+            site, how = rng.choice(SITES[path])
+            if undo:
+                site, how = rng.choice([("undo reserve", "refuse"), *(s for s in SITES["hold"] if "undo" in s[0])])
+            moods.append(Mood(site, rng.choice(skus) if site == "fee" else key, how, rng.choice([1, 1, 2, 0])))
+    plan = Schedule(
+        tuple(sorted(edits, key=lambda edit: edit.at)),
+        tuple(Worker(rng.choice([0, rng.randrange(span)])) for _ in range(workers)),
+        tuple(faults),
+        tuple(moods),
+        slots=rng.randint(1, workers),
+        jitter=rng.randrange(1, 1 << 30),
+        restart=rng.choice([10, 50, 500]),
+        calm=max(span, *(edit.at for edit in edits)) + 1000,
+        batch=rng.choice([128, 128, 1]),
+        tick=rng.choice([20, 100, 1000]),
+        # The engine repeats an idempotent action after a second. Only a slow person lets that happen.
+        clerk=rng.choice([100, 100, 1000, 3000]),
+        note=f"seed {seed}",
+    )
+    return upgraded(plan, Random(f"upgrade {seed}"), span) if seed % 2 else plan
+
+
+def upgraded(plan: Schedule, rng: Random, span: int) -> Schedule:
+    """Add one to three activations, and workers for each build. Some workers come long before or after."""
+    builds = rng.choice([2, 2, 3])
+    times = sorted(rng.randrange(1, span + 600) for _ in range(rng.randint(1, 3)))
+    switches = tuple(Switch(at, rng.randint(1, builds), rng.choice([0, 0, 100, at])) for at in times)
+    workers = list(plan.workers)
+    faults = list(plan.faults)
+    for build in range(2, builds + 1):
+        for _ in range(rng.randint(1, 2)):
+            workers.append(Worker(rng.choice([0, rng.randrange(span + 600)]), build, build))
+            # The faults hit the workers of every build.
+            faults = [replace(f, worker=rng.choice([f.worker, len(workers) - 1])) for f in faults]
+    if rng.random() < 0.15:
+        # Somebody forgets to change the build.
+        workers.append(Worker(rng.randrange(span), 4, rng.randint(1, builds)))
+    # A defect can come with one version and go with another.
+    moods = tuple(replace(mood, code=rng.choice([0, 0, 1, 2])) for mood in plan.moods)
+    calm = max(plan.calm, times[-1] + 1000)
+    return replace(plan, workers=tuple(workers), faults=tuple(faults), moods=moods, switches=switches, calm=calm)

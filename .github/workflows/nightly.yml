@@ -1,0 +1,47 @@
+# Search for longer than a push can wait, with seeds that no earlier run had.
+#
+# GitHub starts the schedule only from the default branch. This file has to be there too, where it checks out
+# ddir-runtime. A push that changes this file runs it on the pushed branch.
+name: Nightly search
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+  push:
+    paths: [.github/workflows/nightly.yml]
+permissions:
+  contents: read
+jobs:
+  search:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: Every single fault, command: faults}
+          - {name: Every switch of builds, command: switches}
+          - {name: Random schedules 1, command: random --sometimes -s 5400, shard: 1}
+          - {name: Random schedules 2, command: random --sometimes -s 5400, shard: 2}
+          - {name: Random schedules 3, command: random --sometimes -s 5400, shard: 3}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'ddir-runtime' || github.ref }}
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: '3.13'
+      - name: Build DDIR
+        shell: bash
+        run: scripts/build_ddir.sh --release | sed -n 's/^export //p' >> "$GITHUB_ENV"
+      - name: Search
+        run: |
+          start=$(((GITHUB_RUN_NUMBER * 10 + ${{ matrix.shard || 0 }}) * 1000000))
+          uv run --locked python -m tests.simulation.search ${{ matrix.command }} --start $start --most 3 -o found
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: schedules-${{ strategy.job-index }}
+          path: found/
+          if-no-files-found: ignore

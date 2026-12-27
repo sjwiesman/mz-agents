@@ -12,6 +12,7 @@ DEFINITIONS = (
     "functions/validation",
 )
 PARTS = (
+    "builds",
     "guards",
     "resolver",
     "inputs",
@@ -30,6 +31,7 @@ PARTS = (
     "assignment",
     "delivery",
     "intake",
+    "failures",
     "validation",
     "dispatch",
 )

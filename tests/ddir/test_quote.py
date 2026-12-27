@@ -12,8 +12,8 @@ from mz_workflows import App, Ctx
 from mz_workflows.sdk import worker
 from mz_workflows_runtime.bridge import Cut, cuts
 from mz_workflows_runtime.codec import Update
-from mz_workflows_runtime.deployment import install, load, registration
-from mz_workflows_runtime.engine import listen
+from mz_workflows_runtime.deployment import install
+from mz_workflows_runtime.listener import listen
 from tests.reference.db import scratch
 
 
@@ -170,19 +170,18 @@ def test_closed_source_cuts():
         yield 11, False, -1, "facts", "limit", "x", "", "units", 8, None
         yield 11, False, 2, "labels", "votes", "x", "{}", "yes", None, None
         yield 11, False, 1, "members", "page", "a", "x", None, 1, 1
+        yield 11, False, 1, "builds", "9c2e", "", "CgZx", None, None, None
+        yield 11, False, 1, "active", "9c2e", "", "", None, None, None
         yield 11, False, -1, "rows", "input", None, "blocked", None, None, None
         yield 12, True, None, None, None, None, None, None, None, None
         yield 12, True, None, None, None, None, None, None, None, None
         yield 2000, True, None, None, None, None, None, None, None, None
 
     async def run():
-        initial = tuple(registration(load(quotes([]).build_artifact())))
-        assert initial == (("bindings", Update("app.orders", ("quote", "@quote"))), ("constants", Update("", 1)))
-        stream = cuts(events(), initial)
+        stream = cuts(events())
         first = await anext(stream)
         assert first.time == 10
         assert first.rows == [
-            *initial,
             ("rows", Update(("limit", "x"), "4")),
             ("rows", Update(("limit", "x"), "8", -1)),
         ]
@@ -192,6 +191,8 @@ def test_closed_source_cuts():
             ("facts", Update(("limit", "x"), ("limit.units/x", 8), -1)),
             ("labels", Update(("votes", "x"), ("yes", "{}"), 2)),
             ("members", Update(("page", "a"), ("x", 1, 1))),
+            ("builds", Update(("9c2e", ""), "CgZx")),
+            ("active", Update(("9c2e", ""))),
             ("blocked_sources", Update("input", (), -1)),
         ]
         idle = await anext(stream)
@@ -200,16 +201,15 @@ def test_closed_source_cuts():
     asyncio.run(run())
 
 
-def test_empty_snapshot_registration():
+def test_empty_snapshot():
     async def events():
         yield 50, False, 1, "rows", "", "", "", None, None, None
         yield 80, True, None, None, None, None, None, None, None, None
         yield 82, True, None, None, None, None, None, None, None, None
 
     async def run():
-        initial = tuple(registration(load(quotes([]).build_artifact())))
-        stream = cuts(events(), initial)
-        assert await anext(stream) == Cut(79, list(initial))
+        stream = cuts(events())
+        assert await anext(stream) == Cut(79, [])
         assert await anext(stream) == Cut(81, [])
         await stream.aclose()
 
@@ -217,6 +217,7 @@ def test_empty_snapshot_registration():
 
 
 def test_disconnect_discards_staged_facts(mz):
+    """Another worker starts from the beginning, and nothing of the first one shows."""
     import pytest
     from websockets.asyncio.client import connect
     from websockets.exceptions import ConnectionClosed
@@ -230,28 +231,25 @@ def test_disconnect_discards_staged_facts(mz):
             setup(db)
             install(db, app.build_artifact())
             url = make_conninfo(mz, dbname=db.info.dbname)
-            disconnected = False
-            try:
-                async with listen(url) as addr:
-                    async with connect(addr) as old:
-                        await old.send(pb.Frame(hello=pb.Hello(manifest=app.fingerprint)).SerializeToString())
-                        with pytest.raises(ConnectionClosed) as error:
-                            await old.recv()
-                        assert error.value.rcvd and error.value.rcvd.code == 1008
-                    async with connect(addr) as socket:
-                        hello = pb.Hello(version=VERSION, manifest=app.fingerprint)
-                        await socket.send(pb.Frame(hello=hello).SerializeToString())
-                        pin = decode(await socket.recv(), "invoke")
-                        read = pb.Fact(fetch=pb.Fetch(fn="quote", source="app.rates", key="West"))
-                        await socket.send(reply(pin, batch=pb.Batch(first=1, facts=[read])))
-                        ref = decode(await socket.recv(), "values", pin=pin).values.read_id
-                        batch = pb.Batch(first=2, facts=[pb.Fact(reread=ref)] * (MAX_BATCH - 1) + [read])
-                        await socket.send(reply(pin, batch=batch))
-                        decode(await socket.recv(), "values", pin=pin)
-                    await asyncio.sleep(5)
-            except* ConnectionClosed:
-                disconnected = True
-            assert disconnected
-            assert db.execute(OUTPUT).fetchall() == []
+            async with listen(url) as addr:
+                async with connect(addr) as old:
+                    await old.send(pb.Frame(hello=pb.Hello(manifest=app.fingerprint)).SerializeToString())
+                    with pytest.raises(ConnectionClosed) as error:
+                        await old.recv()
+                    assert error.value.rcvd and error.value.rcvd.code == 1008
+                async with connect(addr) as socket:
+                    hello = pb.Hello(version=VERSION, manifest=app.fingerprint)
+                    await socket.send(pb.Frame(hello=hello).SerializeToString())
+                    pin = decode(await socket.recv(), "invoke")
+                    read = pb.Fact(fetch=pb.Fetch(fn="quote", source="app.rates", key="West"))
+                    await socket.send(reply(pin, batch=pb.Batch(first=1, facts=[read])))
+                    ref = decode(await socket.recv(), "values", pin=pin).values.read_id
+                    batch = pb.Batch(first=2, facts=[pb.Fact(reread=ref)] * (MAX_BATCH - 1) + [read])
+                    await socket.send(reply(pin, batch=batch))
+                    decode(await socket.recv(), "values", pin=pin)
+                assert db.execute(OUTPUT).fetchall() == []
+                other = asyncio.create_task(worker.serve(app, addr))
+                await wait(db, OUTPUT, [("A17", 12)])
+                other.cancel()
 
     asyncio.run(run())

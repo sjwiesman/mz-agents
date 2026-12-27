@@ -1,0 +1,38 @@
+{
+ "edits": [
+  {
+   "at": 0,
+   "table": "app.orders",
+   "key": "x",
+   "row": {
+    "kind": "ship",
+    "sku": "a",
+    "units": 1
+   }
+  }
+ ],
+ "workers": [
+  {
+   "at": 0,
+   "code": 1
+  }
+ ],
+ "faults": [
+  {
+   "worker": 0,
+   "event": "acted",
+   "nth": 1,
+   "action": "kill",
+   "ms": 0
+  }
+ ],
+ "moods": [],
+ "slots": 1,
+ "jitter": 0,
+ "restart": 50,
+ "calm": 1000,
+ "clerk": 100,
+ "batch": 128,
+ "tick": 100,
+ "note": "no silent call"
+}

@@ -19,6 +19,7 @@ import com.materialize.workflows.internal.host.Complete;
 import com.materialize.workflows.internal.host.Decide;
 import com.materialize.workflows.internal.host.Declare;
 import com.materialize.workflows.internal.host.Idle;
+import com.materialize.workflows.internal.host.Fail;
 import com.materialize.workflows.internal.host.Input;
 import com.materialize.workflows.internal.host.Inspect;
 import com.materialize.workflows.internal.host.Output;
@@ -92,7 +93,8 @@ final class SessionTest {
         tests.test("a nested call and its repeat", SessionTest::nested);
         tests.test("a missing row", SessionTest::missing);
         tests.test("a suspension unwinds every callback, whatever it catches", SessionTest::suspension);
-        tests.test("a failure reaches the core before the caller unwinds", SessionTest::failure);
+        tests.test("a failure ends its call and the session goes on", SessionTest::failure);
+        tests.test("a test gets the error itself, and cleanup cannot ask for more", SessionTest::rethrown);
         tests.test("a refused operation can be caught", SessionTest::refused);
         tests.test("a cancellation stops a callback at its next operation", SessionTest::cancelled);
         tests.test("a connection lost during a job is an error", SessionTest::lost);
@@ -102,7 +104,7 @@ final class SessionTest {
         tests.test("a refusal has a fallback and an unknown outcome pauses", SessionTest::failures);
         tests.test("a missing receipt unwinds the workflow", SessionTest::pending);
         tests.test("an invented unknown outcome is a failure", SessionTest::invented);
-        tests.test("a policy that fails or is rejected ends the session", SessionTest::policies);
+        tests.test("a policy that fails or is rejected ends its call", SessionTest::policies);
         tests.test("time comes from the assignment, and a later time unwinds", SessionTest::time);
         tests.test("a frozen call says so", SessionTest::freeze);
         tests.test("a grouped wait keeps the order of its list", SessionTest::grouped);
@@ -111,7 +113,7 @@ final class SessionTest {
         tests.test("a decision ends with its proposal", SessionTest::decided);
         tests.test("a decision runs its policy on the original row", SessionTest::ruled);
         tests.test("a suspended decision proposes nothing", SessionTest::undecided);
-        tests.test("a rejected proposal or policy ends the session", SessionTest::undecidable);
+        tests.test("a rejected proposal or policy ends the decision", SessionTest::undecidable);
         tests.test("each end of an action handler has its own event", SessionTest::events);
         tests.test("a timeout interrupts the handler", SessionTest::timeout);
         tests.test("a cancellation interrupts the handler and reports nothing", SessionTest::abandoned);
@@ -260,7 +262,27 @@ final class SessionTest {
         equal(List.of("price", "total"), cleaned);
     }
 
-    private static void failure() {
+    private static void failure() throws Exception {
+        var app = app(
+                (_, _) -> {
+                    throw new IllegalArgumentException("secret");
+                },
+                (ctx, order) -> ctx.call(PRICE, order.zone()));
+        // The message stays here.
+        inside().on(raised(2, "IllegalArgumentException"), unwind(1))
+                .on(unwound(1), IDLE)
+                .on(CANCEL, CLOSED)
+                .run(app);
+    }
+
+    private static Input raised(long token, String reason) {
+        return Input.newBuilder()
+                .setFail(Fail.newBuilder().setToken(token).setReason(reason))
+                .build();
+    }
+
+    /** What a test in the same process sees. */
+    private static void rethrown() {
         var script = inside();
         var app = app(
                 (_, _) -> {
@@ -277,7 +299,7 @@ final class SessionTest {
                 });
         script.on(FAIL, send(CLOSED, "failure"));
         try {
-            script.run(app);
+            new Session(app, script, script, () -> false).rethrowing().run();
         } catch (Exception problem) {
             equal("price failed", problem.getMessage());
             equal("secret", problem.getCause().getMessage());
@@ -460,31 +482,33 @@ final class SessionTest {
                 .run(unbooked(SessionTest::trucks));
     }
 
-    private static void invented() {
+    private static void invented() throws Exception {
         var app = app(
                 (_, _) -> {
                     throw new EffectUnknownException("nothing was asked");
                 },
                 (ctx, order) -> ctx.call(PRICE, order.zone()));
-        var script = inside().on(pause(2), rejected(2, Rejected.Code.CODE_UNEXPECTED_INPUT)).on(FAIL, CLOSED);
-        fails(IllegalStateException.class, "price failed", () -> script.run(app));
-        script.done();
+        inside().on(pause(2), rejected(2, Rejected.Code.CODE_UNEXPECTED_INPUT))
+                .on(raised(2, "EffectUnknownException"), unwind(1))
+                .on(unwound(1), IDLE)
+                .on(CANCEL, CLOSED)
+                .run(app);
     }
 
-    private static void policies() {
-        var broken = declared().on(FAIL, CLOSED);
-        fails(IllegalStateException.class, "the policy of action book failed", () -> broken.run(unbooked(_ -> {
-            throw new IllegalArgumentException("secret");
-        })));
-        broken.done();
+    private static void policies() throws Exception {
+        declared().on(raised(2, "IllegalArgumentException"), unwind(1))
+                .on(unwound(1), IDLE)
+                .on(CANCEL, CLOSED)
+                .run(unbooked(_ -> {
+                    throw new IllegalArgumentException("secret");
+                }));
 
         // The core still waits for rules here, so the workflow must not go on.
-        var invalid = declared().on(RULES, rejected(2, Rejected.Code.CODE_INVALID_INPUT)).on(FAIL, CLOSED);
-        fails(
-                IllegalStateException.class,
-                "the policy of action book failed",
-                () -> invalid.run(unbooked(SessionTest::trucks)));
-        invalid.done();
+        declared().on(RULES, rejected(2, Rejected.Code.CODE_INVALID_INPUT))
+                .on(raised(2, "Misuse"), unwind(1))
+                .on(unwound(1), IDLE)
+                .on(CANCEL, CLOSED)
+                .run(unbooked(SessionTest::trucks));
     }
 
     /** A job of the total workflow with this code. */
@@ -745,24 +769,24 @@ final class SessionTest {
                 }));
     }
 
-    private static void undecidable() {
+    private static void undecidable() throws Exception {
         var app = decision(CLAIM, SessionTest::trucks, SessionTest::claim);
-        var proposal = deciding("claim").on(WON, rejected(1, Rejected.Code.CODE_INVALID_INPUT)).on(FAIL, CLOSED);
-        fails(IllegalStateException.class, "claim failed", () -> proposal.run(app));
-        proposal.done();
+        deciding("claim")
+                .on(WON, rejected(1, Rejected.Code.CODE_INVALID_INPUT))
+                .on(raised(1, "Misuse"), IDLE)
+                .on(CANCEL, CLOSED)
+                .run(app);
 
-        var policy = deciding("claim")
+        deciding("claim")
                 .on(WON, JUDGE)
                 .on(RULES, rejected(2, Rejected.Code.CODE_INVALID_INPUT))
-                .on(FAIL, CLOSED);
-        fails(IllegalStateException.class, "the policy of decision claim failed", () -> policy.run(app));
-        policy.done();
+                .on(raised(2, "Misuse"), IDLE)
+                .on(CANCEL, CLOSED)
+                .run(app);
 
-        var foreign = deciding("plain").on(FAIL, CLOSED);
         var votes = View.of("app.votes", Vote.class, "admission");
-        fails(IllegalStateException.class, "plain failed", () -> foreign.run(decision(
-                PLAIN, null, (_, _) -> Proposal.of("won").review(Review.of(votes, "approved", Map.of())))));
-        foreign.done();
+        deciding("plain").on(raised(1, "IllegalArgumentException"), IDLE).on(CANCEL, CLOSED).run(decision(
+                PLAIN, null, (_, _) -> Proposal.of("won").review(Review.of(votes, "approved", Map.of()))));
     }
 
     private static Input decide(Decide.Builder decide) {

@@ -12,10 +12,9 @@ from mz_workflows.agents.testing import Scripted, answer
 from mz_workflows.sdk.app import encode
 from mz_workflows.sdk.worker import call_provider
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
-from mz_workflows_contracts.protocol.session import ProtocolError, decode, reply
-from mz_workflows_runtime.deployment import load
-from mz_workflows_runtime.inputs import DONE, OBSERVE, REFUSED, AssignmentId, Command, ProviderReply, Service, Slot
-from mz_workflows_runtime.providers import deliver
+from mz_workflows_runtime.inputs import DONE, NOTHING, OBSERVE, REFUSED, AssignmentId, Command, ProviderReply
+from mz_workflows_runtime.providers import request, settle as record
+from mz_workflows_runtime.registry import load
 
 REQUEST = Request(agent="a", account="a", instructions="", prompt="", history=[], tools=[], output={})
 BOUND = Scripted([]).bound(REQUEST)
@@ -34,26 +33,13 @@ def settle(adapter: Scripted, timeout: timedelta | None = None) -> tuple[pb.Outc
     """Let the runtime deliver one call to a worker. Return what crossed the wire and what it settled."""
     app = App("usage")
     model: Any = app.model("model", adapter, timeout=timeout)
-    outcomes: list[pb.Outcome] = []
-
-    class Worker:
-        async def send(self, raw: bytes):
-            self.pin = decode(raw, "observe")
-
-        async def recv(self) -> bytes:
-            args = model.args.validate_json(self.pin.observe.query.args, strict=True)
-            outcomes.append(await call_provider(model, *args))
-            return reply(self.pin, outcome=outcomes[0])
-
-    async def run():
-        socket: Any = Worker()
-        slot, target = Slot(1), encode(model.args, (REQUEST,))
-        slot.delivery.put_nowait(Command("op", ("run", "1"), OBSERVE, "model", "", target, "", "", "", BOUND))
-        return await deliver(socket, load(app.build_artifact()), asyncio.Queue(), Service(AssignmentId(1, 3)), slot)
-
-    settled = asyncio.run(run()).outcome
+    command = Command("op", ("run", "1"), OBSERVE, "model", "", encode(model.args, (REQUEST,)), "", "", "", BOUND)
+    deployed = load(app.build_artifact())
+    query = request(deployed, AssignmentId(1, 3), command).observe.query
+    outcome = asyncio.run(call_provider(model, *model.args.validate_json(query.args, strict=True)))
+    settled = record(deployed, command, outcome)
     assert isinstance(settled, ProviderReply)
-    return outcomes[0], settled
+    return outcome, settled
 
 
 @pytest.mark.parametrize("turn, stopped", [(ANSWER, None), (TOO_LONG, "schema")], ids=["answer", "schema"])
@@ -66,9 +52,9 @@ def test_a_report_arrives_as_it_was_made(turn, stopped, units):
     assert settled.success == DONE and Reply.model_validate_json(settled.value).stopped == stopped
 
 
-def test_a_report_above_the_bound_is_refused():
-    with pytest.raises(ProtocolError, match="reservation"):
-        settle(Scripted([Measured(ANSWER, BOUND + 1)]))
+def test_a_report_above_the_bound_is_no_answer():
+    _, settled = settle(Scripted([Measured(ANSWER, BOUND + 1)]))
+    assert settled == ProviderReply(NOTHING, "the usage is above what the rules had set aside", -1)
 
 
 def test_a_refused_request_reports_nothing():
@@ -86,5 +72,6 @@ def test_a_timeout_reports_nothing_and_settles_nothing():
     model: Any = app.model("model", Slow([]), timeout=limit)
     outcome = asyncio.run(call_provider(model, REQUEST))
     assert outcome.HasField("unknown") and not outcome.HasField("usage")
-    with pytest.raises(ProtocolError, match="definitive"):
-        settle(Slow([]), limit)
+    # Nothing happened that anybody has to find out about, so the engine can ask again.
+    _, settled = settle(Slow([]), limit)
+    assert settled.success == NOTHING and settled.usage == -1

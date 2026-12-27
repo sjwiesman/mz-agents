@@ -26,8 +26,10 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
+import shipping.ShippingApp;
 import traces.Traces;
 
 /** The call budget, a worker on a scripted connection, and the commands. */
@@ -52,9 +54,11 @@ final class ServingTest {
     static void register(Tests tests) {
         tests.test("a call budget is from 0 to 1024", ServingTest::range);
         tests.test("only an assignment has a call budget", ServingTest::assignments);
+        tests.test("other code has another digest", ServingTest::digests);
         tests.test("a command line explains a mistake", ServingTest::usage);
         if (System.getProperty(NativeCore.LIBRARY) != null) {
             tests.test("a worker runs a job on a scripted connection", ServingTest::scripted);
+            tests.test("a worker names its code", ServingTest::identified);
             tests.test("a budget of zero leaves a nested call to the runtime", ServingTest::deferred);
             tests.test("closing a worker interrupts and closes its connection", ServingTest::interrupted);
             tests.test("a worker that cannot start leaves its connection alone", ServingTest::unopened);
@@ -162,6 +166,32 @@ final class ServingTest {
                             .orElseThrow())
                     .toList();
             equal(List.of(fields), actual);
+        }
+    }
+
+    private static void digests() {
+        String shipping = CodeDigest.of(ShippingApp.application(new BindingTest.Script()).callbacks());
+        equal(32, shipping.length());
+        // It is about the classes, so another instance is the same.
+        equal(shipping, CodeDigest.of(ShippingApp.application(new BindingTest.Script()).callbacks()));
+        equal(false, shipping.equals(CodeDigest.of(Traces.application().callbacks())));
+    }
+
+    private static void identified() throws Exception {
+        String digest = CodeDigest.of(Traces.application().callbacks());
+        for (var named : Map.of("", "", "9c2e", "9c2e", "default", digest).entrySet()) {
+            var script = new Script();
+            var worker = Worker.over(Traces.application(), Traces.DEFINITION.buildArtifact(), script);
+            if (!named.getKey().equals("default")) {
+                worker.identifiedBy(named.getKey());
+            }
+            worker.run();
+            script.sent(HELLO);
+            var hello = UnknownFieldSet.parseFrom(
+                    script.sent.getFirst().getField(HELLO).getLengthDelimitedList().getFirst());
+            equal("java", hello.getField(3).getLengthDelimitedList().getFirst().toStringUtf8());
+            var code = hello.getField(4).getLengthDelimitedList();
+            equal(named.getValue(), code.isEmpty() ? "" : code.getFirst().toStringUtf8());
         }
     }
 

@@ -118,7 +118,7 @@ class Action(_message.Message):
     def __init__(self, name: _Optional[str] = ..., target: _Optional[_Union[_schema_pb2.Schema, _Mapping]] = ..., identity: _Optional[_Union[_schema_pb2.Identity, _Mapping]] = ..., provider: _Optional[_Union[Provider, _Mapping]] = ..., allocation: _Optional[_Union[Allocation, _Mapping]] = ..., inverse: _Optional[_Union[Inverse, _Mapping]] = ...) -> None: ...
 
 class Provider(_message.Message):
-    __slots__ = ("receipt", "timeout_ms", "update", "undo", "compensate", "lookup_ms", "rules")
+    __slots__ = ("receipt", "timeout_ms", "update", "undo", "compensate", "lookup_ms", "rules", "idempotent")
     RECEIPT_FIELD_NUMBER: _ClassVar[int]
     TIMEOUT_MS_FIELD_NUMBER: _ClassVar[int]
     UPDATE_FIELD_NUMBER: _ClassVar[int]
@@ -126,6 +126,7 @@ class Provider(_message.Message):
     COMPENSATE_FIELD_NUMBER: _ClassVar[int]
     LOOKUP_MS_FIELD_NUMBER: _ClassVar[int]
     RULES_FIELD_NUMBER: _ClassVar[int]
+    IDEMPOTENT_FIELD_NUMBER: _ClassVar[int]
     receipt: _schema_pb2.Schema
     timeout_ms: int
     update: bool
@@ -133,7 +134,8 @@ class Provider(_message.Message):
     compensate: bool
     lookup_ms: int
     rules: RuleSettings
-    def __init__(self, receipt: _Optional[_Union[_schema_pb2.Schema, _Mapping]] = ..., timeout_ms: _Optional[int] = ..., update: _Optional[bool] = ..., undo: _Optional[bool] = ..., compensate: _Optional[bool] = ..., lookup_ms: _Optional[int] = ..., rules: _Optional[_Union[RuleSettings, _Mapping]] = ...) -> None: ...
+    idempotent: bool
+    def __init__(self, receipt: _Optional[_Union[_schema_pb2.Schema, _Mapping]] = ..., timeout_ms: _Optional[int] = ..., update: _Optional[bool] = ..., undo: _Optional[bool] = ..., compensate: _Optional[bool] = ..., lookup_ms: _Optional[int] = ..., rules: _Optional[_Union[RuleSettings, _Mapping]] = ..., idempotent: _Optional[bool] = ...) -> None: ...
 
 class Allocation(_message.Message):
     __slots__ = ("applied_by", "rules")
