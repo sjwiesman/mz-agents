@@ -140,6 +140,74 @@ def test_a_waiting_request_can_be_queried(mz):
     asyncio.run(run())
 
 
+def test_a_waiting_quantity_can_be_zero(mz):
+    async def run():
+        app = App("quantities")
+        orders = app.view("app.orders", "id", Order)
+        rates = app.view("app.rates", "zone", LiveRate)
+        seats, reports = app.pool("seats", limit=4), app.counter("reports")
+
+        def rules(order: Order):
+            match order.zone:
+                case "West":
+                    yield seats.take("a", order.boxes)
+                case "reads":
+                    yield wait_for(reports.count("a") >= 1)
+                case "field":
+                    yield wait_for(rates.live("West").price <= 1)
+                case "missing":
+                    yield wait_for(rates.live("North").price <= 1)
+
+        @app.decision(over=orders, rules=rules, wait=True)
+        def sell(ctx: ReadCtx, order: Order) -> Proposal[str]:
+            return Proposal("sold", otherwise="late")
+
+        async with running(mz, app) as db:
+            await wait(db, "SELECT row_key FROM mw.final_outputs", [("A17",)])
+            db.execute(
+                "INSERT INTO app.orders VALUES"
+                " ('take',2,'West'),('read',1,'reads'),('rate',1,'field'),('gap',1,'missing')"
+            )
+            query = "SELECT row_key,reason,name,needs FROM mw.waiting_requests ORDER BY row_key"
+            expected = [
+                ("gap", "missing", "app.rates.price/North", None),
+                ("rate", "field", "app.rates.price/West", None),
+                ("read", "balance", "reports/a", 0),
+                ("take", "balance", "seats/a", 2),
+            ]
+            await wait(db, query, expected)
+
+    asyncio.run(run())
+
+
+def test_a_wait_for_a_worker_has_no_quantity(mz):
+    async def run():
+        app = App("busy")
+        orders = app.view("app.orders", "id", Order)
+        release = asyncio.Event()
+
+        @app.action(key="self")
+        async def ship(order: str) -> str:
+            await release.wait()
+            return order
+
+        @app.workflow(over=orders, commit=[ship])
+        async def send(ctx: Ctx, order: Order) -> str:
+            return await ctx.commit(ship, order.zone)
+
+        def second(db):
+            db.execute("INSERT INTO app.orders VALUES ('B9',1,'East')")
+
+        async with running(mz, app, extra=second) as db:
+            # One worker runs one call, so the other call waits for it.
+            query = "SELECT action,reason,name,needs,available FROM mw.waiting_requests"
+            await wait(db, query, [("ship", "worker", None, None, None)])
+            release.set()
+            await wait(db, "SELECT row_key FROM mw.workflow_outputs ORDER BY row_key", [("A17",), ("B9",)])
+
+    asyncio.run(run())
+
+
 def test_an_empty_pool_is_hidden_without_a_price(mz):
     async def run():
         app = App("empty")
