@@ -104,6 +104,7 @@ def test_exact_completion():
 
         engine = Engine(AsyncMock(), "session", 1, 30, emit)
         deployed = load(app.build_artifact())
+        engine.processes[7] = 7
         worker = engine.peers[7] = engine.slots[1] = Worker(1, 7, 7, deployed)
         assigned = {"evaluate": [Update((1, 3), (("quote", "a"), ("price", "4")))]}
         with pytest.raises(ProtocolError):
