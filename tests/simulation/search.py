@@ -101,7 +101,8 @@ def search(
             bad += bool(result.broken)
             if result.broken:
                 # A long search says at once that there is something to look at.
-                print(f"run {runs} broke {', '.join(sorted(result.properties))}", flush=True)
+                name, detail = result.broken[0]
+                print(f"run {runs} ({schedule.note}) broke {name}: {detail[:200]}", flush=True)
             if time.monotonic() - told > 60:
                 told = time.monotonic()
                 print(f"{runs} runs in {told - begun:.0f} s", flush=True)

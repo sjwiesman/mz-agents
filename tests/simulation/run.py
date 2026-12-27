@@ -169,8 +169,9 @@ class World:
                 makers[thing] = build
 
     def code(self, fingerprint: str) -> int:
-        """The version that this build has. If workers disagree, the first one is right."""
-        return int(self.engine.sources.get((fingerprint, "python"), 1))
+        """The version that this build has. If workers disagree, the first one is right, unless its hello is corrupt."""
+        code = self.engine.sources.get((fingerprint, "python"), "")
+        return int(code) if code.isdecimal() else 1
 
     # What is true at every commit
 
@@ -191,7 +192,9 @@ class World:
                 if (workflow, key) not in self.decided and value not in (f"won {code}", f"lost {code}"):
                     self.result.broke("right then", f"{key} is {value!r} under code {code}")
             elif workflow == "fulfil" and tables["app.orders"].get(key, {}).get("kind") in ("price", "fee"):
-                if value not in (right := expected(tables, self.schedule.moods, code)[key] | {"no fee"}):
+                if value not in (
+                    right := expected(tables, self.schedule.moods, code, self.provider.told)[key] | {"no fee"}
+                ):
                     self.result.broke("right then", f"{key} was {value!r} at {epoch - START}, which is not in {right}")
             elif workflow == "fulfil" and key not in tables["app.orders"]:
                 self.result.broke("right then", f"{key} had an answer at {epoch - START} and no row")
@@ -391,14 +394,17 @@ class World:
         blocked = {row["owner"] for row in unknown.values()}
         answers = self.db.outputs()
         failed = {tuple(failure["owner"]) for failure in self.db.failures()}
-        for key, right in expected(tables, self.schedule.moods, code).items():
+        for key, right in expected(tables, self.schedule.moods, code, self.provider.told).items():
             if f"fulfil:{key}" in blocked:
                 continue
             actual, stuck = answers.get(("fulfil", key)), ("fulfil", key) in failed
             if (actual is None) != stuck:
                 broke("progress", f"{key} is {actual!r} and has {'a' if stuck else 'no'} failure")
             action = tables["app.orders"][key]["kind"]
-            if action in ("ship", "mail") and right != {None} and key not in self.kept(action):
+            if action in ("ship", "mail") and right == {None} and key in self.kept(action):
+                # An earlier build has done it, and the active one could not.
+                right = {f"{THINGS[action]} for {key}"}
+            elif action in ("ship", "mail") and right != {None} and key not in self.kept(action):
                 # A call that never arrived counts as refused, once a person has said so.
                 right = {"refused"}
             elif any(row["subkey"] == key and row["refusal"] == NEVER for row in self.db.log):

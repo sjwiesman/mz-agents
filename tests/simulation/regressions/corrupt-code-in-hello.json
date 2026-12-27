@@ -1,0 +1,29 @@
+{
+  "edits": [],
+  "workers": [
+    {
+      "at": 0,
+      "code": 1,
+      "build": 1
+    }
+  ],
+  "faults": [
+    {
+      "worker": 0,
+      "event": "send",
+      "nth": 1,
+      "action": "corrupt",
+      "ms": 673
+    }
+  ],
+  "moods": [],
+  "switches": [],
+  "slots": 1,
+  "jitter": 0,
+  "restart": 50,
+  "calm": 1000,
+  "clerk": 100,
+  "batch": 128,
+  "tick": 100,
+  "note": "contained: the hello has a code that no worker would send"
+}

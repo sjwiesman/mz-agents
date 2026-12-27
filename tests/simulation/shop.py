@@ -103,6 +103,8 @@ class Provider:
     # The post office decides each operation once and repeats its answer.
     decided: dict[str, bool] = field(default_factory=dict)
     observed: int = 0
+    # What it has told a fee for. An answer outlives the build that asked.
+    told: set[str] = field(default_factory=set)
 
     def mood(self, site: str, key: str, code: int) -> str | None:
         """How this piece of code behaves this time."""
@@ -190,7 +192,11 @@ def shop(provider: Provider, code: int = 1, number: int = 0, build: int = 1) -> 
     async def fee(sku: str) -> int:
         provider.observed += 1
         how = await provider.ask("fee", sku, ObservationFailed)
-        return "seven" if how == "invalid" else FEE  # ty: ignore[invalid-explicit-return]
+        if how == "invalid":
+            return "seven"  # ty: ignore[invalid-explicit-return]
+        if how != "late":
+            provider.told.add(sku)
+        return FEE
 
     @app.action(key="order", timeout=timedelta(milliseconds=TIMEOUT))
     async def ship(ctx: ActionCtx, parcel: Parcel) -> str:
@@ -282,12 +288,13 @@ def shop(provider: Provider, code: int = 1, number: int = 0, build: int = 1) -> 
 
 
 def expected(
-    tables: dict[str, dict[str, dict[str, Any]]], moods: tuple[Mood, ...], code: int
+    tables: dict[str, dict[str, dict[str, Any]]], moods: tuple[Mood, ...], code: int, told: set[str]
 ) -> dict[str, set[str | None]]:
     """The right answers of each order for these rows. None stands for a failure, because its code still fails.
 
     A refusal stands, however short the reason for it was. Each order asks for itself, so if the provider refuses
-    a few times, that hits some of them.
+    a few times, that hits some of them. A fee that the provider has told stands as well, unless the reply was
+    lost, even if the code that is active now could not ask for it.
     """
     answers: dict[str, set[str | None]] = {}
     for key, order in tables.get("app.orders", {}).items():
@@ -302,7 +309,7 @@ def expected(
         elif kind in ("price", "fee"):
             answers[key] = {None if cents < 0 else str(cents * order["units"] * code + (FEE if kind == "fee" else 0))}
             if kind == "fee" and always - {"refuse"}:
-                answers[key] = {None}
+                answers[key] = answers[key] | {None} if sku in told else {None}
             if refused:
                 answers[key].add("no fee")
         elif kind == "hold":
