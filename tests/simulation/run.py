@@ -64,6 +64,10 @@ SOMETIMES = frozenset(
         "a failure was lost",
         "a failure was unanswered",
         "a failure was refused",
+        "another build took over during a job",
+        "another build took over during a call",
+        "an earlier build came back during a job",
+        "a build undid the hold of another",
     }
 )
 
@@ -155,6 +159,14 @@ class World:
                     self.reach("a call took effect after the runtime had given up on it")
         if any(len(sent) > 1 for sent in calls.values()):
             self.reach("an idempotent action went out again")
+        builds = [worker.build for worker in self.schedule.workers]
+        makers: dict[tuple[str, str], int] = {}
+        for call in self.provider.calls:
+            thing, build = (call.action, call.key), builds[call.worker]
+            if call.verb == "undo" and makers.get(thing, build) != build:
+                self.reach("a build undid the hold of another")
+            elif call.verb != "undo":
+                makers[thing] = build
 
     def code(self, fingerprint: str) -> int:
         """The version that this build has. If workers disagree, the first one is right."""
@@ -257,9 +269,12 @@ class World:
             fingerprint = self.db.deploy(shop(self.provider, build=build).build_artifact())
             self.numbers[fingerprint] = build
             if activates and fingerprint != self.db.active:
-                self.reach("another build took over")
                 if any(worker.epoch is not None for worker in self.engine.slots.values()):
                     self.reach("another build took over during a job")
+                    if any(active == fingerprint for _, _, active in self.past):
+                        self.reach("an earlier build came back during a job")
+                if any(call.flying for call in self.provider.calls):
+                    self.reach("another build took over during a call")
                 self.db.activate(fingerprint)
 
     async def run(self) -> Result:
