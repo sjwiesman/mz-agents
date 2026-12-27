@@ -158,7 +158,7 @@ DDIR reserves the offer and usage bound when assigning service. The runtime requ
 
 All three require a separately fenced settlement. Withdrawal after a send cannot erase the obligation to settle it. For external calls the worker echoes the operation ID and assignment. The runtime validates the receipt or definitive refusal and any reported usage. Omitted usage keeps the estimate. Explicit zero releases the reservation. Only an [idempotent](#when-a-worker-or-its-code-fails) action is ever sent again.
 
-`Outcome.unknown` says that an action may have happened, and why nobody knows. It frees the worker like any reply, and [doubts.ddp](../packages/runtime/src/mz_workflows_runtime/ddp/program/doubts.ddp) keeps the resource closed. Its evidence is the operation ID with the suffix `:unknown`, so settling the operation under its own ID reruns the reader. `Frame.inquire` carries the original `Act` to a lookup handler. A row in `mw.settlements` has the same effect. The first answer wins, and a person goes before a lookup in the same cut. A refusal by a person does not count while a repeat of an [idempotent](#when-a-worker-or-its-code-fails) action is under way, because the repeat can still take effect.
+`Outcome.unknown` says that an action may have happened, and why nobody knows. It frees the worker like any reply, and [doubts.ddp](../packages/runtime/src/mz_workflows_runtime/ddp/program/doubts.ddp) keeps the resource closed. Its evidence is the operation ID with the suffix `:unknown`, so settling the operation under its own ID reruns the reader. `Frame.inquire` carries the original `Act` to a lookup handler. A row in `mw.settlements` has the same effect. The first answer wins, and a person goes before a lookup in the same cut. A refusal by a person does not count while a repeat of an [idempotent](#when-a-worker-or-its-code-fails) action is under way, because the repeat can still take effect. Deleting that row takes the answer back.
 
 ## When a worker or its code fails
 
@@ -167,13 +167,27 @@ All three require a separately fenced settlement. Withdrawal after a send cannot
 | What goes wrong | What the engine does |
 | --- | --- |
 | Workflow code raises an error | The call ends with `End.failure`, which holds the type and place of the error and never its message. Its reads stay evidence, so a change to one of them runs it again |
-| The worker is lost during an evaluation | Another worker runs it after a second, and after the next loss in 10 seconds. The third in a row parks it until one of the rows it read changes, and for at least 100 seconds |
+| The worker is lost during an evaluation | Another worker runs it after a second, and after the next loss in 10 seconds. The third in a row [of one kind](#who-is-to-blame) parks it until one of the rows it read changes, and for at least 100 seconds |
 | The worker is lost before a call was sent | The job goes back as it came |
 | The worker is lost after an action was sent | The outcome is unknown, unless the action is idempotent |
-| An observable has no usable answer, or anything says `Outcome.retryable` | The engine asks again after 1 second and after 10. The third time parks it |
+| An observable has no usable answer, or anything says `Outcome.retryable` | The engine asks again after 1 second and after 10. The third time of one kind parks it |
 | An undo is refused | The hold stays and nothing is sent |
+| A request does not match what its key has for good, or a hold that nothing can update | It waits and `mw.failures` lists it as `stuck`. Only another request helps, so `mw.retries` does not |
 
 A worker is **lost** when its connection closes before the runtime has let it [leave](#how-a-worker-leaves), when it breaks the protocol or when its time is up. The time counts in the timestamps of Materialize, from the assignment of an evaluation and from the send of a call. It is `--timeout` for an evaluation, and at least 5 seconds more than the declared timeout for a call. The runtime closes the connection of a lost worker, and nothing that it still sends counts. A finished reply that contradicts itself also counts as a loss, but its worker stays connected. A worker process that runs on can still finish a provider call, which is why the outcome is unknown.
+
+### Who is to blame
+
+When a connection closes, every job in that worker process may be lost, and nobody can say which one did it. [blame.ddp](../packages/runtime/src/mz_workflows_runtime/ddp/program/blame.ddp) finds out.
+
+- **A process that dies.** After two in a row, the job makes its next attempt alone in its process. If that one dies as well, the job is parked. An answer of any kind in between starts the count again.
+- **A timeout or a broken reply** is the job's own. Three in a row park it, and it never needs a process to itself. A row can lose a worker in both ways, and then each kind counts alone, with 10 seconds between the attempts.
+
+The mark belongs to the job. A changed row, `mw.retries` or a new build lets a parked row run again, but still alone, until it answers. It covers calls as well. An idempotent action goes out again for as long as it takes, and from the third dead process on it goes out alone.
+
+[assignment.ddp](../packages/runtime/src/mz_workflows_runtime/ddp/program/assignment.ddp) finds the process. It takes an idle one, or gives the one with the fewest jobs nothing new until it is empty. While other jobs wait, at most a quarter of the processes are used this way, and at least one. With a single process all other jobs wait for the one that runs alone. With one worker in each process nobody has company anyway.
+
+The runtime cannot tell a crash from a lost connection. Code that freezes a whole process without ending it looks like a timeout in each of its workers.
 
 **Idempotent actions.** An action with `Provider.idempotent` goes out again under the same operation ID until there is a definitive answer. The first pause is as long as the doubt has lasted, at least a second, and at most 5 minutes. So the service must decide each operation once and repeat that answer, whether it was a receipt or a refusal. [Repeat](../formal/spec/Repeat.tla) shows what goes wrong otherwise.
 

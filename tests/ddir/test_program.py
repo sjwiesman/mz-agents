@@ -204,7 +204,8 @@ def test_provider_events_release_the_original_slot():
     done = list(pulse("service_done", (2, 7), (), 19))
     assert list(inputs.changes(inputs.Settlement(job), 3, 19)) == done
     for channel, outcome in [("reports", 0), ("settlements", ProviderReply(0, "refused", 0))]:
-        assert list(inputs.changes(inputs.Settlement(job, outcome), 3, 19)) == [
+        assert list(inputs.changes(inputs.Settlement(job, outcome, inputs.DIED), 3, 19)) == [
+            *pulse("fates", (2, 7), inputs.DIED, 19),
             *done,
             *pulse(channel, (2, 7), outcome, 19),
         ]

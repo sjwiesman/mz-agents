@@ -61,6 +61,10 @@ let wire_rules = input "rules" : (Ticket, (Question, RuleInput));
 let slots = input "slots" : (int, int);
 let activated = input "activated" : ((), Epoch);
 
+-- blame.ddp is missing here, because it needs to know how each job ended. Say
+-- directly which jobs have to run alone.
+let alone = input "alone" : (Owner, ()) | map((o, _) -> (o inject Evaluate, ()));
+
 -- failures.ddp is missing here, because it reads the inbox. Say directly who has
 -- to wait after a failure and which failed calls somebody asks to try again.
 --

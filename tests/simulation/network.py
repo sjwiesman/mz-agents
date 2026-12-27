@@ -171,7 +171,9 @@ class Network:
 
     def crash(self, number: int):
         """What a segmentation fault or an endless allocation in user code does. No frame leaves after it."""
-        self.peers[number].act(Fault(number, "code", 0, "kill"))
+        # They are in the order in which they started.
+        [peer] = [peer for peer in self.peers if peer.number == number]
+        peer.act(Fault(number, "code", 0, "kill"))
 
     def start(self, number: int, app: App, peer: Worker, faults: tuple[Fault, ...]):
         # A worker without a process number gets a process of its own.

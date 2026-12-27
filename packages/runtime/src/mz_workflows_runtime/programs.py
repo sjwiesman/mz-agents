@@ -28,6 +28,7 @@ PARTS = (
     "reasons",
     "doubts",
     "waiting",
+    "blame",
     "assignment",
     "delivery",
     "intake",

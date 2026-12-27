@@ -40,6 +40,9 @@ from mz_workflows_contracts.values import digest
 from .bridge import Cut, mirror_rows, storable
 from .codec import Change, Update, checked
 from .inputs import (
+    ANSWERED,
+    DIED,
+    SILENT,
     AssignmentId,
     Authorize,
     Command,
@@ -75,6 +78,7 @@ INPUTS = (
     "constants",
     "end",
     "facts",
+    "fates",
     "final_names",
     "finish",
     "hidden",
@@ -357,7 +361,7 @@ class Engine:
             case Disconnected(socket):
                 self.processes.pop(socket, None)
                 if isinstance(worker := self.sockets.pop(socket, None), Worker):
-                    await self.lose(worker, "the connection closed")
+                    await self.lose(worker, "the connection closed", DIED)
             case Idle(token):
                 self.seen[token] = self.published
                 await self.queue(entry)
@@ -414,7 +418,7 @@ class Engine:
             case Call(id, Command() as command, pb.Frame() as frame):
                 outcome = decode(data, "outcome", pin=frame).outcome
                 worker.exchange = None
-                await self.queue(Settlement(id, settle(worker.deployed, command, outcome)))
+                await self.queue(Settlement(id, settle(worker.deployed, command, outcome), ANSWERED))
             case _:
                 raise ProtocolError("a worker spoke out of turn")
 
@@ -478,10 +482,13 @@ class Engine:
     async def expel(self, worker: Worker, reason: str):
         log.warning("Worker %s loses its connection: %s", worker.number, reason)
         await self.reject(worker.socket, reason)
-        await self.lose(worker, reason)
+        await self.lose(worker, reason, SILENT)
 
-    async def lose(self, worker: Worker, reason: str):
-        """The session is over. Nothing that its worker still says or does counts."""
+    async def lose(self, worker: Worker, reason: str, fate: int):
+        """The session is over. Nothing that its worker still says or does counts.
+
+        The fate is DIED if the whole process may be gone, and SILENT if only this worker is at fault.
+        """
         worker.closed = True
         if not worker.leaving:
             await self.queue(worker.slot(open=False))
@@ -490,10 +497,10 @@ class Engine:
                 # The rows that it has read are evidence of what went wrong.
                 await stream.flush()
                 worker.exchange = None
-                await self.queue(Lost(stream.job.id, True, reason))
+                await self.queue(Lost(stream.job.id, fate, reason))
             case Call(id, Command() as command):
                 worker.exchange = None
-                await self.queue(Settlement(id, silence(command, reason)))
+                await self.queue(Settlement(id, silence(command, reason), fate))
             case _:
                 # Without permission nothing was sent. dispatch gives the job back once the dataflow has decided.
                 pass
@@ -614,7 +621,8 @@ class Engine:
                     command = Command(*checked(COMMAND, row.value))
                     if reason := unable(worker.deployed, command):
                         worker.exchange = None
-                        await self.queue(Settlement(key, reason))
+                        # The worker was not asked, so this says nothing about its process.
+                        await self.queue(Settlement(key, reason, SILENT))
                         continue
                     call.command, call.frame = command, request(worker.deployed, key, command)
                     await self.emit(Send(worker.socket, call.frame.SerializeToString()))
@@ -628,7 +636,7 @@ class Engine:
         if worker.closed:
             # The dataflow did not know yet. The job goes back as it came.
             gone = "the worker left before it started"
-            await self.queue(Settlement(id) if row is None else Lost(id, False, gone))
+            await self.queue(Settlement(id) if row is None else Lost(id, None, gone))
             return
         if row is None:
             worker.exchange = Call(id)

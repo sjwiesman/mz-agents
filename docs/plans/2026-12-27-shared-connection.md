@@ -80,10 +80,10 @@ One worker per process, the default, runs as today: on the main thread, in one e
 
 Three losses in a row park a row. A row that kills its process takes the jobs of its neighbors along, and they could be parked with it.
 
-**The rule: a job that was lost twice makes its next attempt alone in its process.** If the process dies again, nobody else can be to blame.
+**The rule: a job whose process died twice in a row makes its next attempt alone in its process.** If the process dies again, nobody else can be to blame, and the job is parked. A timeout or a broken reply is the job's own fault, so three of those park it as today, and it is never isolated for them.
 
 1. A poisonous row and seven innocent ones run in one process. It dies. All eight run again after a second, anywhere.
-2. The poisonous one kills another process. It has two losses, and so may some of the innocent ones.
+2. The poisonous one kills another process. It has lost two, and so may some of the innocent ones.
 3. Each of these now runs alone. The innocent ones finish and are cleared. The poisonous one is parked.
 
 The first version allowed one suspect in each process. A review broke it: three different poisonous rows could still park an innocent one, and a crash of many processes would have recovered one job at a time.
@@ -91,8 +91,9 @@ The first version allowed one suspect in each process. A review broke it: three 
 - **Alone.** The engine prefers a process that is idle. Otherwise it reserves the one with the fewest jobs, gives it nothing new and waits until it is empty. Only some of the processes can be reserved at once, but at least one.
 - **The cost.** With a single process, its other workers wait while such a job runs.
 - **The mark belongs to the job** and not to its question. It ends when the job answers or nobody needs it any more. An edit, a retry by a person or a new build lets a parked row run again, but still alone. Otherwise a row that changes all the time could crash its neighbors forever.
-- **Every kind of job counts**, also observations, lookups and repeated idempotent actions. Only a missing answer counts, and not one that says `Retryable`. A repeated action still goes on forever, as today, but it no longer hurts anybody.
-- **A call that waits to run alone** takes no units from a pool until it starts.
+- **Every kind of job counts**, also observations, lookups and repeated idempotent actions. Any answer starts the count again, also an error or `Retryable`. A repeated action still goes on forever, as today, but it no longer hurts anybody.
+- **A call that waits to run alone** counts its pool units in each cut, like any other call that waits for a worker. The first version wanted to leave it out, but then others could take the units each time and it would never start. A process is kept free for it, so the wait ends.
+- **Frozen code.** Python code that holds the global lock can make its neighbors time out. An innocent row is parked only if that happens to it three times in a row.
 
 With one worker per process every attempt is alone, so nothing changes. An action that is under way when a process dies has an unknown outcome, as today. More workers mean more of those for each crash, and the guide has to say so.
 
@@ -100,7 +101,7 @@ With one worker per process every attempt is alone, so nothing changes. An actio
 
 **Properties**
 - A lost worker has a cause of its own, or its process was killed or cut.
-- A row is parked only if its last loss happened alone.
+- A row is parked only for three losses of its own, or if its last process died with nobody else in it.
 - With k workers that have something to send, the next piece of each leaves within k pieces.
 - A job never goes to a busier process while a less busy one has a free worker.
 
@@ -116,7 +117,7 @@ With one worker per process every attempt is alone, so nothing changes. An actio
 
 ## 7. Order
 
-1. **Load, then blame** in the dataflow, the models and the simulator. Real connections report one worker per process until step 3. Load is done.
+1. **Load, then blame** in the dataflow, the models and the simulator. Real connections report one worker per process until step 3. Both are done.
 2. **The protocol** in the listener and the core, tested with one to eight workers from the start.
 3. **`serve --workers N`** in Python, then Java, then TypeScript.
 4. **The benchmark** and the guides, which use "worker process" throughout. The log names the process and its jobs when one dies.

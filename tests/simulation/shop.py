@@ -139,6 +139,9 @@ class Provider:
                     raise EffectUnknown("cannot tell")
                 case "hang":
                     await asyncio.get_running_loop().create_future()
+                case "crash":
+                    self.crash(peer.number)
+                    await asyncio.get_running_loop().create_future()
                 case "stray" if call:
                     self.strays.append(asyncio.create_task(self.land(call)))
                     call = None

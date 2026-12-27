@@ -43,7 +43,7 @@ A fault strikes at the nth frame sent or received, some time after a frame is ou
 
 ## Properties
 
-The [application](../tests/simulation/shop.py) has a path for each kind of request. Its provider writes down what really happened. The [properties](../tests/simulation/run.py) use that record, the rows and the public views. They never ask the engine what it thinks should be true, with one exception. To judge the [order of the jobs](../tests/simulation/line.py), the simulator reads from the dataflow which jobs are ready and which workers are free. It then keeps the line itself, as a plain dict, and compares every assignment with it. They hold at every commit, or once the faults have stopped and the work is done. Each version of the code has other prices, so an answer tells which build it is from. The docstring of `run.py` lists them.
+The [application](../tests/simulation/shop.py) has a path for each kind of request. Its provider writes down what really happened. The [properties](../tests/simulation/run.py) use that record, the rows and the public views. They never ask the engine what it thinks should be true, with one exception. To judge the [order of the jobs](../tests/simulation/line.py), the simulator reads from the dataflow which jobs are ready and which workers are free. It then keeps the line itself, as a plain dict, and compares every assignment with it. It also keeps a ledger of how each job ended and who ran beside it. The ledger says who has to run alone, and whether a job that was given up had only itself to blame. The properties hold at every commit, or once the faults have stopped and the work is done. Each version of the code has other prices, so an answer tells which build it is from. The docstring of `run.py` lists them.
 
 [Mutants](../tests/simulation/test_mutants.py) show that the properties can fail. Each one breaks the runtime in one way, such as sending a lost action again, and names the property that has to notice. Add one with every new rule for failures.
 
@@ -51,9 +51,9 @@ The [application](../tests/simulation/shop.py) has a path for each kind of reque
 
 **Workers come and go.** In every third random schedule up to six more workers join at some time, and some of the workers leave. An equal one always stays, because otherwise the rest of the work would rightly wait forever. A worker that is asked to leave and has no fault of its own must end with a normal close, whether it had a job, had none, or got one that had crossed its message.
 
-**Workers share processes.** In half of the random schedules each worker gets up to three others in its process. When one of them kills the process, all of them are lost at the same moment.
+**Workers share processes.** In half of the random schedules each worker gets up to three others in its process. When one of them kills the process, all of them are lost at the same moment. In some of these schedules the code for one or two orders crashes two or three times, or always, while other orders arrive.
 
-A person takes part as well. They settle unknown outcomes from what the provider wrote down, and retry a row twice for each cause: the kind of the failure, the function and the build.
+A person takes part as well. They settle unknown outcomes from what the provider wrote down, take back an answer that turned out wrong, and retry a row twice for each cause: the kind of the failure, the function and the build.
 
 ## When a search finds something
 

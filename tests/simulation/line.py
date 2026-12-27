@@ -2,21 +2,32 @@
 
 The dataflow finds the oldest jobs in an index of counts. Here a dict holds the line, and sorting it says who is
 next. Both start from the same facts, which jobs could run and which workers are busy or free.
+
+Who has to run alone is worked out here from how each job ended. A ledger keeps the losses of every job, and who ran
+in the same process at the time.
 """
 
 from collections import Counter
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from itertools import islice
 
+from mz_workflows_runtime.inputs import ANSWERED, DIED
 from mz_workflows_runtime.server import Server, Tail
 
+Job = tuple[str, str]
+
 # A service is ("", resource) here, as in the output for the engine. An evaluation is (workflow, key).
-PROBES = """
-output "line_ready" = ready_jobs | map((job, _) -> (job match (Service (r -> ("", r)), Evaluate (o -> o)), ()));
-output "line_free" = free;
-output "line_busy" = slots(slot, process) * occupied(slot, _) |- (slot, process);
-output "line_started" = assigned | map((id : AssignmentId, (job, _)) ->
-    (id.slot, job match (Service (r -> ("", r)), Evaluate (o -> o))));
+NAME = 'job match (Service (r -> ("", r)), Evaluate (o -> o))'
+PROBES = f"""
+output "line_ready" = ready_jobs | map((job, _) -> ({NAME}, ()));
+output "line_slots" = slots;
+output "line_busy" = hosted(id, _) * held(id, job) |- (id, job)
+    | map((id : AssignmentId, job) -> (id.slot, {NAME}));
+output "line_started" = assigned | map((id : AssignmentId, (job, _)) -> (id, {NAME}));
+output "line_alone" = alone | map((job, _) -> ({NAME}, ()));
+output "line_needed" = concerned | map((job, _) -> ({NAME}, ()));
+output "line_parked" = (giving_up | map((o, _) -> (o, ()))) + (spent_calls | map((r, _) -> (("", r), ())));
 """
 
 
@@ -30,50 +41,159 @@ def seats(free: Collection[int], busy: Collection[int], homes: Mapping[int, int]
         yield slot
 
 
+def places[T](
+    slots: Collection[int], busy: Mapping[int, bool], homes: Mapping[int, int], alone: Sequence[T], others: Sequence[T]
+) -> list[tuple[int, T]]:
+    """Which slot gets which job. Both lines start with the job that has waited longest.
+
+    busy has every slot with a job, also that of a worker that leaves, and whether the job runs alone.
+    """
+    load = Counter(homes[slot] for slot in busy)
+    taken = {homes[slot] for slot, lone in busy.items() if lone}
+    rooms = {homes[slot] for slot in slots}
+    free = set(slots) - busy.keys()
+    most = len(rooms | taken)
+    if others:
+        most = -(-most // 4)
+    # The emptiest processes are kept free for the jobs that run alone.
+    kept = sorted(rooms - taken, key=lambda room: (load[room], room))[: max(min(len(alone), most - len(taken)), 0)]
+    pairs = [
+        (min(slot for slot in free if homes[slot] == room), job)
+        for room, job in zip(kept, alone, strict=False)
+        if not load[room]
+    ]
+    closed = taken.union(kept)
+    return pairs + list(zip(seats({s for s in free if homes[s] not in closed}, busy, homes), others, strict=False))
+
+
+@dataclass
+class Run:
+    job: Job
+    process: int
+    # Whether another job ran in the process at any time during this one.
+    company: bool
+
+
+@dataclass
+class Losses:
+    """What happened to a job since it was last needed."""
+
+    # Dead processes in a row.
+    deaths: int = 0
+    # Every other end, also an answer. An observable can fail with one.
+    others: int = 0
+    # Whether the last end was that of a process with several jobs.
+    crowd: bool = False
+
+
 class Line:
     def __init__(self, broke, reach):
         self.broke, self.reach = broke, reach
         self.tails: dict[str, Tail] = {}
-        # The jobs that could run, the free slots, and since when each job has waited.
-        self.ready: set[tuple[str, str]] = set()
-        self.free: set[int] = set()
-        self.busy: set[int] = set()
+        # The jobs that could run, the slots, those with a job, and since when each job has waited.
+        self.ready: set[Job] = set()
+        self.slots: set[int] = set()
+        self.busy: dict[int, Job] = {}
         # The process of every slot there ever was, as the network knows it.
         self.homes: dict[int, int] = {}
-        self.waiting: dict[tuple[str, str], int] = {}
+        self.waiting: dict[Job, int] = {}
+        # Who runs alone according to the dataflow, and what it should know about that.
+        self.alone: set[Job] = set()
+        self.runs: dict[tuple[int, int], Run] = {}
+        self.losses: dict[Job, Losses] = {}
+        # Rows that were deleted. If one comes back at once, the dataflow may not have noticed.
+        self.deleted: set[Job] = set()
 
     async def follow(self, db: Server):
-        self.tails = {name: await db.tail(f"line_{name}") for name in ("ready", "free", "busy", "started")}
+        names = ("ready", "slots", "busy", "started", "alone", "needed", "parked")
+        self.tails = {name: await db.tail(f"line_{name}") for name in names}
 
-    def check(self, epoch: int):
-        """Go through the times that have closed. A deadline can start work between two cuts."""
+    def ended(self, id: tuple[int, int], fate: int | None):
+        """The engine says how a job ended. Nobody ran it if the fate is None."""
+        if (run := self.runs.pop(tuple(id), None)) is None or fate is None:
+            return
+        losses = self.losses.setdefault(run.job, Losses())
+        losses.crowd = fate == DIED and run.company
+        if fate == DIED:
+            losses.deaths += 1
+        else:
+            losses.others += 1
+        if losses.crowd and losses.deaths > 1:
+            self.reach("a job with company was lost twice")
+        if fate == ANSWERED:
+            losses.deaths = 0
+            self.deleted.discard(run.job)
+
+    def check(self, epoch: int, rows: Collection[Job]):
+        """Go through the times that have closed. A deadline can start work between two cuts.
+
+        rows has every row that exists. The dataflow must not forget a job of theirs.
+        """
         moments: dict[int, dict[str, list]] = {}
         for name, tail in self.tails.items():
             for row in tail.drain(epoch):
                 moments.setdefault(row.time, {}).setdefault(name, []).append(row)
         for at in sorted(moments):
-            self.close(at, **moments[at])
+            self.close(at, rows, **moments[at])
 
-    def close(self, at: int, ready: list = [], free: list = [], busy: list = [], started: list = []):  # noqa: B006
-        for facts, rows in ((self.ready, ready), (self.free, free), (self.busy, busy)):
-            for row in rows:
-                (facts.add if row.diff > 0 else facts.remove)(row.key)
+    def close(self, at: int, rows: Collection[Job], **changes: list):
+        for name in ("ready", "slots", "alone"):
+            facts = getattr(self, name)
+            for row in sorted(changes.get(name, ()), key=lambda row: row.diff):
+                (facts.add if row.diff > 0 else facts.discard)(row.key)
+        for row in sorted(changes.get("busy", ()), key=lambda row: row.diff):
+            if row.diff > 0:
+                self.busy[row.key] = row.value
+            else:
+                del self.busy[row.key]
+        for row in changes.get("needed", ()):
+            if row.diff < 0 and row.key not in rows:
+                self.losses.pop(row.key, None)
         if self.waiting.keys() - self.ready:
             self.reach("a job left the line before a worker took it")
         self.waiting = {job: self.waiting.get(job, at) for job in self.ready}
+        self.match(at, [row for row in changes.get("started", ()) if row.diff > 0])
+        for row in changes.get("parked", ()):
+            losses = self.losses.get(row.key, Losses())
+            if row.diff > 0 and losses.others < 3 and (losses.crowd or losses.deaths < 3):
+                self.broke("own fault", f"at {at} {row.key} was given up after {losses}")
+
+    def match(self, at: int, started: list):
         # Jobs that arrive together can go in any order, except that a service goes first.
         turns = {job: (since, bool(job[0])) for job, since in self.waiting.items()}
-        slots = list(islice(seats(self.free, self.busy, self.homes), len(turns)))
-        right = sorted(zip(slots, sorted(turns.values()), strict=False))
-        pairs = sorted((row.key, row.value) for row in started if row.diff > 0)
+        lines = [sorted(turns[job] for job in turns if (job in self.alone) == lone) for lone in (True, False)]
+        lone = {slot: job in self.alone for slot, job in self.busy.items()}
+        right = sorted(places(self.slots, lone, self.homes, *lines))
+        pairs = sorted((row.key[0], row.value) for row in started)
         jobs = {job for _, job in pairs}
         if len(jobs) < len(pairs) or [(slot, turns.get(job)) for slot, job in pairs] != right:
             self.broke("in order", f"at {at} {pairs} started, and the turns were {right}")
         if len(pairs) > 1:
             self.reach("several jobs started at once")
-        if slots != sorted(self.free)[: len(slots)]:
-            self.reach("a job went past a busier process")
+        free = self.slots - self.busy.keys()
+        if not any(lone.values()) and not lines[0]:
+            slots = list(islice(seats(free, self.busy, self.homes), len(turns)))
+            if slots != sorted(free)[: len(slots)]:
+                self.reach("a job went past a busier process")
+        elif lines[0] and lines[1] and any(self.homes[slot] == self.homes[other] for slot in free for other in lone):
+            self.reach("a process was kept free for a job that runs alone")
         if pairs and len({since for since, _ in turns.values()}) > 1 and len(turns) > len(pairs):
             self.reach("a job started while younger ones waited")
         for job in jobs & self.waiting.keys():
             del self.waiting[job]
+        for row in started:
+            self.begin(at, row.key, row.value)
+
+    def begin(self, at: int, id: tuple[int, int], job: Job):
+        """See who is in the process already, and whether this job may join."""
+        process, deaths = self.homes[id[0]], self.losses.get(job, Losses()).deaths
+        others = [run for run in self.runs.values() if run.process == process]
+        run = self.runs[tuple(id)] = Run(job, process, bool(others))
+        for other in others:
+            other.company = True
+        if (deaths >= 2) != (job in self.alone) and job not in self.deleted:
+            self.broke("alone", f"at {at} {job} started after {deaths} dead processes")
+        if others and any(other.job in self.alone for other in (run, *others)):
+            self.broke("alone", f"at {at} {job} joined {[other.job for other in others]} in process {process}")
+        if deaths >= 2:
+            self.reach("a job ran alone")

@@ -345,9 +345,9 @@ The action name and its key identify one resource across all workflows. The key 
 | Held by another owner | Wait. | Wait. |
 | Permanent | Reuse an exact match. | Reuse an exact match. |
 
-A permanent resource cannot be demoted, automatically released or changed. A mismatched request stays unresolved. Use the result of an awaited call when the workflow output must depend on confirmation.
+A permanent resource cannot be demoted, automatically released or changed. A mismatched request stays unresolved, and `mw.failures` lists it as `stuck` until the row or the code asks for something else. So does a request for a key that was refused for good with another target. If a changed order deserves another action, put the revision into the key. Use the result of an awaited call when the workflow output must depend on confirmation.
 
-- Commit-only actions need only the create handler. Maintenance requires `@action.undo` taking the latest receipt and returning `None`. Implement `@action.update` taking that receipt and the new target, returning a replacement receipt. Without it, a changed target waits and the hold stays intact. See [Studios](examples/workflows/studios/app.py).
+- Commit-only actions need only the create handler. Maintenance requires `@action.undo` taking the latest receipt and returning `None`. Implement `@action.update` taking that receipt and the new target, returning a replacement receipt. Without it, a changed target waits, also as `stuck`, and the hold stays intact. See [Studios](examples/workflows/studios/app.py).
 - Every handler may take a leading `ctx: ActionCtx`. Its `id` identifies this provider operation, `owner` identifies the declaring workflow row and `key` is the resource key. Use `ctx.id` for deduplication. Raise `EffectFailed` only for a definitive refusal. Any other exception or a timeout makes the outcome [unknown](#when-nobody-knows-whether-it-happened).
 - `promote_after` needs both permissions and a positive duration. The await returns the hold receipt immediately upon confirmation. Materialize measures elapsed time from the first successful hold settlement. Updates preserve that start. Successful cleanup resets it. At the deadline the same owner must still authorize the exact held target. Promotion copies the receipt locally and takes nothing more from any pool. If the provider itself must finalize a purchase, model that as a separate commit.
 - A [saga](docs/coordination.md#reverse-compensation) can register `@action.compensate` for business-specific reversal. Regular maintenance always uses `undo`.
@@ -685,7 +685,8 @@ One bad row does not stop the others.
 
 - **An error in workflow code** ends that call. The same rows would raise it again, so the engine waits until one of them changes.
 - **A worker that you stop** [finishes its job first](#stop-a-worker), so nothing runs twice and no outcome is unknown.
-- **A lost worker** costs nothing but time. Its row runs again on another worker after a second. A row that has lost three workers in a row is left alone until its input changes.
+- **A lost worker** costs nothing but time. Its row runs again on another worker after a second. After three timeouts or broken replies in a row it is left alone until its input changes.
+- **A crash takes the whole worker process along**, with every job that runs in it. The runtime cannot see which job caused it. A row that was in two crashes in a row makes its next attempt alone in a process. If that one dies too, the row is left alone until its input changes. No row is given up because of a neighbor.
 - **An observable that raises, times out or returns a wrong value** is asked three times in about eleven seconds. Raise `Retryable` in an action for the same treatment, but only if nothing has happened yet.
 - **An undo that is refused** leaves the hold where it is. The row can still finish and have a valid answer.
 - **Holds stay while a row fails**, even if the row has changed and no longer needs them. Only a run that finishes says what to keep. Delete the row to release them at once.

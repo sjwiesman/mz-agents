@@ -10,23 +10,26 @@
 --   what went wrong                      what the engine does
 --   workflow code raised an error        keeps the reads and waits for a change
 --   the worker was lost during a run     runs it again on another worker
---   the same run lost three workers      waits for a change
+--   its process died twice               runs it again, alone in a process
+--   the same run was lost three times    waits for a change
 --   a call was lost before it was sent   offers it again, see delivery.ddp
 --   an action was lost after that        opens a doubt, see doubts.ddp
 --   an observation got no answer         asks again, three times
+--   a request can never be granted       shows it and waits for a change
 --   an undo was refused                  keeps the hold, and waits for a person
 --
 -- Whoever waits here also tries again as soon as another build is active.
 --
 -- An error in the code would come back on the same rows, so there is no retry.
 -- A lost worker says little about the row, so there is. After three losses in
--- a row the input probably kills workers, and it stops there.
+-- a row the input probably kills workers, and it stops there. blame.ddp makes
+-- sure that they are not the fault of another row.
 
 -- 1. Which runs were lost?
 --
 --   lost_jobs    (slot, start) -> (whether it started, what happened)
 --   lost_runs    evaluations among them -> ()
---   struck       owner -> (question, what happened)
+--   struck       owner -> (question, its fate as in blame.ddp, what happened)
 --
 -- A run can be assigned to a connection that has just closed. Nothing ran then,
 -- and nobody counts it. A reply whose facts contradict each other is as
@@ -36,8 +39,8 @@
 -- read by then is still in the inbox at this cut.
 let lost_jobs = input "lost" : (AssignmentId, (int, Text));
 let lost_runs = lost_jobs(id, _) * evaluating(id, _) |- (id, ());
-let struck = (lost_jobs(id, (1, why)) * evaluating(id, (o, q)) |- (o, (q, why)))
-    + (closing(_, (t, _, o, q)) * invalid_stream(t, _) |- (o, (q, "the reply contradicts itself")));
+let struck = (lost_jobs(id, (1, why)) * evaluating(id, (o, q)) * fates(id, fate) |- (o, (q, fate, why)))
+    + (closing(_, (t, _, o, q)) * invalid_stream(t, _) |- (o, (q, 0, "the reply contradicts itself")));
 
 -- 2. How often did the same question fail?
 --
@@ -49,20 +52,32 @@ let struck = (lost_jobs(id, (1, why)) * evaluating(id, (o, q)) |- (o, (q, why)))
 --   1200      2         11200
 --  11300      3        111300, and only if something changed
 --
---   Strike    the question, how many workers it cost, when and how
+--   Strike    the question, its losses of each kind, when and how
 --   strikes   owner -> Strike
 --
 -- A reply ends the count, whatever it says. So does a new question, for example
 -- because the row changed, and so does a question that nobody asks any more.
-struct Strike = { question: Question, losses: int, at: Epoch, why: Text };
+--
+-- Three losses of one kind are needed. The third time that its process dies the
+-- run was alone in it. The third timeout or useless reply is its own anyway. A
+-- timeout and two dead processes prove nothing yet. A useless reply shows that
+-- the process has survived, so the count of dead ones starts again. The pause
+-- before the next attempt is one second after the first loss of any kind and ten
+-- after each one that follows.
+struct Strike = { question: Question, own: int, deaths: int, at: Epoch, why: Text };
 var strikes : (Owner, Strike);
-let struck_now = struck | map((o, v) -> ((), (o, v))) | join(reply_time, (_, ((o, (q, why)), t)) -> (o, (q, why, t)));
-let repeated = struck_now | join(strikes, (o, ((q, why, t), s : Strike)) ->
-    (o, Strike { question = q, losses = ((s.question, q) eq, (s.losses, 1) add, 1) select, at = t, why }));
-let first_strikes = struck_now(o, (q, why, t)) * !strikes(o, _) |- (o, Strike { question = q, losses = 1, at = t, why });
+let struck_now = struck | map((o, v) -> ((), (o, v)))
+    | join(reply_time, (_, ((o, (q, fate, why)), t)) -> (o, (q, fate, why, t)));
+let struck_before = (struck_now | join(strikes, (o, ((q, fate, why, t), s : Strike)) ->
+        (o, (q, fate, why, t, ((s.question, q) eq, (s.own, s.deaths), (0, 0)) select))))
+    + (struck_now(o, (q, fate, why, t)) * !strikes(o, _) |- (o, (q, fate, why, t, (0, 0))));
+let new_strikes = struck_before | map((o, (question, fate, why, at, (own, deaths))) -> (o, Strike {
+    question, at, why, own = ((fate, 2) eq, own, (own, 1) add) select,
+    deaths = ((fate, 2) eq, (deaths, 1) add, ((fate, 0) eq, 0, deaths) select) select
+}));
 let earlier_strikes = strikes(o, s) * !struck_now(o, _) |- (o, s);
 let answered_owners = wire_replies | map((_, o) -> (o, ())) | distinct;
-let still_asked = repeated + first_strikes + earlier_strikes | map((o, s : Strike) -> ((o, s.question), s))
+let still_asked = new_strikes + earlier_strikes | map((o, s : Strike) -> ((o, s.question), s))
     | join(evaluations | map((o, q) -> ((o, q), ())), ((o, _), (s, _)) -> (o, s));
 let strikes_now = still_asked(o, s) * !answered_owners(o, _) * !retried_strikes(o, _) |- (o, s);
 set strikes = strikes_now;
@@ -70,7 +85,7 @@ set strikes = strikes_now;
 -- 3. When does it run again?
 --
 --   rested      owner -> () once the pause after the last loss is over
---   giving_up   owner -> () after the third loss
+--   giving_up   owner -> () after the third loss of a kind
 --   suspects    owner -> (row, the value that the lost run read)
 --   moved       owner -> () if one of those rows is different now
 --   resting     owner -> () while its question has to wait
@@ -80,9 +95,10 @@ set strikes = strikes_now;
 -- still waits for the pause, so a row that changes every second cannot use up
 -- one worker after another.
 let rested = strikes_now | map((o, s : Strike) ->
-        (o, (s.at, ((s.losses, 1) eq, 1000, ((s.losses, 2) eq, 10000, 100000) select) select) add))
+        let spent = ((s.own, 3) ge, (s.deaths, 3) ge) any in
+        (o, (s.at, (((s.own, s.deaths) add, 1) eq, 1000, (spent, 100000, 10000) select) select) add))
     | delay((_, due) -> (due)) | map((o, _) -> (o, ()));
-let giving_up = strikes_now | filter((_, s : Strike) -> (s.losses, 3) ge) | map((o, _) -> (o, ()));
+let giving_up = strikes_now | filter((_, s : Strike) -> ((s.own, 3) ge, (s.deaths, 3) ge) any) | map((o, _) -> (o, ()));
 var suspects : (Owner, (RowKey, Text));
 let closing_owner = closing(_, (t, _, o, _)) |- (t, o);
 let read_by_lost = (staged(id, (_, _, ReadFact((_, source, key, v, 0)))) * lost_jobs(id, (1, _)) * evaluating(id, (o, _))
@@ -103,30 +119,36 @@ let resting = (strikes_now(o, _) * !rested(o, _) |- (o, ())) + parked_runs | dis
 -- handler of an observation have one thing in common. Nothing happened that
 -- anybody needs to know about, so the engine may ask again.
 --
---   unanswered     resource -> (owner, action, why, time) for such a call
+--   unanswered     resource -> (owner, action, target, fate, why, time) for such a call
 --   call_strikes   resource -> the last of them and how many there were
 --   resting_calls  resource -> () while nothing is sent for it
 --
 -- providers.ddp keeps back every offer for a resting resource. The pauses are
--- the same as for runs. A definitive answer or a request that nobody makes any
--- more ends the count.
-struct CallStrike = { owner: Owner, name: Text, target: Text, losses: int, at: Epoch, why: Text };
+-- the same as for runs, and so are the three losses of one kind. A definitive
+-- answer or a request that nobody makes any more ends the count.
+struct CallStrike = { owner: Owner, name: Text, target: Text, own: int, deaths: int, at: Epoch, why: Text };
 var call_strikes : (Text, CallStrike);
-let unanswered = returned_answers(_, (_, r, offer, (3, why, _))) |- ((), (r, offer, why))
-    | join(reply_time, (_, ((r, offer : Offer, why), t)) -> (r, (offer.owner, offer.request.name, offer.request.target, why, t)));
-let repeated_calls = unanswered | join(call_strikes, (r, ((owner, name, target, why, t), s : CallStrike)) ->
-    (r, CallStrike { owner, name, target, losses = ((s.target, target) eq, (s.losses, 1) add, 1) select, at = t, why }));
-let first_call_strikes = unanswered(r, (owner, name, target, why, t)) * !call_strikes(r, _)
-    |- (r, CallStrike { owner, name, target, losses = 1, at = t, why });
+let unanswered = returned_answers(id, (_, r, offer, (3, why, _))) * fates(id, fate) |- ((), (r, offer, fate, why))
+    | join(reply_time, (_, ((r, offer : Offer, fate, why), t)) ->
+        (r, (offer.owner, offer.request.name, offer.request.target, fate, why, t)));
+let unanswered_before = (unanswered | join(call_strikes, (r, ((owner, name, target, fate, why, t), s : CallStrike)) ->
+        (r, (owner, name, target, fate, why, t, ((s.target, target) eq, (s.own, s.deaths), (0, 0)) select))))
+    + (unanswered(r, (owner, name, target, fate, why, t)) * !call_strikes(r, _)
+        |- (r, (owner, name, target, fate, why, t, (0, 0))));
+let new_call_strikes = unanswered_before | map((r, (owner, name, target, fate, why, at, (own, deaths))) -> (r, CallStrike {
+    owner, name, target, at, why, own = ((fate, 2) eq, own, (own, 1) add) select,
+    deaths = ((fate, 2) eq, (deaths, 1) add, ((fate, 0) eq, 0, deaths) select) select
+}));
 let earlier_call_strikes = call_strikes(r, s) * !unanswered(r, _) |- (r, s);
 let wanted_calls = candidates_for_service | map((r, _) -> (r, ())) | distinct;
 let concluded_calls = external | map((r, _) -> (r, ())) | distinct;
-let all_call_strikes = repeated_calls + first_call_strikes + earlier_call_strikes;
+let all_call_strikes = new_call_strikes + earlier_call_strikes;
 let call_strikes_now = all_call_strikes(r, s)
     * wanted_calls(r, _) * !concluded_calls(r, _) * !retried_calls(r, _) |- (r, s);
 set call_strikes = call_strikes_now;
-let rested_calls = call_strikes_now | filter((_, s : CallStrike) -> (s.losses, 3) lt)
-    | map((r, s : CallStrike) -> (r, (s.at, ((s.losses, 1) eq, 1000, 10000) select) add))
+let spent_calls = call_strikes_now | filter((_, s : CallStrike) -> ((s.own, 3) ge, (s.deaths, 3) ge) any);
+let rested_calls = call_strikes_now - spent_calls
+    | map((r, s : CallStrike) -> (r, (s.at, (((s.own, s.deaths) add, 1) eq, 1000, 10000) select) add))
     | delay((_, due) -> (due)) | map((r, _) -> (r, ()));
 let resting_calls = call_strikes_now(r, _) * !rested_calls(r, _) |- (r, ());
 
@@ -140,14 +162,16 @@ let resting_calls = call_strikes_now(r, _) * !rested_calls(r, _) |- (r, ());
 --
 -- A failure that is older than the request is forgotten. A later one stands
 -- until somebody asks once more, so an old request never repeats itself. Only
--- a new row counts here, and distinct drops the ones that leave the table.
+-- a new row counts. One that leaves the table is in this cut as well, with a
+-- count of -1, and distinct would keep it. So the reduce looks at the sign.
 --
 -- An activation is a request for every owner at once. A call that raised an
 -- error needs none, because the row of its code changes.
 let retries = input "retries" : (Owner, ());
 let retries_at = retries | lift;
 let retries_new = retries_at - (retries_at | delay((_, (_, (t))) -> ((t, 1) add)))
-    | distinct | map((o, (_, (t))) -> (o, t));
+    | reduce((_, rows) -> rows map ((row, n) -> ((n, 0) gt, (row, 1))) filter)
+    | map((o, (_, (t))) -> (o, t));
 var retry_times : (Owner, Epoch);
 let retry_times_now = retries_new + (retry_times(o, t) * !retries_new(o, _) |- (o, t));
 set retry_times = retry_times_now;
@@ -189,7 +213,47 @@ let leases_now = (leased(id, t) * !done(id, _) |- (id, t)) + (begun | join(lease
 set leased = leases_now;
 output "overdue" = leases_now | delay((_, due) -> (due)) | map((id, _) -> (id, ()));
 
--- 7. What does everybody else see?
+-- 7. Which requests can never be granted?
+--
+-- A van has left with two boxes for A17. Then the row asks for three. The two
+-- requests share a key, and what is done for good cannot change. So the run
+-- waits for a receipt that nobody will ever write.
+--
+--   shipment   done for good with 2 boxes     A17 asks for 3   stuck
+--   parcel     refused for good with 9 kg     A17 asks for 5   stuck
+--   seat       A17 holds 4A                   A17 asks for 5B  stuck without an update
+--   dock       B9 holds it                    A17 asks for it  waits, since B9 can leave
+--
+-- Only a change to the row or the code helps. A request in doubt is not here,
+-- because the answer to the doubt can still fit it.
+--
+--   stuck         (resource, owner) -> (action, target, why)
+--   stuck_new     the same with the time, in the cut of that time only
+--   stuck_since   the same for as long as it is stuck
+let refused_commits = failures | filter((_, v : Record) -> (v.request.kind, () inject Commit) eq);
+let done_otherwise = requested | join(permanent, (r, ((o, req : Request), v : Record)) ->
+    ((req.target, v.request.target) ne, (r, (o, req.name, req.target, ("it is done for good as ", v.request.target) append))));
+let refused_otherwise = requested(r, v) * !active(r, _) |- (r, v)
+    | join(refused_commits, (r, ((o, req : Request), v : Record)) ->
+        (((req.target, v.request.target) ne, (req.kind, () inject Commit) ne) any,
+            (r, (o, req.name, req.target, ("it was refused for good as ", v.request.target) append))));
+let held_otherwise = own | map((r, ((o, req : Request), v : Record)) ->
+    (((req.target, v.request.target) ne, ((req.kind, () inject Maintain) ne, (req.update, 0) eq) any) all,
+        (r, (o, req.name, req.target, ("nothing can update the hold on ", v.request.target) append))));
+let stuck = done_otherwise + refused_otherwise + held_otherwise
+    | filter((other, _) -> other) | map((_, row) -> row) | distinct;
+let stuck_for_good = stuck(r, v) * !open_doubts(r, _) |- (r, v)
+    | map((r, (o, name, target, why)) -> ((r, o), (name, target, why)));
+let stuck_at = stuck_for_good | lift;
+let stuck_new = stuck_at - (stuck_at | delay((_, (_, (t))) -> ((t, 1) add)))
+    | reduce((_, rows) -> rows map ((row, n) -> ((n, 0) gt, (row, 1))) filter)
+    | map((k, (v, (t))) -> ((k, v), t));
+var stuck_since : (((Text, Owner), (Text, Text, Text)), Epoch);
+let still_stuck = stuck_for_good | map((k, v) -> ((k, v), ()));
+let stuck_now = stuck_new + (stuck_since(k, t) * still_stuck(k, _) * !stuck_new(k, _) |- (k, t));
+set stuck_since = stuck_now;
+
+-- 8. What does everybody else see?
 --
 --   failures   (what is stuck, its function or action) -> the row in mw.failures
 --
@@ -204,7 +268,7 @@ let raised_failures = failed_nodes(n, why) * recorded(n, e) * !invalid(n, _) |- 
 let lost_failures = strikes_now(o, s) * parked_runs(o, _) |- (o, s)
     | map((o : Owner, s : Strike) -> ((((o.workflow, ":") append, o.key) append, s.question.fn),
         Failure { kind = "lost", owner = o, name = s.question.fn, args = s.question.args, why = s.why, since = s.at }));
-let call_failures = call_strikes_now | filter((_, s : CallStrike) -> (s.losses, 3) ge)
+let call_failures = spent_calls
     | map((r, s : CallStrike) -> ((r, s.name),
         Failure { kind = "unanswered", owner = s.owner, name = s.name, args = s.target, why = s.why, since = s.at }));
 let kept_holds = undo | join(failures, (r, (a : Offer, v : Record)) ->
@@ -219,7 +283,10 @@ let refused_undos_now = known_undos + new_undos;
 set refused_undos = refused_undos_now;
 let undo_failures = refused_undos_now | map((r, ((owner, name, target, why), t)) -> ((r, name),
     Failure { kind = "refused", owner, name, args = target, why, since = t }));
-output "failures" = raised_failures + lost_failures + call_failures + undo_failures | min;
+let stuck_failures = stuck_now | map((((r, owner : Owner), (name, args, why)), since) ->
+    (((((owner.workflow, ":") append, owner.key) append, (" ", r) append) append, name),
+        Failure { kind = "stuck", owner, name, args, why, since }));
+output "failures" = raised_failures + lost_failures + call_failures + undo_failures + stuck_failures | min;
 
 -- Place in the program
 --   intake       says who was running what, and frees the slot of a lost run

@@ -78,6 +78,10 @@ class Completion:
     count: int
 
 
+# How a job ended that its worker had started, see blame.ddp.
+ANSWERED, SILENT, DIED = range(3)
+
+
 class ProviderReply(NamedTuple):
     success: int  # REFUSED, DONE, UNKNOWN or NOTHING
     value: str
@@ -86,10 +90,10 @@ class ProviderReply(NamedTuple):
 
 @dataclass(frozen=True)
 class Lost:
-    """No reply will come for this evaluation. started is false if the worker never got it."""
+    """No reply will come for this evaluation. fate is None if the worker never got it."""
 
     id: AssignmentId
-    started: bool
+    fate: int | None
     reason: str
 
 
@@ -99,6 +103,8 @@ class Settlement:
 
     id: AssignmentId
     outcome: ProviderReply | int | None = None
+    # None if the job comes back as it was.
+    fate: int | None = None
 
 
 class Question(NamedTuple):
@@ -140,13 +146,18 @@ def changes(event: Slot | Authorize | Completion | Lost | Settlement, ticket: in
     match event:
         case Slot(number, build, process, is_open):
             yield "workers", Update(number, (build, process), 1 if is_open else -1)
-        case Lost(key, started, reason):
-            yield from pulse("lost", key, (int(started), reason), epoch)
+        case Lost(key, fate, reason):
+            yield from pulse("lost", key, (int(fate is not None), reason), epoch)
+            if fate is not None:
+                yield from pulse("fates", key, fate, epoch)
         case Authorize(key, operation):
             yield from pulse("authorize", key, operation, epoch)
         case Completion(key, count):
             yield from pulse("finish", key, (ticket, count), epoch)
-        case Settlement(key, outcome):
+            yield from pulse("fates", key, ANSWERED, epoch)
+        case Settlement(key, outcome, fate):
+            if fate is not None:
+                yield from pulse("fates", key, fate, epoch)
             yield from pulse("service_done", key, (), epoch)
             if isinstance(outcome, int):
                 yield from pulse("reports", key, outcome, epoch)

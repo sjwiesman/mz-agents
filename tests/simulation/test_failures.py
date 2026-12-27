@@ -100,6 +100,21 @@ def test_a_failing_row_keeps_what_it_held(then):
     assert kept == ({"x": 2} if then == "fails" else {})
 
 
+@pytest.mark.parametrize("kind", ["ship", "mail"])
+@pytest.mark.parametrize("how", ["done", "refused"])
+@pytest.mark.parametrize("back", [False, True])
+def test_what_is_settled_for_good_cannot_change(kind, how, back):
+    """The order asks for more once its van has left. It says so in mw.failures until it asks for the old number."""
+    edits = [order("x", kind, 2), order("x", kind, 3, at=500)] + [order("x", kind, 2, at=900)] * back
+    moods = (Mood(kind, "x", "refuse"),) if how == "refused" else ()
+    result, seen = failures(Schedule(tuple(edits), moods=moods, clerk=0))
+    assert not result.broken
+    [(at, name, reason)] = seen
+    assert name == "stuck" and 500 <= at < 700 and '"units":2' in reason
+    right = "refused" if how == "refused" else {"ship": "van for x", "mail": "letter for x"}[kind]
+    assert result.answers == ({("fulfil", "x"): right} if back else {})
+
+
 def test_a_refused_undo_leaves_the_answer_alone():
     """The order now asks for a price and gets it. The shelf that it had stays, and somebody has to look at it."""
     edits = (price(3), stock(3), order("x", "hold", 2), order("x", "price", at=400))
@@ -147,3 +162,53 @@ def test_a_silent_worker_loses_its_job():
     result = run(schedule)
     assert not result.broken
     assert result.answers[("fulfil", "x")] == "3"
+
+
+# Two processes with three workers each. The orders are long enough to share a process.
+CROWD = tuple(Worker(at=20 * i, process=1 + i % 2) for i in range(6))
+
+
+def crowd(*edits: Edit, moods: tuple[Mood, ...] = (), clerk: int = 0, **changes) -> Schedule:
+    schedule = Schedule((price(3), *edits), workers=CROWD, slots=6, moods=moods, clerk=clerk, tick=20)
+    return replace(schedule, calm=max(edit.at for edit in edits) + 1000, **changes)
+
+
+def test_a_row_is_not_given_up_for_its_neighbors():
+    """One order crashes its process every time. The others share its first two processes, and all get an answer."""
+    # The fee takes a while, so that the healthy orders are still there when the process dies.
+    healthy = [order(f"y{i}", "fee", sku=f"s{i}", at=at) for at in (300,) for i in range(5)]
+    again = [order(f"z{i}", "fee", sku=f"t{i}", at=at) for i, at in enumerate((1290, 1300, 1310, 1320))]
+    result, seen = failures(crowd(*healthy, *again, order("x", "price", at=300), moods=(Mood("fulfil", "x", "crash"),)))
+    assert not result.broken
+    assert [kind for _, kind, _ in seen] == ["lost"]
+    assert result.reached["crash in fulfil"] == 3 and result.reached["a process died with several workers"] >= 2
+    assert all(("fulfil", edit.key) in result.answers for edit in (*healthy, *again))
+
+
+@pytest.mark.parametrize("change", ["edit", "retry"])
+def test_a_row_that_kills_processes_stays_alone(change):
+    """New units or a person let it run again. It has cost two processes, so it does not get company for that."""
+    edits = [order("x", "price", at=300)]
+    if change == "edit":
+        edits += [order("x", "price", 2 + i, at=5000 + 2000 * i) for i in range(4)]
+    moods = (Mood("fulfil", "x", "crash", 6 if change == "edit" else 3),)
+    result, _ = failures(crowd(*edits, moods=moods, clerk=100 if change == "retry" else 0))
+    assert not result.broken
+    assert result.reached["a job ran alone"] >= (4 if change == "edit" else 2)
+    assert ("fulfil", "x") in result.answers
+
+
+def test_a_letter_that_kills_processes_goes_out_alone():
+    """The engine sends it again and again, because it is idempotent. From the third time on nobody is beside it."""
+    result = run(crowd(order("x", "mail", at=300), moods=(Mood("mail", "x", "crash", 4),)))
+    assert not result.broken
+    assert result.reached["crash in mail"] == 4 and result.reached["a job ran alone"] >= 3
+    assert result.answers[("fulfil", "x")] == "letter for x"
+
+
+def test_a_slow_row_keeps_its_company():
+    """Three timeouts are its own fault. They say nothing about its process, so it is never alone."""
+    result, seen = failures(crowd(order("x", "fee", at=300), moods=(Mood("fee", "a", "hang"),)))
+    assert not result.broken
+    assert [kind for _, kind, _ in seen] == ["unanswered"]
+    assert result.reached["a job ran alone"] == 0

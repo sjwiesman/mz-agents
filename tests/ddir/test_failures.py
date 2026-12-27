@@ -53,6 +53,11 @@ def test_a_poison_row_fails_alone_and_can_be_retried():
             async with asyncio.timeout(20):
                 while demo.rows("SELECT since FROM failures") in ([before], []):
                     await asyncio.sleep(0.05)
+            # A person who tidies up asks for nothing.
+            [again] = demo.rows("SELECT since FROM failures")
+            demo.db.execute("DELETE FROM retries")
+            await asyncio.sleep(1)
+            assert demo.rows("SELECT since FROM failures") == [again]
             broken = False
             demo.db.execute(RETRY)
             await until(demo, FAILURES, [])
@@ -98,6 +103,48 @@ def test_an_idempotent_action_goes_out_again_until_it_is_answered(answer):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("change", ["withdraw", "correct"])
+def test_a_refusal_that_was_taken_back_does_not_count(change):
+    """A person says no while the request goes out again, which does not count, and then takes it back."""
+
+    async def run():
+        sent = 0
+        app = App("hasty")
+        source = app.view("app.orders", "id", Order)
+
+        @app.action(key="order", idempotent=True, timeout=timedelta(milliseconds=600))
+        async def charge(ctx: ActionCtx, bill: Bill) -> str:
+            nonlocal sent
+            sent += 1
+            if sent < 3:
+                await asyncio.sleep(5)
+            return "paid"
+
+        @app.workflow(over=source, commit=[charge])
+        async def ship(ctx: Ctx, order: Order) -> str:
+            try:
+                return await ctx.commit(charge, Bill(order=order.id))
+            except EffectFailed as failed:
+                return f"refused: {failed}"
+
+        async with sandbox(app, setup) as demo, asyncio.timeout(60):
+            while sent < 2:
+                await asyncio.sleep(0.01)
+            [(operation,)] = demo.rows("SELECT operation FROM unknown_outcomes")
+            demo.db.execute("INSERT INTO settlements (operation, refusal) VALUES (%s, 'never arrived')", [operation])
+            # The second request is over by then, and the third is not yet out.
+            await asyncio.sleep(1.2)
+            assert sent == 2 and demo.rows("SELECT operation FROM unknown_outcomes") == [(operation,)]
+            if change == "withdraw":
+                demo.db.execute("DELETE FROM settlements")
+            else:
+                demo.db.execute("UPDATE settlements SET refusal = NULL, receipt = '\"R-77\"'")
+            answer = "paid" if change == "withdraw" else "R-77"
+            await until(demo, "SELECT row_key, value FROM workflow_outputs", [("A", answer)])
+
+    asyncio.run(run())
+
+
 def test_an_observable_without_an_answer_is_asked_three_times():
     async def run():
         asked: list[str] = []
@@ -124,5 +171,53 @@ def test_an_observable_without_an_answer_is_asked_three_times():
             demo.db.execute(RETRY)
             await demo.expect({"quote:A": 7})
             assert demo.rows(FAILURES) == [] and len(asked) == 4
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("before", ["done", "refused", "held"])
+def test_a_request_that_can_never_be_granted_is_visible(before):
+    """The key is taken by another target, and only the row can change that."""
+
+    async def run():
+        app = App("stuck")
+        source = app.view("app.orders", "id", Order)
+
+        class Trip(BaseModel):
+            order: str
+            zone: str
+
+        @app.action(key="order")
+        async def send(ctx: ActionCtx, trip: Trip) -> str:
+            if before == "refused":
+                raise EffectFailed("no driver")
+            return f"to {trip.zone}"
+
+        @send.undo
+        async def recall(ctx: ActionCtx, receipt: str) -> None:
+            pass
+
+        # Nothing updates a hold here.
+        @app.workflow(
+            over=source, maintain=[send] if before == "held" else [], commit=[] if before == "held" else [send]
+        )
+        async def ship(ctx: Ctx, order: Order) -> str:
+            trip = Trip(order=order.id, zone=order.zone)
+            try:
+                return await (ctx.maintain if before == "held" else ctx.commit)(send, trip)
+            except EffectFailed:
+                return "refused"
+
+        async with sandbox(app, setup) as demo, asyncio.timeout(60):
+            first = {"ship:A": "refused" if before == "refused" else "to West"}
+            await demo.expect(first)
+            assert demo.rows(FAILURES) == []
+            demo.db.execute("UPDATE app.orders SET zone = 'East' WHERE id = 'A'")
+            await until(demo, FAILURES, [("ship", "A", "stuck", "send")])
+            [(reason,)] = demo.rows("SELECT reason FROM failures")
+            assert "West" in reason and "East" not in reason
+            demo.db.execute("UPDATE app.orders SET zone = 'West' WHERE id = 'A'")
+            await until(demo, FAILURES, [])
+            await demo.expect(first)
 
     asyncio.run(run())

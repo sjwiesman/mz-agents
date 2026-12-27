@@ -16,6 +16,7 @@ GUARD_INPUTS = ("checks", "edits", "replies")
 
 INPUTS = (
     "activated",
+    "alone",
     "authorize",
     "bindings",
     "blocked_sources",
@@ -72,7 +73,7 @@ PROGRAM = "\n".join(
             *(
                 f"program/{name}"
                 for name in PARTS
-                if name not in ("builds", "intake", "failures", "validation", "dispatch")
+                if name not in ("builds", "blame", "intake", "failures", "validation", "dispatch")
             ),
         ),
         (ROOT / "direct.ddp").read_text(),

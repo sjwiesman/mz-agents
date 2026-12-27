@@ -220,6 +220,9 @@ CREATE INDEX waiting_idx ON waiting_requests (workflow, row_key);
 --   lost         one run after the other lost its worker, three in a row
 --   unanswered   an observable or an action had nothing to show, three times
 --   refused      a hold that nobody wants could not be undone, so it stays
+--   stuck        the request does not fit what its key has for good, or a hold
+--                that nothing can update. Only another request helps, so a row
+--                in retries does not
 --
 -- name is the function, observable or action, and args is what it was asked,
 -- which is null for the workflow itself. The last answer stays in
@@ -227,6 +230,7 @@ CREATE INDEX waiting_idx ON waiting_requests (workflow, row_key);
 --
 -- A raised or lost run starts again when a row that it read changes. A row in
 -- retries starts it in any case. It asks once, so ask again after a new failure.
+-- Deleting such a row asks for nothing.
 --
 --   INSERT INTO mw.retries SELECT workflow, row_key FROM mw.failures
 CREATE VIEW failures AS
