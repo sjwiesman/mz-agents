@@ -38,7 +38,7 @@ A search prints which interesting things it reached, such as a worker that died 
 | A mood | User code raises, refuses, hangs, cannot tell, returns a wrong value, answers late or kills its process. Or the provider acts after everybody has stopped waiting (`stray`) | Whatever the SDK makes of it |
 | A switch | Somebody deploys and activates another build, or goes back to an earlier one. It can have no workers yet, or other code than its first worker | An edit |
 
-A fault strikes at the nth frame sent or received, just before or after a provider call takes effect, or at a time. Several faults can strike in one run.
+A fault strikes at the nth frame sent or received, some time after a frame is out, just before or after a provider call takes effect, or at a time. Several faults can strike in one run.
 
 ## Properties
 

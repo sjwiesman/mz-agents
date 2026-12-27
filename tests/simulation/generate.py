@@ -134,6 +134,7 @@ def scenario(seed: int) -> Schedule:
             edits.append(request(key, at))
         else:
             edits.append(order(key, path, rng.randint(1, 2), rng.choice(skus), at))
+    gone: set[str] = set()
     for _ in range(rng.choice([0, 1, 3])):
         at, sku = rng.randrange(1, span), rng.choice(skus)
         path, key = rng.choice(keys)
@@ -149,29 +150,35 @@ def scenario(seed: int) -> Schedule:
                 edits.append(stock(rng.randint(1, 4), sku, at))
             case "delete" if path not in ("trip", "claim"):
                 edits.append(Edit(at, "app.orders", key))
+                gone.add(key)
             case "kind" if path not in ("trip", "claim"):
                 edits.append(order(key, rng.choice(["price", "fee", "hold"]), 1, sku, at))
+                gone.add(key)
     workers = rng.randint(1, 3)
     faults: list[Fault] = []
     actions = rng.sample(["kill", "cut", "stall", *FRAME], rng.randint(0, 3))
     for _ in range(rng.randint(1, 5) if actions else 0):
         action = rng.choice(actions)
-        event = "send" if action in FRAME else rng.choice(["send", "recv", "act", "acted", "at"])
+        event = "send" if action in FRAME else rng.choice(["send", "recv", "act", "acted", "at", "sent"])
         # A worker makes few calls, and a fault at a call that never comes tests nothing.
         nth = rng.randint(1, 3 if event in ("act", "acted") else 12)
         if event == "at":
-            # Half of them strike while a change is on its way, so both can arrive in one cut, or while the first
-            # run for it ends. A run that got a hold runs again before the next cut, maybe on a worker that is gone.
-            nth = rng.choice([rng.randrange(1, span), rng.choice(edits).at + rng.randint(1, rng.choice([25, 130]))])
+            # Half of them strike while a change is on its way, so both can arrive in one cut.
+            nth = rng.choice([rng.randrange(1, span), rng.choice(edits).at + rng.randint(1, 25)])
         ms = rng.choice([0, 20, 400, 1500]) if action != "stall" else rng.choice([20, 400, 1500])
+        if event == "sent":
+            # A run that got a hold runs again before the next cut, maybe on a worker that has left by then.
+            ms = rng.randint(0, 60)
         if action == "corrupt":
             ms = rng.randrange(1000)
-        if (event, action) != ("at", "stall"):
+        if action != "stall" or event not in ("at", "sent"):
             faults.append(Fault(rng.randrange(workers), event, nth, action, ms))
     moods: list[Mood] = []
     for path, key in keys:
-        if rng.random() < 0.15 and path in SITES:
-            site, how = rng.choice(SITES[path])
+        # Only an order that no longer needs its hold can show what a failing undo does.
+        undo = path == "hold" and key in gone and rng.random() < 0.3
+        if undo or (rng.random() < 0.15 and path in SITES):
+            site, how = rng.choice([s for s in SITES[path] if s[0] == "undo reserve"] if undo else SITES[path])
             moods.append(Mood(site, rng.choice(skus) if site == "fee" else key, how, rng.choice([1, 1, 2, 0])))
     plan = Schedule(
         tuple(sorted(edits, key=lambda edit: edit.at)),

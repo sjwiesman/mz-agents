@@ -28,6 +28,7 @@ class Fault:
         act    after a provider got a call and before the call takes effect
         acted  after the call took effect and before the worker knows
         at     at a time, where nth is in milliseconds
+        sent   ms after the nth frame is out, which still arrives. Only for kill and cut
 
     kill ends the process. cut ends the connection and leaves the process running, and the runtime hears of it
     after ms. stall stops the process for ms with its connection open. The other actions change what is sent.

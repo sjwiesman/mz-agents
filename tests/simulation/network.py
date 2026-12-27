@@ -9,6 +9,7 @@ from collections import deque
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -172,6 +173,7 @@ class Socket:
     async def send(self, data: bytes):
         for frame in await self.process.send(data):
             await self.end.send(frame)
+        self.process.follow()
 
     async def recv(self) -> bytes:
         data = await self.end.recv()
@@ -230,6 +232,16 @@ class Process:
             self.life.cancel()
         elif fault.action == "cut" and self.wire:
             self.wire.drop(fault.ms)
+
+    def follow(self):
+        """Carry out the faults that come some time after a frame. The frame still arrives."""
+        for fault in self.faults:
+            if (fault.event, fault.nth) == ("sent", self.counts["send"]):
+                asyncio.get_running_loop().call_later(fault.ms / 1000, self.late, replace(fault, ms=0))
+
+    def late(self, fault: Fault):
+        if not self.network.calm:
+            self.act(fault)
 
     async def strike(self, event: str) -> list[Fault]:
         """Count one event. Return the faults that change a frame, after carrying out the others."""
