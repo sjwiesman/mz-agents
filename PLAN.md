@@ -12,7 +12,7 @@ The [testing strategy](docs/plans/2026-12-24-testing-strategy.md) starts with mi
 
 The [plan](docs/plans/2026-12-27-worker-failure-and-simulation.md) removes nondeterminism from the runtime, defines what happens when user code fails or changes, and checks both with a deterministic simulator. It covers the boundary between the runtime and workers. Reconnecting to Materialize is out of scope.
 
-The [next plan](docs/plans/2026-12-27-shared-connection.md) lets a worker process run several workers over one connection. The dataflow already spreads jobs over processes.
+The [next plan](docs/plans/2026-12-27-shared-connection.md) lets a worker process run several workers over one connection. It is done in all three SDKs. The dataflow spreads jobs over processes and finds out which job kills them.
 
 ### DDIR types
 

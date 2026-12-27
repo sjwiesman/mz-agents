@@ -874,6 +874,7 @@ To reclaim superseded output mirror rows, run `uv run mz-workflows maintain --li
 | Several workers in a process | Several processes |
 | --- | --- |
 | Save memory and suit handlers that wait for a service | Suit handlers that compute in Python, because only one thread of a process runs Python code at a time |
+| Hold each other up while Python code computes. `sys.setswitchinterval(0.0005)` in your module makes that [much shorter](docs/sdk-measurements.md#one-bad-worker-in-a-process) and computing a little slower | Compute in parallel |
 | A crash ends the jobs of all of them, and each action that was under way has [an unknown outcome](#when-nobody-knows-whether-it-happened) | A crash ends one job |
 
 An async client belongs to the event loop that first used it. With several workers, make one for each:

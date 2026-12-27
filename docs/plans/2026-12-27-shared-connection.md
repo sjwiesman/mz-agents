@@ -113,14 +113,14 @@ With one worker per process every attempt is alone, so nothing changes. An actio
 
 **Real processes.** In each language one worker sleeps, one computes and one holds the global lock of Python, beside healthy ones. The hand-over between threads never runs in the simulator, so it is one small module with a stress test.
 
-**Benchmark.** Seven normal workers beside one that blocks, floods or sends 8 MiB frames. The baseline is eight processes with a worker each. The same setup against itself gives the noise. The limits are set above that, in milliseconds and for each case.
+**Benchmark.** Seven normal workers beside one that blocks, floods or sends 8 MiB frames. The baseline is eight processes with a worker each. The same setup against itself gives the noise. It sets no limits, because the times depend on the machine.
 
 ## 7. Order
 
 1. **Load, then blame** in the dataflow, the models and the simulator. Real connections report one worker per process until step 3. Both are done.
 2. **The protocol** in the listener and the core, tested with one to eight workers from the start. Done.
 3. **`serve --workers N`** in Python, then Java, then TypeScript. Done.
-4. **The benchmark** and the guides, which use "worker process" throughout. The log names the process and its jobs when one dies.
+4. **The benchmark** and the guides, which use "worker process" throughout. The log names the process and its jobs when one dies. Done. The [benchmark](../sdk-measurements.md#one-bad-worker-in-a-process) found two ways in which a frame of 8 MiB held up everybody: the socket compressed it, and the core of the Python SDK kept the interpreter to itself.
 
 ## Limits
 

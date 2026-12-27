@@ -33,6 +33,7 @@ from mz_workflows_runtime.inputs import (
     Settlement,
     Slot,
 )
+from mz_workflows_runtime.journal import Gone
 from mz_workflows_runtime.providers import History
 from mz_workflows_runtime.registry import load
 from mz_workflows_runtime.server import pulse, server
@@ -87,6 +88,30 @@ def test_parallel_assignment():
             assert seen == set(owners)
 
     asyncio.run(check())
+
+
+def test_the_log_names_the_jobs_of_a_dead_process(caplog):
+    async def run():
+        app = App("exact")
+
+        @app.observable()
+        async def ask(zone: str) -> str:
+            return zone
+
+        engine, deployed = Engine(AsyncMock(), "session", 3, 30, AsyncMock()), load(app.build_artifact())
+        for number, process in ((1, 5), (2, 5), (3, 6)):
+            engine.processes[number] = process
+            engine.peers[number] = engine.slots[number] = Worker(number, number, process, deployed)
+        command = ("op", ("quote", "a"), OBSERVE, "ask", "", '["West"]', "", "", "", -1)
+        await engine.dispatch(4, {"service": [Update((1, 4), "r")]})
+        await engine.dispatch(5, {"send": [Update((1, 4), command)]})
+        await engine.step(Gone(5))
+        assert set(engine.peers) == {3}
+        # A process without a job is nothing to worry about.
+        await engine.step(Gone(6))
+
+    asyncio.run(run())
+    assert caplog.messages == ["Worker process 5 is gone, with these jobs: ask for quote:a"]
 
 
 def test_exact_completion():

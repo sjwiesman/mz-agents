@@ -27,6 +27,7 @@ The rest of this document speaks of the frames of one worker. The pieces of a fr
 
 - **Turns.** Workers that have something to send take turns, one piece at a time, in both directions. A frame of 8 MiB delays the others by one piece.
 - **Credit.** A worker starts with 1 MiB. Each piece costs its size and 64 bytes. A worker can begin a frame while it has any credit left, and finishes it even if that costs more. The runtime gives the credit back once the engine is done with the frame. A limit within a frame would wait forever, because the engine takes only whole frames.
+- **Nothing is compressed.** That would take the runtime a quarter of a second for a frame of 8 MiB, and every process would wait for it.
 - **Reading never waits**, neither for the engine nor for a write. The next frame of a worker reaches the engine once the answers to its last one have left, so a worker that asks without reading fills no memory.
 - **The runtime ends each worker exactly once**, and says nothing more about it. It also answers the `end` of a process that way, behind the last frame of the worker. Another worker can take the place only then.
 
@@ -39,7 +40,7 @@ The rest of this document speaks of the frames of one worker. The pieces of a fr
 
 A worker that breaks one of these limits ends, and the others go on. A packet that nobody can read ends the connection, because it could be from any of them. The connection also ends if a message cannot leave for as long as the longest job may take, or if the process has no worker for as long as a `Hello` may take.
 
-When the connection ends, everything that arrived in full still counts. All workers of the process are then lost at the same moment, before any of them can get another job. One end of all this is [link.rs](../sdk-core/core/src/link.rs) in the core of the SDKs, and the other one is [packets.py](../packages/runtime/src/mz_workflows_runtime/packets.py) with [connections.py](../packages/runtime/src/mz_workflows_runtime/connections.py) in the runtime.
+When the connection ends, everything that arrived in full still counts. All workers of the process are then lost at the same moment, before any of them can get another job. The log of the runtime names their jobs. One end of all this is [link.rs](../sdk-core/core/src/link.rs) in the core of the SDKs, and the other one is [packets.py](../packages/runtime/src/mz_workflows_runtime/packets.py) with [connections.py](../packages/runtime/src/mz_workflows_runtime/connections.py) in the runtime.
 
 The runtime closes a connection without the subprotocol with code 1008, and the reason tells the user to upgrade the SDK.
 

@@ -58,3 +58,27 @@ uv run --locked python -m tests.conformance.embedded.bench --sessions 1 8 64 --a
 The nested trace includes a lookup, a read and a repeated call. The replay trace closes the connection during the lookup or read and measures from cancellation through reconnection and completion. One warmup precedes three measured rounds. The harness writes one JSON record per measured round. CPU seconds cover the whole round. RSS is the worker’s resident memory at the end of the round.
 
 Python runs one asyncio task per session in a single event loop. Java runs one worker process for each session, all in one JVM. Check the peer’s CPU time against wall time before attributing a throughput limit to either worker. A saturated peer can limit both.
+
+## One bad worker in a process
+
+[This benchmark](../tests/conformance/embedded/neighbors.py) gives seven Python workers a tiny job every few milliseconds and an eighth one something worse. It compares eight workers in one process with eight processes of one worker. The engine is a stand-in, and the connection is the real one.
+
+```sh
+uv run --locked python -m tests.conformance.embedded.neighbors --seconds 3
+```
+
+The table shows how long a tiny job takes, in milliseconds, on a shared Linux machine with four cores of a Xeon at 2.3 GHz and CPython 3.13.18. Two runs with separate processes differed by up to 0.1 ms in the median and 0.4 ms in p95.
+
+| The eighth worker | Eight processes: p50 | p95 | max | One process: p50 | p95 | max |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Has nothing to do | 0.5 | 0.8 | 4 | 0.9 | 1.8 | 6 |
+| Blocks its thread for 200 ms | 0.5 | 0.9 | 6 | 1.0 | 2.1 | 9 |
+| Gets tiny jobs without a pause | 0.4 | 0.8 | 5 | 1.0 | 2.0 | 7 |
+| Takes and returns 7 MiB | 0.6 | 2.2 | 28 | 1.3 | 45 | 62 |
+| Computes in Python for 200 ms | 0.4 | 0.9 | 7 | 95 | 175 | 195 |
+
+**A worker that blocks or floods costs the others nothing that shows.** Sharing a process costs half a millisecond by itself, because all threads share one interpreter.
+
+**Long frames** first held everybody up: the median was 143 ms and the longest wait 650 ms. The socket compressed each frame, which also stopped the workers in other processes for 250 ms. The SDK core kept the interpreter while it worked through a frame. Now nothing is compressed, and the core lets other threads run during a long step. What is left is Python code that parses and prints 7 MiB of JSON. A smaller send buffer in the kernel would bring p95 from 50 to 36 ms, which is not worth settings that differ between systems.
+
+**A worker that computes** keeps the interpreter for 5 ms at a time, and a tiny job needs it several times. An application can choose a shorter time. `sys.setswitchinterval(0.0005)` brings the median from 78 to 15 ms. Eight threads that all compute were then up to a quarter slower. Use several processes for such work. Java and TypeScript have no such lock.

@@ -226,6 +226,17 @@ class Worker:
     def slot(self, open: bool = True) -> Slot:
         return Slot(self.number, self.deployed.fingerprint, self.process, open)
 
+    @property
+    def job(self) -> str:
+        """What the worker is doing, for a person who reads the log."""
+        match self.exchange:
+            case Stream() as stream:
+                return ":".join(stream.job.owner)
+            case Call(_, Command() as command):
+                return f"{command.name} for {':'.join(command.owner)}"
+            case _:
+                return ""
+
 
 @dataclass
 class Waiting:
@@ -364,7 +375,10 @@ class Engine:
                 # Whatever made it stop, its process is well.
                 await self.vanish(peer, "the worker stopped", SILENT)
             case Gone(process):
-                for peer in [peer for peer, its in self.processes.items() if its == process]:
+                peers = [peer for peer, its in self.processes.items() if its == process]
+                if jobs := [job for peer in peers if isinstance(w := self.peers[peer], Worker) and (job := w.job)]:
+                    log.warning("Worker process %s is gone, with these jobs: %s", process, ", ".join(jobs))
+                for peer in peers:
                     await self.vanish(peer, "the connection closed", DIED)
             case Idle(token):
                 self.seen[token] = self.published

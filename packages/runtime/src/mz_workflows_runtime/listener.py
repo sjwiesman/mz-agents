@@ -234,6 +234,8 @@ async def listen(
             host,
             port,
             max_size=MESSAGE,
+            # Compressing a frame of 8 MiB takes a quarter of a second, and every process would wait for that.
+            compression=None,
             ping_interval=20,
             ping_timeout=links.patience,
             select_subprotocol=lambda _, offered: Subprotocol(SUBPROTOCOL) if SUBPROTOCOL in offered else None,
