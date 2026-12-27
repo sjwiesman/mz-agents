@@ -113,7 +113,7 @@ A row in a Materialize view drives an async Python function. Its return is publi
 
 The SDK supports keyed reads, reactive computes, incremental loops, frozen answers, external observations, absolute timers and actions with two lifecycles. Use `maintain` for a state that should last while declared. Use `commit` for a permanent business obligation. Both return awaitable handles. The [runtime](docs/protocol.md#worker-concurrency) streams each invocation under a pinned assignment. DDIR decides which proofs remain valid and which effects may run.
 
-**Research scope.** Start one uninterrupted runtime per installation and connect as many stateless workers as needed. Runtime failure, replaying a subscription and upgrading a running installation are outside the model.
+**Research scope.** Start one uninterrupted runtime per installation and connect as many stateless workers as needed. Workers may fail and [new code can take over](#deploy-new-code) while it runs. Restarting the runtime and resuming its subscription are outside the model.
 
 | Use | Meaning | Available in |
 | --- | --- | --- |
