@@ -31,11 +31,11 @@ A search prints which interesting things it reached, such as a worker that died 
 | Fault | What it does | What the runtime sees |
 | --- | --- | --- |
 | `kill` | The process ends and never continues | A closed connection, at once or later |
-| `cut` | The connection ends. The process goes on, and its call takes effect later | The same |
+| `cut` | The connection ends. The process goes on, cancels its call and connects again | The same |
 | `stall` | The process stops for a while with its connection open | Silence |
 | `garbage`, `empty`, `truncate`, `repeat`, `previous` | One frame is wrong, or one too many | A bad frame |
 | `corrupt` | One field of a frame is wrong | A lie. The answers can then be wrong, and the runtime must still survive |
-| A mood | User code raises, refuses, hangs, cannot tell, returns a wrong value, answers late or kills its process | Whatever the SDK makes of it |
+| A mood | User code raises, refuses, hangs, cannot tell, returns a wrong value, answers late or kills its process. Or the provider acts after everybody has stopped waiting (`stray`) | Whatever the SDK makes of it |
 | A switch | Somebody deploys and activates another build, or goes back to an earlier one. It can have no workers yet, or other code than its first worker | An edit |
 
 A fault strikes at the nth frame sent or received, just before or after a provider call takes effect, or at a time. Several faults can strike in one run.

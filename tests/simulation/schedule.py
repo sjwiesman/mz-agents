@@ -49,6 +49,7 @@ class Mood:
     unknown  it cannot tell        retry    not now, and nothing happened
     hang     no answer in time     invalid  a value of the wrong type
     late     it takes effect, and the answer misses the timeout
+    stray    no answer in time, and it takes effect after that
     crash    the process dies
     """
 

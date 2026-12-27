@@ -73,12 +73,17 @@ def enumerate_faults(workers: int = 1) -> Iterator[Schedule]:
 SITES = {
     "price": [("fulfil", "raise"), ("fulfil", "crash")],
     "fee": [("fee", how) for how in ("raise", "refuse", "retry", "hang", "invalid", "late")],
-    "ship": [("ship", how) for how in ("raise", "refuse", "retry", "unknown", "hang", "invalid", "late")],
-    "mail": [("mail", how) for how in ("raise", "retry", "hang", "late")],
-    "hold": [("reserve", how) for how in ("raise", "refuse", "unknown", "hang", "late")]
+    "ship": [("ship", how) for how in ("raise", "refuse", "retry", "unknown", "hang", "invalid", "late", "stray")],
+    "mail": [("mail", how) for how in ("raise", "retry", "hang", "late", "stray")],
+    "hold": [("reserve", how) for how in ("raise", "refuse", "unknown", "hang", "late", "stray")]
     + [("update reserve", how) for how in ("raise", "refuse", "late")]
-    + [("undo reserve", how) for how in ("raise", "unknown", "hang", "late")],
-    "trip": [("travel", "raise"), ("ship", "refuse"), ("ship", "late"), ("charge", "raise"), ("charge", "late")],
+    + [("undo reserve", how) for how in ("raise", "refuse", "unknown", "hang", "late", "stray")],
+    "trip": [
+        ("travel", "raise"),
+        ("ship", "refuse"),
+        ("ship", "late"),
+        *(("charge", how) for how in ("raise", "late", "stray")),
+    ],
     "claim": [("claim", "raise")],
 }
 
@@ -149,7 +154,8 @@ def scenario(seed: int) -> Schedule:
     for _ in range(rng.randint(1, 5) if actions else 0):
         action = rng.choice(actions)
         event = "send" if action in FRAME else rng.choice(["send", "recv", "act", "acted", "at"])
-        nth = rng.randint(1, 12)
+        # A worker makes few calls, and a fault at a call that never comes tests nothing.
+        nth = rng.randint(1, 3 if event in ("act", "acted") else 12)
         if event == "at":
             # Half of them strike while a change is on its way, so both can arrive in one cut.
             nth = rng.choice([rng.randrange(1, span), rng.choice(edits).at + rng.randint(1, 25)])
@@ -174,7 +180,8 @@ def scenario(seed: int) -> Schedule:
         calm=max(span, *(edit.at for edit in edits)) + 1000,
         batch=rng.choice([128, 128, 1]),
         tick=rng.choice([20, 100, 1000]),
-        clerk=rng.choice([100, 100, 1000]),
+        # The engine repeats an idempotent action after a second. Only a slow person lets that happen.
+        clerk=rng.choice([100, 100, 1000, 3000]),
         note=f"seed {seed}",
     )
     return upgraded(plan, Random(f"upgrade {seed}"), span) if seed % 2 else plan

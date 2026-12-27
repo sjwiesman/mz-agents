@@ -5,9 +5,9 @@ from dataclasses import replace
 import pytest
 
 from .clock import execute
-from .generate import order, price
+from .generate import order, price, stock
 from .run import World, run
-from .schedule import Fault, Mood, Schedule, Worker
+from .schedule import Edit, Fault, Mood, Schedule, Worker
 
 ROWS = (price(3), order("x", "price"), order("y", "price", 2, sku="b"), price(4, "b"))
 
@@ -81,6 +81,41 @@ def test_an_idempotent_action_goes_out_again_under_its_operation():
     schedule = Schedule((order("x", "mail"),), faults=(Fault(0, "acted", 1, "kill"),))
     result = run(replace(schedule, clerk=0))
     assert not result.broken
+    assert result.answers[("fulfil", "x")] == "letter for x"
+
+
+@pytest.mark.parametrize("then", ["fails", "deleted"])
+def test_a_failing_row_keeps_what_it_held(then):
+    """The order no longer needs its shelf, but the run that would say so fails. Deleting the row gives it back."""
+    edits = [price(-1), stock(3), order("x", "hold", 2), order("x", "price", at=400)]
+    if then == "deleted":
+        edits.append(Edit(900, "app.orders", "x"))
+
+    async def main():
+        world = World(replace(Schedule(tuple(edits)), clerk=0), None)
+        return await world.run(), world.kept("reserve")
+
+    result, kept = execute(main)
+    assert not result.broken
+    assert kept == ({"x": 2} if then == "fails" else {})
+
+
+@pytest.mark.parametrize("kind,answer", [("ship", "van for x"), ("mail", "letter for x")])
+def test_a_request_can_land_after_everybody_gave_up(kind, answer):
+    """The handler times out and the outcome is unknown. Then the van goes out after all, and only once."""
+    schedule = Schedule((order("x", kind),), moods=(Mood(kind, "x", "stray", 1),))
+    result = run(schedule)
+    assert not result.broken
+    assert result.reached["a call took effect after the runtime had given up on it"] == 1
+    assert result.answers[("fulfil", "x")] == answer
+
+
+def test_a_slow_person_leaves_the_letter_to_the_engine():
+    """Nobody settles the outcome within a second, so the letter goes out again under the same operation."""
+    schedule = Schedule((order("x", "mail"),), faults=(Fault(0, "acted", 1, "kill"),), clerk=3000)
+    result = run(schedule)
+    assert not result.broken
+    assert result.reached["an idempotent action went out again"] == 1
     assert result.answers[("fulfil", "x")] == "letter for x"
 
 

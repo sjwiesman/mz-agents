@@ -447,11 +447,15 @@ class World:
     def holds(self, blocked: set[str]):
         """The balance and the answers agree with what the provider keeps."""
         kept = self.kept("reserve")
-        left = {failure["owner"][1] for failure in self.db.failures() if failure["kind"] == "refused"}
+        failures = self.db.failures()
+        left = {failure["owner"][1] for failure in failures if failure["kind"] == "refused"}
+        # A run that failed says nothing about what the row held before.
+        failed = {failure["owner"][1] for failure in failures if failure["owner"][0] == "fulfil"}
         orders = self.db.tables.get("app.orders", {})
         for key in kept:
             row = orders.get(key)
-            if not (row and row["kind"] == "hold") and not blocked and key not in left:
+            wanted = row and (row["kind"] == "hold" or key in failed)
+            if not wanted and not blocked and key not in left:
                 self.result.broke("balanced", f"the provider keeps {key} and nobody wants it")
         if blocked:
             return

@@ -1,7 +1,7 @@
 """Worker processes and their sockets.
 
-A process that is killed never runs again. One that is cut off keeps running, and a call that it has started
-takes effect later. The runtime sees the same closed connection in both cases.
+A process that is killed never runs again. One that is cut off keeps running, cancels the call that it has
+started and connects again. The runtime sees the same closed connection in both cases.
 """
 
 import asyncio

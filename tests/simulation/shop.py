@@ -103,6 +103,8 @@ class Provider:
     # The post office decides each operation once and repeats its answer.
     decided: dict[str, bool] = field(default_factory=dict)
     observed: int = 0
+    # Requests that nobody waits for any more.
+    strays: list[asyncio.Task] = field(default_factory=list)
     # What it has told a fee for. An answer outlives the build that asked.
     told: set[str] = field(default_factory=set)
 
@@ -137,6 +139,10 @@ class Provider:
                     raise EffectUnknown("cannot tell")
                 case "hang":
                     await asyncio.get_running_loop().create_future()
+                case "stray" if call:
+                    self.strays.append(asyncio.create_task(self.land(call)))
+                    call = None
+                    await asyncio.get_running_loop().create_future()
             await process.strike("act")
             if call and call.action == "mail":
                 # Another request for the operation can have been decided during the strike.
@@ -153,6 +159,15 @@ class Provider:
         finally:
             if call:
                 call.flying = False
+
+    async def land(self, call: Call):
+        """The request is out, and it takes effect long after the worker has stopped waiting for it."""
+        await sleep(TIMEOUT * 2)
+        if call.action != "mail" or call.operation not in self.decided:
+            call.acted = now()
+        if call.action == "mail":
+            self.decided.setdefault(call.operation, True)
+        call.flying = False
 
     async def do(self, ctx: ActionCtx, action: str, verb: str, units: int = 0) -> str | None:
         call = Call(ctx.id, action, verb, ctx.key, units, PROCESS.get().number, now())
