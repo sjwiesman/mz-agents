@@ -67,6 +67,9 @@ def enumerate_faults(workers: int = 1) -> Iterator[Schedule]:
         for at in (150, 250, 299, 301):
             yield replace(plain, faults=(Fault(0, "at", at, "kill"),))
             yield replace(plain, faults=(Fault(0, "at", at, "cut", 200),))
+        # Between two events of the worker, the runtime can be at any point of its own work.
+        for at in range(3, 400, 9):
+            yield replace(plain, faults=(Fault(0, "at", at, "kill"),), jitter=1)
 
 
 # Which piece of user code can misbehave in which ways, by the kind of the row.
@@ -157,8 +160,9 @@ def scenario(seed: int) -> Schedule:
         # A worker makes few calls, and a fault at a call that never comes tests nothing.
         nth = rng.randint(1, 3 if event in ("act", "acted") else 12)
         if event == "at":
-            # Half of them strike while a change is on its way, so both can arrive in one cut.
-            nth = rng.choice([rng.randrange(1, span), rng.choice(edits).at + rng.randint(1, 25)])
+            # Half of them strike while a change is on its way, so both can arrive in one cut, or while the first
+            # run for it ends. A run that got a hold runs again before the next cut, maybe on a worker that is gone.
+            nth = rng.choice([rng.randrange(1, span), rng.choice(edits).at + rng.randint(1, rng.choice([25, 130]))])
         ms = rng.choice([0, 20, 400, 1500]) if action != "stall" else rng.choice([20, 400, 1500])
         if action == "corrupt":
             ms = rng.randrange(1000)

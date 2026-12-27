@@ -119,6 +119,17 @@ def test_a_slow_person_leaves_the_letter_to_the_engine():
     assert result.answers[("fulfil", "x")] == "letter for x"
 
 
+def test_a_job_can_meet_a_worker_that_has_just_left():
+    """A run that got its room runs again a millisecond later, on the same worker. The connection closes before the
+    next cut, so the runtime learns of the loss and of the new job at once. The job goes back and runs elsewhere.
+    """
+    schedule = Schedule((stock(3), order("x", "hold", 2)), faults=(Fault(0, "at", 106, "kill"),), jitter=1)
+    result = run(schedule)
+    assert not result.broken
+    assert result.reached["a run was assigned to a worker that had left"] == 1
+    assert result.answers[("fulfil", "x")] == "held"
+
+
 def test_a_silent_worker_loses_its_job():
     """It holds its connection and says nothing. The other worker takes over when the lease is up."""
     schedule = Schedule(
