@@ -73,7 +73,7 @@ The simulator trusts its [model of Materialize](../tests/simulation/materialize.
 
 ## Where it runs
 
-- **Every push.** The saved schedules, the short ones around each fault, the mutants and ten minutes of random search. The check with real processes runs in all three languages.
+- **Every push to a pull request**, unless a newer one cancels it, and every push to `main`, `ddir-runtime` or `sdk`. The saved schedules, the short ones around each fault, the mutants and ten minutes of random search. The check with real processes runs in all three languages.
 - **Every night.** [nightly.yml](../.github/workflows/nightly.yml) strikes at every event, switches builds throughout every path, and searches at random for 90 minutes on each of three machines. GitHub starts it only if the file is also on the default branch.
 - **Before a new DDIR server.** Set `MZ_WORKFLOWS_DDIR_SERVER` to the new binary and run the same commands.
 

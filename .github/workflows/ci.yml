@@ -1,7 +1,15 @@
 name: Materialized workflows
-on: [push, pull_request]
+# A pull request runs once for each push, merged with its base. GitHub skips it while the two conflict.
+on:
+  pull_request:
+  push:
+    branches: [main, ddir-runtime, sdk]
 permissions:
   contents: read
+# A new push to a pull request cancels its older runs. Every push to a long-lived branch runs to the end.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 jobs:
   sdk-core:
     name: Native and import-free WebAssembly
