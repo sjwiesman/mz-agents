@@ -14,7 +14,7 @@ use crate::proto::mz_workflows_contracts::protocol::{Finish, Frame, Hello, frame
 use crate::provider::Handler;
 use crate::{Error, protocol_error, unexpected};
 
-const PROTOCOL_VERSION: u32 = 5;
+const PROTOCOL_VERSION: u32 = 6;
 /// The runtime and its workers accept no larger message.
 const MAX_FRAME: usize = 8 << 20;
 
@@ -142,6 +142,7 @@ impl Session {
                     Operation::Complete(complete) => invocation.complete(complete)?,
                     Operation::Decide(decide) => invocation.decide(app, decide)?,
                     Operation::Pause(pause) => invocation.pause(pause.token)?,
+                    Operation::Fail(fail) => invocation.fail(fail)?,
                     Operation::Unwound(unwound) => invocation.unwound(unwound.token)?,
                     _ => return Err(unexpected("a callback has control")),
                 };
@@ -257,6 +258,7 @@ fn token(operation: &Operation) -> i64 {
         Operation::PolicyResult(result) => result.token,
         Operation::ProviderResult(result) => result.token,
         Operation::Pause(pause) => pause.token,
+        Operation::Fail(fail) => fail.token,
         Operation::Observe(request) => request.token,
         Operation::Clock(clock) => clock.token,
         Operation::Sleep(sleep) => sleep.token,

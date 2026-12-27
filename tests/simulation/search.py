@@ -23,7 +23,7 @@ from itertools import chain, count
 from pathlib import Path
 
 from .generate import enumerate_faults, enumerate_moods, healthy, scenario
-from .run import Result, run
+from .run import SOMETIMES, Result, run
 from .schedule import Schedule
 
 
@@ -80,8 +80,15 @@ def attempts(pool: Executor, schedules: Iterable[Schedule], jobs: int, seconds: 
             yield future.result()
 
 
-def search(schedules: Iterable[Schedule], jobs: int, out: Path, seconds: float | None = None, most: int = 1) -> int:
-    """Run them all. Return how many break something."""
+def search(
+    schedules: Iterable[Schedule],
+    jobs: int,
+    out: Path,
+    seconds: float | None = None,
+    most: int = 1,
+    sometimes: bool = False,
+) -> int:
+    """Run them all. Return how many break something, or if sometimes is set how many situations never came up."""
     begun, runs, bad = time.monotonic(), 0, 0
     reached: Counter[str] = Counter()
     found: dict[str, list[Schedule]] = {}
@@ -90,11 +97,16 @@ def search(schedules: Iterable[Schedule], jobs: int, out: Path, seconds: float |
             runs += 1
             reached.update(result.reached.keys())
             bad += bool(result.broken)
+            if result.broken:
+                # A long search says at once that there is something to look at.
+                print(f"run {runs} broke {', '.join(sorted(result.properties))}", flush=True)
             for name in result.properties:
                 found.setdefault(name, []).append(schedule)
         print(f"{runs} runs in {time.monotonic() - begun:.0f} s, {bad} broke a property")
         for what, n in sorted(reached.items()):
             print(f"  reached in {n:5} runs: {what}")
+        for what in (missed := sorted(SOMETIMES - reached.keys())):
+            print(f"  never reached: {what}")
         work = [
             (schedule, name)
             for name, broken in found.items()
@@ -107,7 +119,7 @@ def search(schedules: Iterable[Schedule], jobs: int, out: Path, seconds: float |
             path.write_text(text + "\n")
             print(f"\n{name} broke in {len(found[name])} runs. The smallest is {path}")
             describe(schedule, attempt(schedule)[1])
-    return bad
+    return bad + (len(missed) if sometimes else 0)
 
 
 def describe(schedule: Schedule, result: Result):
@@ -131,6 +143,7 @@ def main() -> int:
         command.add_argument("--start", type=int, default=1, help="The first seed")
         command.add_argument("-n", "--count", type=int, help="How many seeds")
         command.add_argument("--healthy", action="store_true", help="Leave out every fault")
+        command.add_argument("--sometimes", action="store_true", help="Fail if a situation never came up")
     for name in ("replay", "shrink"):
         command = commands.add_parser(name)
         command.add_argument("file", type=Path)
@@ -139,11 +152,11 @@ def main() -> int:
     opts = parser.parse_args()
     if opts.command in ("faults", "random"):
         if opts.command == "faults":
-            schedules = chain(enumerate_faults(), enumerate_moods())
+            schedules = chain(enumerate_moods(), enumerate_faults())
         else:
             seeds = range(opts.start, opts.start + opts.count) if opts.count else count(opts.start)
             schedules = map(healthy if opts.healthy else scenario, seeds)
-        return int(search(schedules, opts.jobs, opts.out, opts.seconds, opts.most) > 0)
+        return int(search(schedules, opts.jobs, opts.out, opts.seconds, opts.most, opts.sometimes) > 0)
     schedule = Schedule.load(opts.file.read_text())
     if opts.command == "shrink":
         name = opts.property or sorted(run(schedule).properties)[0]

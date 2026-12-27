@@ -272,7 +272,9 @@ class Walk:
             choices += [lambda: self.operation(rng.choice(wrong), self.token), self.foreign_handle]
         elif self.turn in ("unwind", "policy", "provider"):
             own = {"unwind": "unwound", "policy": "policy_result", "provider": "provider_result"}[self.turn]
-            choices.append(lambda: self.operation(self.any_operation(but=own), self.token))
+            # The rules of a policy can raise an error, like the code of a function.
+            also = "fail" if self.turn == "policy" else ""
+            choices.append(lambda: self.operation(self.any_operation(own, also), self.token))
         return rng.choice(choices)()
 
     def stale_token(self) -> int:
@@ -300,6 +302,7 @@ class Walk:
     # Inputs that fit the state
 
     def valid(self) -> Any:
+        rng = self.rng
         match self.turn:
             case "idle":
                 return self.assignment()
@@ -307,10 +310,12 @@ class Walk:
                 return self.reply()
             case "unwind":
                 return self.operation("unwound", self.token)
+            case "policy" if rng.random() < 0.1:
+                return self.operation("fail", self.token)
             case "policy" | "provider":
                 return self.operation(f"{self.turn}_result", self.token)
             case _:
-                return self.operation(self.any_operation(but="unwound"), self.token)
+                return self.operation(self.any_operation("unwound"), self.token)
 
     def receive(self, **message: Any) -> Any:
         assignment = pb.AssignmentId(slot=1, epoch=self.epoch)
@@ -355,11 +360,11 @@ class Walk:
         known = [pb.Answer(result=RECEIPT, acquired=True)] * 5
         return self.rng.choice([*known, pb.Answer(refusal="full"), pb.Answer(unknown="lost"), pb.Answer()])
 
-    def any_operation(self, but: str = "") -> str:
+    def any_operation(self, *but: str) -> str:
         """Only a sender with control may use one, and the function may still lack the grant."""
-        names = "read call declare declare observe wait wait inspect compensate compensate complete pause"
+        names = "read call declare declare observe wait wait inspect compensate compensate complete pause fail"
         names += " clock sleep decide enter_tool leave_tool unwound"
-        return self.rng.choice([name for name in names.split() if name != but])
+        return self.rng.choice([name for name in names.split() if name not in but])
 
     def operation(self, name: str, token: int) -> Any:
         rng = self.rng
@@ -384,6 +389,8 @@ class Walk:
                 fields = dict(handle=rng.choice(mine))
             case "complete":
                 fields = dict(result=rng.choice(("4", RECEIPT, "null")))
+            case "fail":
+                fields = dict(reason=rng.choice(("KeyError", "")))
             case "sleep":
                 fields = dict(deadline_ms=rng.choice((0, self.epoch, 10**9)))
             case "decide":

@@ -44,8 +44,13 @@ INPUTS = (
     "references",
     "replies",
     "reports",
+    "resends",
+    "resting",
+    "resting_calls",
     "results",
+    "retries_new",
     "returns",
+    "revived",
     "rows",
     "rules",
     "sagas",
@@ -59,6 +64,6 @@ INPUTS = (
 
 
 def program(workers: int):
-    core = (f"program/{name}" for name in PARTS if name not in ("intake", "validation", "dispatch"))
+    core = (f"program/{name}" for name in PARTS if name not in ("intake", "failures", "validation", "dispatch"))
     adapter = (ROOT / "direct.ddp").read_text()
     return (source(*DEFINITIONS, *core) + "\n" + adapter).replace("limit WORKERS,", f"limit {workers},")

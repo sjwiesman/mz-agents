@@ -12,8 +12,9 @@ from .server import pulse
 # enter that history.
 OBSERVE, MAINTAIN, COMMIT, PROMOTE, UNDO, SAMPLE, LOOKUP = range(7)
 
-# How a provider call ended. The third may have happened.
-REFUSED, DONE, UNKNOWN = range(3)
+# How a provider call ended. An unknown one may have happened. After the last one nothing has changed that
+# anybody needs to know about, so it can be asked again.
+REFUSED, DONE, UNKNOWN, NOTHING = range(4)
 
 
 class AssignmentId(NamedTuple):
@@ -44,9 +45,10 @@ class Command(NamedTuple):
 
 @dataclass(frozen=True)
 class Slot:
-    """A worker connected."""
+    """A worker connected, or its connection is over."""
 
     number: int
+    open: bool = True
 
 
 @dataclass(frozen=True)
@@ -64,14 +66,23 @@ class Completion:
 
 
 class ProviderReply(NamedTuple):
-    success: int  # REFUSED, DONE or UNKNOWN
+    success: int  # REFUSED, DONE, UNKNOWN or NOTHING
     value: str
     usage: int
 
 
 @dataclass(frozen=True)
+class Lost:
+    """No reply will come for this evaluation. started is false if the worker never got it."""
+
+    id: AssignmentId
+    started: bool
+    reason: str
+
+
+@dataclass(frozen=True)
 class Settlement:
-    """A provider reply, a stock count or no outcome for a skipped delivery."""
+    """A provider reply, a stock count or no outcome for a call that was never sent."""
 
     id: AssignmentId
     outcome: ProviderReply | int | None = None
@@ -82,7 +93,7 @@ class Question(NamedTuple):
     args: str
 
 
-type WorkerEvent = Slot | Authorize | Completion | Settlement
+type WorkerEvent = Slot | Authorize | Completion | Lost | Settlement
 
 
 def source_change(
@@ -100,6 +111,8 @@ def source_change(
             value = (fact(source, label, key), n)
         case "labels" if label is not None:
             value = (label, payload)
+        case "retries":
+            value = ()
         case "by_hand" if n is not None and p is not None:
             # providers.finding checks these before they reach the dataflow.
             value = (n, payload, p)
@@ -110,8 +123,10 @@ def source_change(
 
 def changes(event: WorkerEvent, ticket: int, epoch: int):
     match event:
-        case Slot(number):
-            yield "slots", Update(number)
+        case Slot(number, is_open):
+            yield "slots", Update(number, (), 1 if is_open else -1)
+        case Lost(key, started, reason):
+            yield from pulse("lost", key, (int(started), reason), epoch)
         case Authorize(key, operation):
             yield from pulse("authorize", key, operation, epoch)
         case Completion(key, count):
@@ -134,6 +149,7 @@ class NodeInput(NamedTuple):
     result: str
     deadline: int
     gap: int
+    failure: str = ""
 
 
 class StepAnswer(NamedTuple):

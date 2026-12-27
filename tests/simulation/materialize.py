@@ -42,6 +42,7 @@ class Materialize:
         self.tables: dict[str, dict[str, dict[str, Any]]] = {}
         self.sessions: list[str] = []
         self.settlements: list[tuple[str, str | None, str | None]] = []
+        self.retries: list[tuple[str, str]] = []
         self.log: list[dict[str, Any]] = []
         # The newest version of each key, as in mirror_heads.
         self.heads: dict[tuple[str, str, str], tuple] = {}
@@ -81,6 +82,8 @@ class Materialize:
                         yield "facts", source, key, "", name, row[name], None
                 if isinstance(row.get("outcome"), str):
                     yield "labels", source, key, payload, row["outcome"], None, None
+        for workflow, key in self.retries:
+            yield "retries", workflow, key, "", None, None, None
         unknown = self.unknown()
         for operation, receipt, refusal in self.settlements:
             if row := unknown.get(operation):
@@ -116,7 +119,8 @@ class Materialize:
                     await self.woken.wait()
             except TimeoutError:
                 pass
-            await sleep(self.jitter.ms("progress", 1, 25))
+            # Without a delay the next cut ends at the very time of the commit, as it often does in Materialize.
+            await sleep(self.jitter.ms("progress", 0, 25))
 
     # What applications and people write
 
@@ -132,20 +136,34 @@ class Materialize:
         self.settlements.append((operation, receipt, refusal))
         self.commit()
 
+    def retry(self, workflow: str, key: str):
+        self.retries.append((workflow, key))
+        self.commit()
+
     # What the runtime reads and writes
 
     async def insert(self, db: Any, rows: list[tuple], history: list[tuple]):
         await sleep(self.jitter.ms("insert", 1, 20))
+        # Text in PostgreSQL has no NUL, and one bad jsonb value makes a whole view fail.
+        assert not any(isinstance(value, str) and "\0" in value for row in rows + history for value in row)
         for row in rows:
             key = row[0], row[1], row[2]
             if key not in self.heads or self.heads[key][3] < row[3]:
                 self.heads[key] = row
         self.versions.extend(rows)
+        # A second one would repeat what a person wrote, because their row joins this one in inputs.sql.
+        doubted = [row["operation"] for row in self.log if row["status"] == "unknown"]
+        new = [row[LOG.index("operation")] for row in history if row[LOG.index("status")] == "unknown"]
+        assert not set(new) & set(doubted) and len(new) == len(set(new)), "an outcome became unknown twice"
         self.log.extend(dict(zip(LOG, row, strict=True)) for row in history)
         self.commit()
 
     def outputs(self, kind: str = "live") -> dict[tuple[str, str], Any]:
         return {(row[1], row[2]): json.loads(row[4]) for key, row in self.heads.items() if key[0] == kind and row[4]}
+
+    def failures(self) -> list[dict[str, Any]]:
+        """The view failures. Its rows start with the owner."""
+        return [json.loads(row[4]) for key, row in self.heads.items() if key[0] == "failures" and row[4]]
 
     def unknown(self) -> dict[str, dict[str, Any]]:
         """The view unknown_outcomes."""

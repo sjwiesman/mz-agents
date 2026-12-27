@@ -177,7 +177,7 @@ final class NullDecisionTest {
     private static Decide run(Application app, String result) throws Exception {
         var script = new Script(result);
         try {
-            new Session(app, script, script, () -> false).run();
+            new Session(app, script, script, () -> false).rethrowing().run();
         } catch (IllegalStateException failed) {
             throw failed.getCause() instanceof Exception cause ? cause : failed;
         }

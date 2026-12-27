@@ -32,12 +32,27 @@ class Observation(NamedTuple):
     policies: Policies
 
 
+def _storable(value: Any):
+    """Materialize cannot read any other number in a jsonb value, and one of them makes a whole view fail."""
+    match value:
+        case float() if value and not 1e-39 <= abs(value) < 1e39:
+            raise ContractError("a number has at most 39 digits on either side of the point")
+        case list():
+            for item in value:
+                _storable(item)
+        case dict():
+            for item in value.values():
+                _storable(item)
+
+
 def canonical(schema: Schema, raw: str, what: str) -> Any:
     """Read a value that a worker sent. Reuse compares text, so only the canonical text counts."""
     try:
-        return decode(schema, raw)
+        value = decode(schema, raw)
+        _storable(value)
     except ContractError as exc:
         raise ProtocolError(f"invalid {what}: {exc}") from exc
+    return value
 
 
 def canonical_result(fn: Function, raw: str) -> Any:

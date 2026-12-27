@@ -40,6 +40,11 @@ export interface WorkerOptions {
   readonly callBudget?: number;
   /** Whether `runWorker` runs the `start` handlers, which is the default. `serve` always runs them. */
   readonly startProviders?: boolean;
+  /**
+   * Whether `runWorker` ends and rejects with the error of a function or its rules, so that a test in this
+   * process gets it. Otherwise the engine hears of the failure and the worker goes on.
+   */
+  readonly rethrow?: boolean;
 }
 
 /** Ends a function that cannot go on in this job. A later job starts it from the top. */
@@ -106,9 +111,10 @@ interface Opened {
   readonly core: Core;
   readonly session: Session;
   readonly callBudget: number | undefined;
+  readonly rethrow: boolean;
 }
 
-function open(bindings: Bindings, artifact: Uint8Array, { callBudget }: WorkerOptions): Opened {
+function open(bindings: Bindings, artifact: Uint8Array, { callBudget, rethrow = false }: WorkerOptions): Opened {
   // The messages of the core would truncate a budget that does not fit.
   if (callBudget !== undefined && whole("callBudget", callBudget, 0) > MAX_CALL_BUDGET) {
     throw new RangeError(`callBudget is at most ${MAX_CALL_BUDGET}`);
@@ -122,7 +128,7 @@ function open(bindings: Bindings, artifact: Uint8Array, { callBudget }: WorkerOp
       throw new Error("the artifact is not the one that this application builds");
     }
     const reader = new ArtifactReader(artifact);
-    return { app, advanced: app.advanced(reader), artifact: reader, core, session, callBudget };
+    return { app, advanced: app.advanced(reader), artifact: reader, core, session, callBudget, rethrow };
   } catch (error) {
     session.close();
     throw error;
@@ -245,16 +251,18 @@ class Worker implements Driver {
   readonly #connection: Connection;
   /** The fields that go with the frame of an assignment. */
   readonly #assignment: object;
+  readonly #rethrow: boolean;
   // The core gets no input after this is set, and every later request gets its error.
   #stopped: { readonly error: unknown } | undefined;
 
-  constructor({ app, advanced, artifact, core, session, callBudget }: Opened, connection: Connection) {
+  constructor({ app, advanced, artifact, core, session, callBudget, rethrow }: Opened, connection: Connection) {
     this.core = core;
     this.#app = app;
     this.#advanced = advanced;
     this.#artifact = artifact;
     this.#session = session;
     this.#connection = connection;
+    this.#rethrow = rethrow;
     this.#assignment = callBudget === undefined ? {} : { callBudget };
   }
 
@@ -330,10 +338,24 @@ class Worker implements Driver {
         // The core refuses if it never gave this function an unknown outcome. Then the error stands.
         if (output.transfer !== "rejected") return output;
       }
-      throw this.fail(failure.error);
+      return this.#failed(token, fn, failure.error);
     }
     if (!end) throw this.fail(new Error(`${fn} has no result`));
-    return this.#finish(withToken(end, token));
+    const output = this.#step(withToken(end, token));
+    // The core refuses a result that does not fit. That is a mistake in the code, like an error.
+    if (output.transfer === "rejected") return this.#failed(token, fn, new Error(output.rejected.message));
+    return output;
+  }
+
+  /**
+   * The code raised an error. On the same rows it would do so again, so the engine keeps the failure until one
+   * of them changes, and this worker goes on with other jobs.
+   */
+  #failed(token: Int64, what: string, error: unknown): Output {
+    if (this.#rethrow || this.#stopped) throw this.fail(error);
+    // The message can hold data, so it stays in this process.
+    console.error(`${what} failed`, error);
+    return this.#finish({ fail: { token, reason: blame(error) } });
   }
 
   /** Run the code of a function. One that the core generated already returns canonical JSON. */
@@ -347,13 +369,16 @@ class Worker implements Driver {
   // Rules
 
   #runPolicy(policy: RunPolicy): Output {
+    const { token, name } = policy;
     let rules: Uint8Array;
     try {
       rules = pack(Rules, this.#rulesFor(policy));
     } catch (error) {
-      throw this.fail(error);
+      return this.#failed(token, `the rules of ${name}`, error);
     }
-    return this.#finish({ policyResult: { token: policy.token, rules } });
+    const output = this.#step({ policyResult: { token, rules } });
+    if (output.transfer !== "rejected") return output;
+    return this.#failed(token, `the rules of ${name}`, new Error(output.rejected.message));
   }
 
   #rulesFor({ name, payload, observation, decision }: RunPolicy): DeclaredRules {
@@ -495,6 +520,16 @@ class Worker implements Driver {
   #send({ frames }: Output): void {
     for (const frame of frames) this.#connection.send(frame);
   }
+}
+
+/** The type of an error and the line that threw it, without the message. */
+function blame(error: unknown): string {
+  if (!(error instanceof Error)) return `a thrown ${typeof error}`;
+  // V8 writes one frame for each line, such as "at fulfill (file:///app/shop.js:41:9)".
+  const frames = (error.stack ?? "").split("\n").filter((line) => /^\s+at /.test(line));
+  const frame = frames.find((line) => !/node:|node_modules/.test(line)) ?? frames[0];
+  const place = frame && /([^/\\(\s]+:\d+):\d+\)?$/.exec(frame);
+  return place ? `${error.name} at ${place[1]}` : error.name;
 }
 
 /** An observable refuses with ObservationFailed, which says nothing about what an action did. */

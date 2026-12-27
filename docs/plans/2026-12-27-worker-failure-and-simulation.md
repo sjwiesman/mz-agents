@@ -211,6 +211,21 @@ It found all six failures that a schedule can express on unmodified code. Each s
 
 ### Step 3. Survive lost workers and failing code
 
+**Complete.** [What the engine does](../protocol.md#when-a-worker-or-its-code-fails) · [For users](../../README.md#when-code-or-a-worker-fails) · [Mutants](../../tests/simulation/test_mutants.py)
+
+Three things differ from the outline. The simulator changes fields of the frames of an SDK worker, which reaches the same cases as a worker without an SDK. An observable that has failed three times parks after about 11 seconds, so a longer outage needs a row in `mw.retries`. An undo that was refused shows in `mw.failures`, because the hold would otherwise stay without a sign.
+
+The work found these bugs, some by simulation and some by reading:
+
+| Bug | What it would have done |
+| --- | --- |
+| A worker left in the cut in which a row arrived | The row was never assigned. Nothing said so |
+| A NUL character in the text of a refusal | Stopped the runtime |
+| A number beyond the range of `numeric` in an answer | Broke the public view for every row |
+| Rules that do not compile | Stopped the runtime |
+| A refused undo | The hold stayed and nothing said so |
+| A person answered while a repeat was under way | The workflow heard of a refusal, and the action happened |
+
 - Retract slots, number sessions, add leases, the "never sent" outcome, delays, parking and `mw.failures`. Isolate malformed frames, and add a worker to the simulator that sends raw frames without an SDK.
 - Update `MODEL.md`, TLC and Lean, including the slot limit.
 

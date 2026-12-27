@@ -6,7 +6,7 @@ from typing import Any
 
 # What a fault does to the worker process or to the frame at hand.
 PROCESS = ("kill", "cut", "stall")
-FRAME = ("garbage", "empty", "repeat", "previous", "truncate")
+FRAME = ("garbage", "empty", "repeat", "previous", "truncate", "corrupt")
 
 
 @dataclass(frozen=True)
@@ -31,6 +31,7 @@ class Fault:
 
     kill ends the process. cut ends the connection and leaves the process running, and the runtime hears of it
     after ms. stall stops the process for ms with its connection open. The other actions change what is sent.
+    corrupt changes one field of the message, and ms says which and how.
     """
 
     worker: int
@@ -48,6 +49,7 @@ class Mood:
     unknown  it cannot tell        retry    not now, and nothing happened
     hang     no answer in time     invalid  a value of the wrong type
     late     it takes effect, and the answer misses the timeout
+    crash    the process dies
     """
 
     site: str

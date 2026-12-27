@@ -72,6 +72,18 @@ class Waiting(NamedTuple):
     place: int
 
 
+class Failure(NamedTuple):
+    """Something that the engine has given up on. failures.ddp says when that happens."""
+
+    kind: str
+    owner: tuple[str, str]
+    name: str
+    args: str
+    reason: str
+    since: int
+
+
+FAILURE = (str, (str, str), str, str, str, int)
 WAITING = ((str, str), str, str, str, str, int, int)
 
 
@@ -107,10 +119,17 @@ def mirror_rows(epoch: int, changes: dict[str, list[Update]]) -> list[tuple]:
                 balance = checked(int, row_value)
             elif kind == "waiting":
                 encoded = json.dumps(Waiting(*checked(WAITING, row_value))._asdict())
+            elif kind == "failures":
+                encoded = json.dumps(Failure(*checked(FAILURE, row_value))._asdict())
             else:
                 encoded = row_value
-        records.append((kind, workflow, key, epoch, encoded, *binding, balance))
+        records.append(storable((kind, workflow, key, epoch, encoded, *binding, balance)))
     return records
+
+
+def storable(row: tuple) -> tuple:
+    """PostgreSQL text has no NUL. A worker can send one in a reason or in a key."""
+    return tuple(value.replace("\0", "\ufffd") if isinstance(value, str) else value for value in row)
 
 
 async def insert(db: AsyncConnection, rows: list[tuple], history: list[tuple]):

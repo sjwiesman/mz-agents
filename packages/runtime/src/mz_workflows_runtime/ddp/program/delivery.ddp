@@ -88,7 +88,7 @@ let commands = unbounded + (sends | join(bounds));
 struct ProviderReply = { success: int, value: Text, usage: int };
 let replies_in = input "settlements" : (AssignmentId, ProviderReply);
 
---   replies_in         assignment -> (1 done, 0 refused or 2 unknown, bytes, usage)
+--   replies_in         assignment -> (1 done, 0 refused, 2 unknown or 3 nothing, bytes, usage)
 --   returned_answers   assignment -> (operation, resource, offer, reply)
 --   answering          action or observation replies that settle their holds
 let returned_answers = replies_in(id, result) * authorized(id, (op, (r, offer))) * done(id, _)
@@ -102,10 +102,14 @@ let answering = returned_answers | filter((_, (_, _, a : Offer, _)) ->
 -- A negative usage field means no report. A refusal is still definitive.
 -- It reaches both the receipt and the balances. The balances count an unknown
 -- outcome as done, see ledger.ddp.
+--
+-- A call with nothing to show for itself is a failure for the balances and
+-- has no other effect. failures.ddp offers it again.
 let settled_calls = answering | map((id, (_, _, _, v : ProviderReply)) ->
-        ((), (id, (v.success, "done", "failed") select, v.usage)))
+        ((), (id, (((v.success, 0) eq, (v.success, 3) eq) any, "failed", "done") select, v.usage)))
     | join(reply_time, (_, ((id, event, usage), t)) -> (id, (event, usage, t)));
-let delivered = answering | map((id, (op, r, a, v : ProviderReply)) ->
+let delivered = answering | filter((_, (_, _, _, v : ProviderReply)) -> (v.success, 3) ne)
+    | map((id, (op, r, a, v : ProviderReply)) ->
     let definitive = ((v.success, 1) eq, v.value inject Success, v.value inject Refusal) select in
     (id, (op, r, a, ((v.success, 2) eq, v.value inject Unknown, definitive) select, op)));
 

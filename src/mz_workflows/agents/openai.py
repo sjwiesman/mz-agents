@@ -57,7 +57,7 @@ class OpenAI(Adapter):
         try:
             response = await self._client.responses.create(**body)
         except APIStatusError as exc:
-            # The SDK has already retried whatever could work, so a transient error stops the runtime.
+            # The SDK has already retried whatever could work. After any other error the engine asks again.
             if (reason := turn.refusal(exc.status_code)) is None:
                 raise
             raise ObservationFailed(reason) from exc

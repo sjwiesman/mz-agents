@@ -28,7 +28,7 @@ LOAD = """
 from pathlib import Path
 from mz_workflows_runtime.deployment import load, registration
 deployed = load(Path(sys.argv[1]).read_bytes())
-assert list(registration(deployed, "test"))
+assert list(registration(deployed, "test", 30))
 print(deployed.fingerprint, *deployed.functions)
 """
 

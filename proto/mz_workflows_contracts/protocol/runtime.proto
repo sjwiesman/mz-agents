@@ -104,6 +104,8 @@ message End {
     Final final = 6;
     // The call read an unknown outcome and stops until someone settles it.
     bool paused = 7;
+    // The code raised an error. The text says what and where, and never holds data.
+    string failure = 8;
   }
 }
 // The current call determines scope. A lookup miss enters the child.

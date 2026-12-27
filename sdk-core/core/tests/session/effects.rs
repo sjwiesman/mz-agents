@@ -2,7 +2,7 @@
 
 use super::contracts::{action, function, pool, rule, r#type::Kind as Shape};
 use super::proto::mz_workflows::host::{
-    Declare, ObserveRequest, Pause, PolicyResult, RunPolicy, Wait,
+    Declare, Fail, ObserveRequest, Pause, PolicyResult, RunPolicy, Wait,
 };
 use super::proto::mz_workflows_contracts::protocol::{
     Answer, Declaration, Query, answer::Terminal,
@@ -205,6 +205,11 @@ fn wait(token: i64, handles: &[i64]) -> Operation {
 
 fn pause(token: i64) -> Operation {
     Operation::Pause(Pause { token })
+}
+
+pub fn fail(token: i64, reason: &str) -> Operation {
+    let reason = reason.into();
+    Operation::Fail(Fail { token, reason })
 }
 
 pub fn answer_policy(token: i64, rules: &contracts::Rules) -> Operation {
@@ -479,6 +484,33 @@ fn a_paused_child_unwinds_its_caller() {
     host.rejects(pause(1), 1, rejected::Code::Stopped);
     let ends = vec![end(Outcome::Paused(true)), end(Outcome::Suspended(true))];
     host.idle(unwound(1), vec![batch(4, ends), finish(5)]);
+}
+
+#[test]
+fn a_child_that_raises_unwinds_its_caller() {
+    let mut host = start();
+    host.ask(call(1, "acts", r#"["a"]"#));
+    host.step(receive(&found(0, None)));
+    host.rejects(fail(1, "x"), 1, rejected::Code::InactiveToken);
+    host.rejects(fail(2, ""), 2, rejected::Code::InvalidInput);
+    host.expect(fail(2, &"x".repeat(1_001)), vec![], unwind(1));
+    host.rejects(fail(1, "x"), 1, rejected::Code::Stopped);
+    let ends = vec![
+        end(Outcome::Failure("x".repeat(1_000))),
+        end(Outcome::Suspended(true)),
+    ];
+    host.idle(unwound(1), vec![batch(2, ends), finish(3)]);
+}
+
+#[test]
+fn a_policy_that_raises_ends_its_call() {
+    let mut host = start();
+    host.step(commit(1, "book", ORDER));
+    host.rejects(fail(1, "x"), 1, rejected::Code::InactiveToken);
+    host.expect(fail(2, "rules"), vec![], unwind(1));
+    // Nothing of the request is left.
+    let ends = vec![end(Outcome::Failure("rules".into()))];
+    host.idle(unwound(1), vec![batch(1, ends), finish(1)]);
 }
 
 #[test]

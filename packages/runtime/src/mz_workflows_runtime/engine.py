@@ -13,27 +13,35 @@ and carries out the effects.
     Fenced(1, 140)            knows when the answer counts     .
     Cut(141, .)               accepts it                       Publish(141, live A17)
 
+Whatever a worker does wrong ends its own session and nothing else. The engine then reports the job as lost,
+and failures.ddp and doubts.ddp decide what happens next. An error that leaves step is a defect in the engine
+or in the dataflow, and stops the runtime.
+
 The dataflow server is part of the engine. It answers each request with a function of the requests before it,
 so waiting for a reply adds nothing to the inputs.
 """
 
+import logging
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
+from mz_workflows_contracts import ContractError
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import VERSION, ProtocolError, decode, reply
 from mz_workflows_contracts.values import digest
 
-from .bridge import Cut, mirror_rows
+from .bridge import Cut, mirror_rows, storable
 from .codec import Update, checked
-from .inputs import AssignmentId, Authorize, Command, Evaluation, Settlement, Slot, WorkerEvent, changes
-from .journal import Connected, Disconnected, Entry, Expired, Fenced, Idle, Received
+from .inputs import AssignmentId, Authorize, Command, Evaluation, Lost, Settlement, Slot, WorkerEvent, changes
+from .journal import Connected, Disconnected, Entry, Fenced, Idle, Received
 from .programs import DEFINITIONS, PARTS, source
-from .providers import COMMAND, history_row, request, settle
+from .providers import COMMAND, history_row, request, settle, silence
 from .registry import Deployed
 from .server import Server, Tail
 from .stream import Stream
+
+log = logging.getLogger(__name__)
 
 # The engine is the only writer to the dataflow. Each input must advance even on a turn with no
 # rows for that input. Otherwise a downstream decision could still be waiting for evidence from
@@ -56,9 +64,11 @@ INPUTS = (
     "inverses",
     "item",
     "labels",
+    "leases",
     "link",
     "local_names",
     "lookups",
+    "lost",
     "members",
     "nonce",
     "observation",
@@ -68,6 +78,8 @@ INPUTS = (
     "read",
     "reports",
     "reread",
+    "resends",
+    "retries",
     "reverse",
     "rows",
     "rule",
@@ -91,6 +103,7 @@ TAILS = (
     "send",
     "skip",
     "transfer",
+    "overdue",
     "live",
     "standing",
     "bindings",
@@ -99,6 +112,7 @@ TAILS = (
     "releases",
     "history",
     "waiting",
+    "failures",
     "invalid",
 )
 LOOKUPS = ("blocked", "rows", "reuse", "steps", "receipts")
@@ -108,7 +122,7 @@ EVALUATION = ((str, str), (str, str))
 
 
 def program(workers: int) -> str:
-    """Bound both sorted prefixes by the listener's lifetime slot limit."""
+    """Bound both sorted prefixes by the number of workers that can be connected at once."""
     if workers < 1:
         raise ValueError("workers must be positive")
     return _TEMPLATE.replace("limit WORKERS,", f"limit {workers},")
@@ -134,15 +148,6 @@ class Close:
 
 
 @dataclass(frozen=True)
-class Timer:
-    """Report Expired(socket, epoch) after this many seconds, unless another timer replaces this one."""
-
-    socket: int
-    epoch: int
-    seconds: float
-
-
-@dataclass(frozen=True)
 class Fence:
     """Ask Materialize for its time. The answer covers every fence up to this number."""
 
@@ -163,7 +168,7 @@ class Settled:
     token: int
 
 
-type Effect = Claim | Send | Close | Timer | Fence | Publish | Settled
+type Effect = Claim | Send | Close | Fence | Publish | Settled
 
 
 @dataclass
@@ -180,7 +185,7 @@ class Worker:
     """The state of one slot.
 
     epoch stays set from the assignment until the cut that accepts the reply. exchange ends earlier, with the
-    last frame.
+    last frame. A closed worker keeps its slot here until its job is settled. The number never comes back.
     """
 
     number: int
@@ -188,12 +193,15 @@ class Worker:
     epoch: int | None = None
     exchange: Stream | Call | None = None
     closed: bool = False
+    # The dataflow has given up the slot.
+    retired: bool = False
 
 
 @dataclass
 class Waiting:
     event: WorkerEvent | Idle
-    # A connection needs no fence. Any later cut can use it.
+    # A connection needs no fence, and neither does its end. The next cut takes them in the order they came, so
+    # the dataflow never has more slots than there can be workers.
     number: int = 0
 
 
@@ -269,7 +277,7 @@ def output_batches(tails: dict[str, Tail], epoch: int):
         delta = by_time[stamp]
         for error in delta.pop("invalid", []):
             if error.diff > 0:
-                raise ProtocolError(f"invalid invocation facts for ticket {error.key} at {stamp}")
+                log.warning("The reply with ticket %s at %s contradicts itself", error.key, stamp)
         yield stamp, delta
 
 
@@ -280,20 +288,16 @@ class Engine:
         deployed: Deployed,
         session: str,
         workers: int,
-        timeout: float,
         emit: Callable[[Effect], Awaitable[None]],
     ):
         self.db, self.deployed, self.session, self.limit = db, deployed, session, workers
-        self.emit, self.timeout = emit, timeout
-        # A provider call gets the time it was registered with, and some more to reply. An inverse has the
-        # timeout of its action.
-        providers = (*(action.provider for action in deployed.actions.values()), *deployed.observables.values())
-        self.patience = max(timeout, max((p.timeout_ms for p in providers), default=0) / 1000 + 5)
+        self.emit = emit
         self.tails: dict[str, Tail] = {}
         self.replies = Replies()
-        # A socket has no slot before its hello.
+        # The open sockets. One has no slot before its hello.
         self.sockets: dict[int, Worker | None] = {}
         self.slots: dict[int, Worker] = {}
+        self.numbers = 0
         self.floor = 0
         self.published = 0
         self.idle: list[Idle] = []
@@ -318,11 +322,8 @@ class Engine:
             case Received(socket, data):
                 await self.receive(socket, data)
             case Disconnected(socket):
-                self.disconnect(socket)
-            case Expired(socket, epoch):
-                worker = self.sockets.get(socket)
-                if worker and worker.exchange and worker.epoch == epoch:
-                    raise ProtocolError("worker timed out")
+                if worker := self.sockets.pop(socket, None):
+                    await self.lose(worker, "the connection closed")
             case Idle(token):
                 self.seen[token] = self.published
                 await self.queue(entry)
@@ -347,6 +348,12 @@ class Engine:
         if worker is None:
             await self.hello(socket, data)
             return
+        try:
+            await self.hear(worker, data)
+        except (ProtocolError, ContractError) as exc:
+            await self.expel(worker, str(exc))
+
+    async def hear(self, worker: Worker, data: bytes):
         match worker.exchange:
             case Stream() as stream:
                 frame = decode(data, "batch", "finish", "failure", pin=stream.pin)
@@ -359,9 +366,9 @@ class Engine:
                     return
                 answer = await stream.batch(frame.batch)
                 if isinstance(answer, pb.Values):
-                    await self.emit(Send(socket, reply(stream.pin, values=answer)))
+                    await self.emit(Send(worker.socket, reply(stream.pin, values=answer)))
                 elif isinstance(answer, pb.Found):
-                    await self.emit(Send(socket, reply(stream.pin, found=answer)))
+                    await self.emit(Send(worker.socket, reply(stream.pin, found=answer)))
             case Call(id, Command() as command, pb.Frame() as frame):
                 outcome = decode(data, "outcome", pin=frame).outcome
                 worker.exchange = None
@@ -378,13 +385,14 @@ class Engine:
         if hello.version != VERSION:
             await self.reject(socket, "worker protocol mismatch")
         # The dataflow relies on the same names and policies in the database, here and in each worker.
-        elif hello.manifest != self.deployed.fingerprint or len(self.slots) >= self.limit:
+        elif hello.manifest != self.deployed.fingerprint or sum(map(bool, self.sockets.values())) >= self.limit:
             await self.reject(socket, "application mismatch or no slot")
         else:
-            if not self.slots:
+            if not self.numbers:
                 await self.emit(Claim(self.session))
-            # A connection supplies one slot for the lifetime of this session.
-            worker = Worker(len(self.slots) + 1, socket)
+            # A connection supplies one slot for as long as it lasts.
+            self.numbers += 1
+            worker = Worker(self.numbers, socket)
             self.sockets[socket] = self.slots[worker.number] = worker
             await self.queue(Slot(worker.number))
 
@@ -392,13 +400,27 @@ class Engine:
         del self.sockets[socket]
         await self.emit(Close(socket, reason))
 
-    def disconnect(self, socket: int):
-        worker = self.sockets.pop(socket, None)
-        if worker is None:
-            return
+    async def expel(self, worker: Worker, reason: str):
+        log.warning("Worker %s loses its connection: %s", worker.number, reason)
+        await self.reject(worker.socket, reason)
+        await self.lose(worker, reason)
+
+    async def lose(self, worker: Worker, reason: str):
+        """The session is over. Nothing that its worker still says or does counts."""
         worker.closed = True
-        if worker.exchange:
-            raise ProtocolError("worker disconnected")
+        await self.queue(Slot(worker.number, open=False))
+        match worker.exchange:
+            case Stream() as stream:
+                # The rows that it has read are evidence of what went wrong.
+                await stream.flush()
+                worker.exchange = None
+                await self.queue(Lost(stream.job.id, True, reason))
+            case Call(id, Command() as command):
+                worker.exchange = None
+                await self.queue(Settlement(id, silence(command, reason)))
+            case _:
+                # Without permission nothing was sent. dispatch gives the job back once the dataflow has decided.
+                pass
 
     # Cuts
 
@@ -409,7 +431,9 @@ class Engine:
             if isinstance(event, Idle):
                 self.idle.append(event)
                 continue
-            if not isinstance(event, Slot):
+            if isinstance(event, Slot):
+                self.slots[event.number].retired = not event.open
+            else:
                 worker = self.slots[event.id.slot]
                 if worker.epoch != event.id.epoch or event.id.epoch >= epoch:
                     raise ProtocolError("wrong assignment pin")
@@ -424,11 +448,12 @@ class Engine:
             await self.dispatch(stamp, delta)
             changed = delta.pop("allocations", []) + delta.get("bindings", [])
             news = stamp == epoch and any(row.diff > 0 for row in changed)
-            history = [history_row(row) for row in delta.pop("history", []) if row.diff > 0]
+            history = [storable(history_row(row)) for row in delta.pop("history", []) if row.diff > 0]
             rows = mirror_rows(stamp, delta)
             if history or rows:
                 self.published += 1
                 await self.emit(Publish(stamp, rows, history))
+        self.slots = {n: w for n, w in self.slots.items() if not w.retired or w.epoch is not None}
         pins = [worker.epoch for worker in self.slots.values() if worker.epoch is not None]
         if not news and not pins and self.slots:
             await self.rest()
@@ -457,14 +482,19 @@ class Engine:
                 await self.queue(idle)
 
     async def dispatch(self, stamp: int, delta: dict[str, list[Update]]):
-        for channel in ("send", "skip", "transfer", "evaluate", "service"):
+        for channel in ("send", "skip", "transfer", "evaluate", "service", "overdue"):
             for row in delta.pop(channel, ()):
                 if row.diff < 0:
                     continue
                 key = AssignmentId(*checked(ASSIGNMENT, row.key))
                 worker = self.slots.get(key.slot)
-                if worker is None or worker.closed or row.diff != 1:
+                if worker is None or row.diff != 1:
                     raise ProtocolError("invalid command")
+                if channel == "overdue":
+                    # A reply that is already in line was in time.
+                    if worker.epoch == key.epoch and worker.exchange:
+                        await self.expel(worker, "no answer in time")
+                    continue
                 if channel in ("evaluate", "service"):
                     if key.epoch != stamp or worker.epoch is not None:
                         raise ProtocolError("invalid assignment")
@@ -473,24 +503,27 @@ class Engine:
                 call = worker.exchange
                 if not isinstance(call, Call) or call.id != key or call.command:
                     raise ProtocolError("delivery for inactive slot")
-                if channel == "send":
+                if channel == "send" and not worker.closed:
                     call.command = Command(*checked(COMMAND, row.value))
                     call.frame = request(self.deployed, key, call.command)
                     await self.emit(Send(worker.socket, call.frame.SerializeToString()))
                 else:
-                    # Both a skip and a transfer need a fresh acknowledgment fence.
+                    # Nothing leaves for a skip, a transfer or a worker that is gone. All need a fresh fence.
                     worker.exchange = None
                     await self.queue(Settlement(key))
 
     async def assign(self, worker: Worker, id: AssignmentId, row: Update | None):
         worker.epoch = id.epoch
+        if worker.closed:
+            # The dataflow did not know yet. The job goes back as it came.
+            gone = "the worker left before it started"
+            await self.queue(Settlement(id) if row is None else Lost(id, False, gone))
+            return
         if row is None:
             worker.exchange = Call(id)
-            await self.emit(Timer(worker.socket, id.epoch, self.patience))
             await self.queue(Authorize(id, self.name("operation", *id)))
             return
         owner, (fn, args) = checked(EVALUATION, row.value)
         stream = Stream(self.db, self.deployed, Evaluation(id, owner, fn, args), self.name("proposal", *id))
         worker.exchange = stream
-        await self.emit(Timer(worker.socket, id.epoch, self.timeout))
         await self.emit(Send(worker.socket, stream.pin.SerializeToString()))

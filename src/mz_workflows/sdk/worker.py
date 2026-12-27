@@ -32,7 +32,7 @@ from mz_workflows.sdk.app import (
     Workflow,
     encode,
 )
-from mz_workflows.sdk.driver import Blocked, Declined as Declined, Driver, Rejected, Transfer
+from mz_workflows.sdk.driver import Blocked, Declined as Declined, Driver, Rejected, Transfer, blame
 from mz_workflows.sdk.export import Bindings
 from mz_workflows.sdk.loops import Loop
 from mz_workflows.sdk.policy import Measured, Observable, ObservationFailed, Retryable, integer, milliseconds
@@ -251,7 +251,7 @@ class Ctx(ReadCtx):
 
         Raises:
             ObservationFailed: The observable has no answer to give. Asking again does not help. Catch
-                it, because an exception that leaves a workflow stops the runtime.
+                it, because an exception that leaves a workflow ends the run without a result.
         """
         if kwargs:
             raise TypeError("pass arguments by position, so equal calls are equal questions")
@@ -361,7 +361,7 @@ class Ctx(ReadCtx):
             EffectFailed: It was refused and nothing is held. If a rule or a short pool refused it, the
                 engine tries again when the numbers change, and then runs the workflow again. If the
                 provider refused it, that is final for this row and target. Catch it and return a
-                result, because an exception that leaves a workflow stops the runtime.
+                result, because an exception that leaves a workflow ends the run without one.
             EffectUnknown: Nobody knows whether it happened. See Ctx.commit.
         """
         delay = None
@@ -388,7 +388,7 @@ class Ctx(ReadCtx):
 
         Raises:
             EffectFailed: It was refused and nothing happened. That is final for this key. Catch it and
-                return a result, because an exception that leaves a workflow stops the runtime.
+                return a result, because an exception that leaves a workflow ends the run without one.
             EffectUnknown: Nobody knows whether it happened. Leave this alone unless you want to publish
                 something in the meantime. The workflow pauses, and goes on from here once a lookup
                 handler or a person finds out.
@@ -521,10 +521,17 @@ class Ctx(ReadCtx):
             if self.id in stopped:
                 # The suspension came first, so it stands.
                 log.exception("Cleanup in %s failed", self.fn.name)
+            elif self.driver.closed is not None:
+                raise
             elif isinstance(exc, EffectUnknown) and (transfer := self._pause()):
                 return transfer
-            else:
+            elif self.driver.rethrow:
                 raise
+            else:
+                # Running it again on the same rows would fail again. The engine keeps the failure until one
+                # of them changes, and the worker goes on with other jobs.
+                log.exception("%s failed", self.fn.name)
+                return self._advance(pb.Input(fail=pb.Fail(token=self.id, reason=blame(exc))))
         stopped.discard(self.id)
         return self._advance(pb.Input(unwound=pb.Unwound(token=self.id)))
 
@@ -576,12 +583,11 @@ async def _call_function(driver: Driver, call: pb.Run, transport: Transport) -> 
     def run() -> None:
         try:
             body.send(None)
+            while True:
+                # The code awaits something else, for example asyncio.sleep. Nothing would ever wake it.
+                body.throw(ProtocolError("workflow code can suspend only through the SDK"))
         except StopIteration:
             return
-        error = ProtocolError("workflow code can suspend only through the SDK")
-        driver.fail(error)
-        _unwind(call.fn, body.close)
-        raise error
 
     task = greenlet(run)
     try:
@@ -718,7 +724,7 @@ async def _simulate(
     app: Bindings, frame: runtime.Frame, exchange: Exchange | None = None, batch_size: int = 128
 ) -> runtime.Frame:
     """Run one job in a session of its own, and return the frame that ends it."""
-    driver = Driver(app)
+    driver = Driver(app, rethrow=True)
     try:
         transport = _Simulated(frame, exchange)
         await _job(driver, frame.SerializeToString(), transport, batch_size)

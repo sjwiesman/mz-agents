@@ -130,8 +130,8 @@ Pass `call.id()` to the service as its idempotency key. What the handler throws 
 | `apply` throws | Meaning |
 | --- | --- |
 | `EffectRefusedException` | Nothing happened. The workflow can choose a fallback |
-| `RetryableException` | The provider is unavailable. This stops the runtime |
-| Anything else, or it times out | The outcome is unknown. The request is not sent again |
+| `RetryableException` | Nothing happened, but a later attempt can work. The engine tries three times, and `mw.failures` then lists the request |
+| Anything else, or it times out | The outcome is unknown. The request is not sent again, unless the action is `idempotent()` |
 
 Declare `lookupEvery(duration)` and bind `lookup` to find out what became of an unknown request. Bind `applyMeasured` to report usage that replaces an estimate. [Providers](example/shipping/Providers.java) has both kinds of measured provider, an allocation and rules over live fields.
 

@@ -19,15 +19,8 @@ from .search import shrink
 REGRESSIONS = sorted(Path(__file__).parent.glob("regressions/*.json"))
 ROOT = Path(__file__).parents[2]
 
-# The runtime does not handle these yet. docs/plans/2026-12-27-worker-failure-and-simulation.md says when it will.
-KNOWN = {
-    "exception-in-one-row",
-    "idle-worker-dies",
-    "observable-raises-once",
-    "replacement-is-refused",
-    "same-build-other-code",
-    "worker-dies-after-the-call",
-}
+# The runtime does not handle this yet. docs/plans/2026-12-27-worker-failure-and-simulation.md says when it will.
+KNOWN = {"same-build-other-code"}
 
 
 @pytest.mark.parametrize("path", REGRESSIONS, ids=[path.stem for path in REGRESSIONS])

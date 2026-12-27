@@ -18,6 +18,7 @@ from mz_workflows import App
 from mz_workflows.sdk.worker import serve
 
 from .clock import Jitter, now, sleep
+from .corrupt import corrupt
 from .schedule import Fault, Schedule
 
 # The process in which the current code runs.
@@ -151,6 +152,10 @@ class Network:
         await handler(wire.server)
         await wire.server.close()
 
+    def crash(self, number: int):
+        """What a segmentation fault or an endless allocation in user code does. No frame leaves after it."""
+        self.processes[number].act(Fault(number, "code", 0, "kill"))
+
     def start(self, number: int, app: App, faults: tuple[Fault, ...]):
         process = Process(self, number, app, faults)
         self.processes.append(process)
@@ -249,6 +254,8 @@ class Process:
                     frames = [b""]
                 case "truncate":
                     frames = [data[: len(data) // 2]]
+                case "corrupt":
+                    frames = [corrupt(data, fault.ms)]
                 case "repeat":
                     frames = [data, data]
                 case "previous" if self.sent:

@@ -13,10 +13,10 @@ from .evidence import canonical
 from .inputs import (
     DONE,
     LOOKUP,
+    NOTHING,
     OBSERVE,
     REFUSED,
     SAMPLE,
-    UNDO,
     UNKNOWN,
     AssignmentId,
     Command,
@@ -79,14 +79,27 @@ def request(deployed: Deployed, id: AssignmentId, command: Command) -> pb.Frame:
             owner=":".join(owner),
             action=name,
             key=key,
+            # A lookup asks about an earlier operation. An idempotent action does that operation once more.
             operation=prior if kind == LOOKUP else operation,
             target=target or None,
             previous=old or None,
             receipt=previous or None,
         )
-        frame = pb.Frame(id=operation, inquire=act) if kind == LOOKUP else pb.Frame(id=operation, act=act)
+        asks = kind == LOOKUP and not deployed.resendable(name)
+        frame = pb.Frame(id=operation, inquire=act) if asks else pb.Frame(id=operation, act=act)
     frame.assignment.CopyFrom(pb.AssignmentId(slot=id.slot, epoch=id.epoch))
     return frame
+
+
+def silence(command: Command, reason: str) -> ProviderReply | int:
+    """What the dataflow records about a call that was sent and has no usable answer.
+
+    A question changes nothing, so somebody can ask it again. Nothing may send any other request again.
+    doubts.ddp waits until somebody finds out what became of it.
+    """
+    if command.kind == SAMPLE:
+        return -1
+    return ProviderReply(NOTHING if command.kind == OBSERVE else UNKNOWN, reason, -1)
 
 
 def settle(deployed: Deployed, command: Command, outcome: pb.Outcome) -> ProviderReply | int:
@@ -97,20 +110,22 @@ def settle(deployed: Deployed, command: Command, outcome: pb.Outcome) -> Provide
     if outcome.HasField("usage"):
         usage = outcome.usage
         if usage < 0 or (command.limit >= 0 and usage > command.limit):
-            raise ProtocolError("provider exceeded its declared reservation")
+            return silence(command, "the usage is above what the rules had set aside")
     ok = outcome.HasField("result")
     if ok:
         result = outcome.result
         observed = kind in (OBSERVE, SAMPLE)
-        schema = deployed.observables[name].result if observed else deployed.outcome(name, kind == UNDO)
-        canonical(schema, result, f"result of {name}")
+        schema = deployed.observables[name].result if observed else deployed.outcome(name, not command.target)
+        try:
+            canonical(schema, result, "result")
+        except ProtocolError as exc:
+            return silence(command, str(exc))
     elif outcome.HasField("refusal"):
         result = outcome.refusal
-    elif outcome.HasField("unknown") and kind not in (OBSERVE, SAMPLE):
-        # Nothing may send this request again. doubts.ddp waits until somebody finds out.
-        return ProviderReply(UNKNOWN, outcome.unknown, usage)
+    elif outcome.HasField("retryable") and kind not in (SAMPLE, LOOKUP):
+        return ProviderReply(NOTHING, outcome.retryable, usage)
     else:
-        raise ProtocolError(f"provider {name} needs a definitive reply")
+        return silence(command, outcome.unknown or outcome.retryable or "the reply is empty")
     if kind == SAMPLE:
         return count if ok and abs(count := int(result)) <= MAX_NUMBER else -1
     return ProviderReply(DONE if ok else REFUSED, result, usage)

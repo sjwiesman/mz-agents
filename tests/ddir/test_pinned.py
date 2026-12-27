@@ -56,7 +56,7 @@ def test_single_program_interleaved_reads():
         async with server(program(2), INPUTS) as db:
             key = ("app.rates", "west")
             await db.advance(
-                [*registration(load(app.build_artifact()), "test"), ("rows", Update(key, '{"price":4}'))], 10
+                [*registration(load(app.build_artifact()), "test", 30), ("rows", Update(key, '{"price":4}'))], 10
             )
             await db.advance([("blocked_sources", Update("app.rates"))], 11)
             await db.advance(
@@ -151,7 +151,7 @@ def test_mixed_wait_at_pin(missing):
     async def run():
         async with server(PROBE, (*INPUTS, "inject_record")) as db:
             initial = [
-                *registration(deployed, "test"),
+                *registration(deployed, "test", 30),
                 ("rows", Update(("app.orders", "1"), job.args)),
                 ("slots", Update(1)),
             ]
@@ -299,7 +299,7 @@ def test_only_the_acquiring_saga_gets_a_grant():
         deployed = load(app.build_artifact())
         bought = resource(deployed, ":".join(owner), target)
         async with server(PROBE, (*INPUTS, "inject_record")) as db:
-            initial = list(registration(deployed, "test"))
+            initial = list(registration(deployed, "test", 30))
             for r, name, ok in [(bought, "buy", 1), ("reversal", "buy$compensate", 1), ("declined", "buy", 0)]:
                 initial.extend(pulse("inject_record", r, (owner, COMMIT, name, target, ok, '"a"', 0), 10))
             await db.advance(initial, 10)
@@ -340,7 +340,7 @@ def test_step_and_reactive_call_at_stalled_pin(warm):
     async def run():
         async with server(program(1), INPUTS) as db:
             rate_row = ("rows", Update(("app.rates", "west"), '{"price":4}'))
-            initial = [*registration(load(app.build_artifact()), "test"), ("slots", Update(1)), rate_row]
+            initial = [*registration(load(app.build_artifact()), "test", 30), ("slots", Update(1)), rate_row]
             driver = ("app.orders", "1")
             if warm:
                 earlier = pb.Invoke(fn=job.fn, owner=job.owner, args='{"boxes":0,"zone":"west"}')

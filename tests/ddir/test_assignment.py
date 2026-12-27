@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import replace
 from datetime import timedelta
 from random import Random
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -12,20 +13,23 @@ from mz_workflows.sdk.app import App
 from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_runtime.codec import Update
 from mz_workflows_runtime.deployment import load
-from mz_workflows_runtime.engine import Engine, Fence, Send, Timer, Worker
+from mz_workflows_runtime.engine import Close, Engine, Fence, Send, Worker
 from mz_workflows_runtime.inputs import (
     COMMIT,
     MAINTAIN,
+    NOTHING,
     OBSERVE,
     AssignmentId,
     Authorize,
     DeclarationInput,
     Intent,
+    Lost,
     NodeInput,
     ProviderReply,
     Question,
     RuleInput,
     Settlement,
+    Slot,
 )
 from mz_workflows_runtime.providers import History
 from mz_workflows_runtime.server import pulse, server
@@ -92,14 +96,14 @@ def test_exact_completion():
         async def emit(effect):
             effects.append(effect)
 
-        engine = Engine(AsyncMock(), load(app.build_artifact()), "session", 1, 30, emit)
+        engine = Engine(AsyncMock(), load(app.build_artifact()), "session", 1, emit)
         worker = engine.sockets[7] = engine.slots[1] = Worker(1, 7)
         assigned = {"evaluate": [Update((1, 3), (("quote", "a"), ("price", "4")))]}
         with pytest.raises(ProtocolError):
             await engine.dispatch(4, assigned.copy())
         command = Update((1, 4), ("op", ("quote", "a"), OBSERVE, "ask", "", '["West"]', "", "", "", -1))
         await engine.dispatch(4, {"service": [Update((1, 4), "r")]})
-        assert worker.epoch == 4 and effects == [Timer(7, 4, 30), Fence(1)]
+        assert worker.epoch == 4 and effects == [Fence(1)]
         [asked] = engine.replies.waiting
         assert isinstance(asked.event, Authorize) and asked.event.id == AssignmentId(1, 4)
         for wrong in (
@@ -120,10 +124,57 @@ def test_exact_completion():
             await engine.dispatch(epoch, {"service": [Update((1, epoch), "r")]})
             await engine.dispatch(epoch + 1, {disposition: [Update((1, epoch))]})
             assert engine.replies.waiting[-1].event == Settlement(AssignmentId(1, epoch))
-        worker.epoch = worker.exchange = None
-        worker.closed = True
-        with pytest.raises(ProtocolError):
-            await engine.dispatch(9, {"service": [Update((1, 9), "r")]})
+        # The answer to a call that is overdue no longer counts. One that is already in line does.
+        worker.epoch = None
+        await engine.dispatch(9, {"service": [Update((1, 9), "r")]})
+        await engine.dispatch(10, {"send": [replace(command, key=(1, 9))]})
+        await engine.dispatch(11, {"overdue": [Update((1, 8))]})
+        assert not worker.closed
+        await engine.dispatch(11, {"overdue": [Update((1, 9))]})
+        assert effects[-2:] == [Close(7, "no answer in time"), Fence(engine.replies.asked)]
+        silent = ProviderReply(NOTHING, "no answer in time", -1)
+        assert [w.event for w in engine.replies.waiting[-2:]] == [
+            Slot(1, open=False),
+            Settlement(AssignmentId(1, 9), silent),
+        ]
+        await engine.dispatch(12, {"overdue": [Update((1, 9))]})
+        # The dataflow can assign work to a worker that has just left. The job comes back.
+        worker.epoch = None
+        await engine.dispatch(13, {"service": [Update((1, 13), "r")]})
+        assert engine.replies.waiting[-1].event == Settlement(AssignmentId(1, 13))
+        worker.epoch = None
+        await engine.dispatch(14, {"evaluate": [Update((1, 14), (("quote", "a"), ("price", "4")))]})
+        assert engine.replies.waiting[-1].event == Lost(AssignmentId(1, 14), False, "the worker left before it started")
+
+    asyncio.run(run())
+
+
+def test_workers_that_come_and_go_in_one_cut():
+    """A worker that leaves must not take the time of an assignment with it."""
+
+    async def run():
+        def slot(number, diff=1):
+            return "slots", Update(number, (), diff)
+
+        def job(key):
+            return "rows", Update(("orders", key), "1")
+
+        start = ("bindings", Update("orders", ("quote", "@quote")))
+        cases = [
+            # Slot 1 leaves while a job arrives, and slot 2 is free.
+            ([start, slot(1), slot(2)], [slot(1, -1), job("a")], {(2, 5): "a"}),
+            # Slot 1 leaves with its job. Another job was waiting for the worker that joins now.
+            ([start, slot(1), job("a"), job("b")], [slot(1, -1), slot(2)], {(1, 1): "a", (2, 5): "b"}),
+            # Everybody leaves and one joins.
+            ([start, slot(1), slot(2)], [slot(1, -1), slot(2, -1), slot(3), job("a")], {(3, 5): "a"}),
+        ]
+        for before, after, expected in cases:
+            async with server(program(2), INPUTS) as db:
+                assignments = await db.tail("assigned")
+                await db.advance(before, 1)
+                await db.advance(after, 5)
+                started: list[Any] = [(u.key, u.value) for u in assignments.drain(5) if u.diff > 0]
+                assert {slot: owner[1] for slot, (owner, *_) in started} == expected
 
     asyncio.run(run())
 

@@ -14,6 +14,7 @@ import com.materialize.workflows.internal.host.Complete;
 import com.materialize.workflows.internal.host.Decide;
 import com.materialize.workflows.internal.host.Declare;
 import com.materialize.workflows.internal.host.EnterTool;
+import com.materialize.workflows.internal.host.Fail;
 import com.materialize.workflows.internal.host.Input;
 import com.materialize.workflows.internal.host.Inspect;
 import com.materialize.workflows.internal.host.LeaveTool;
@@ -70,6 +71,7 @@ import mz_workflows_contracts.ApplicationOuterClass;
  */
 final class Session {
     private static final System.Logger LOG = System.getLogger(Session.class.getName());
+    private static final String LIBRARY = Session.class.getPackageName() + ".";
 
     /** On the thread of an action handler, the thread of its session. That one waits for the handler. */
     static final ThreadLocal<Thread> SERVED = new ThreadLocal<>();
@@ -99,6 +101,9 @@ final class Session {
 
     /** No step follows once this is set. */
     private boolean over;
+
+    /** Whether an error of a callback ends the session, so that a test in this process gets it. */
+    private boolean rethrows;
 
     /** Why the session ended, or null after a cancellation. An IOException or a RuntimeException. */
     private Exception failure;
@@ -137,6 +142,12 @@ final class Session {
         this.cancelled = cancelled;
         this.planner = planner;
         this.callBudget = callBudget;
+    }
+
+    /** Throws what a callback throws from {@link #run}. Otherwise the engine hears of it, and the session goes on. */
+    Session rethrowing() {
+        rethrows = true;
+        return this;
     }
 
     /**
@@ -264,7 +275,7 @@ final class Session {
         Output output = finish(run, context, () -> propose(run, context, decision));
         if (output.hasRejected()) {
             // The handler has returned, so it cannot catch this and propose something else.
-            throw failed(run.getFn(), rejection(output));
+            return raised(run.getToken(), run.getFn(), rejection(output));
         }
         if (!output.hasPolicy()) {
             return output;
@@ -332,10 +343,35 @@ final class Session {
                 return output;
             }
         }
-        if (thrown != null) {
-            throw failed(run.getFn(), thrown);
+        return thrown == null ? step(end) : raised(run.getToken(), run.getFn(), thrown);
+    }
+
+    /**
+     * Ends a callback that threw. On the same rows it would throw again, so the engine keeps the failure until one
+     * of them changes, and this worker goes on with other jobs.
+     */
+    private Output raised(long token, String what, Throwable thrown) {
+        if (rethrows || cancelled.getAsBoolean() || thrown instanceof VirtualMachineError) {
+            throw failed(what, thrown);
         }
-        return step(end);
+        // The message can hold data, so it stays in this process.
+        LOG.log(System.Logger.Level.ERROR, what + " failed", thrown);
+        return step(Input.newBuilder()
+                .setFail(Fail.newBuilder().setToken(token).setReason(blame(thrown)))
+                .build());
+    }
+
+    /** The type of an error and the line that threw it, without the message. */
+    private static String blame(Throwable thrown) {
+        String type = thrown.getClass().getSimpleName();
+        for (StackTraceElement frame : thrown.getStackTrace()) {
+            // Name a line of the application, even if the error comes from a library below it.
+            String owner = frame.getClassName();
+            if (!owner.startsWith("java.") && !owner.startsWith("jdk.") && !owner.startsWith(LIBRARY)) {
+                return type + " at " + frame.getFileName() + ":" + frame.getLineNumber() + " in " + frame.getMethodName();
+            }
+        }
+        return type;
     }
 
     /** Evaluates the policy for a request that the suspended callback has declared. */
@@ -356,14 +392,14 @@ final class Session {
         try {
             rules = rules(ruled, run.getPayload());
         } catch (Throwable thrown) {
-            throw failed(what, thrown);
+            return raised(run.getToken(), what, thrown);
         }
         Output output = step(Input.newBuilder()
                 .setPolicyResult(PolicyResult.newBuilder().setToken(run.getToken()).setRules(rules))
                 .build());
         if (output.hasRejected()) {
             // The core still waits for valid rules, and a second evaluation would return the same ones.
-            throw failed(what, rejection(output));
+            return raised(run.getToken(), what, rejection(output));
         }
         return output;
     }

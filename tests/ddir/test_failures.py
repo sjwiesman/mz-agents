@@ -1,0 +1,128 @@
+"""What fails shows in mw.failures, holds up nothing else, and goes on once somebody asks for it."""
+
+import asyncio
+from datetime import timedelta
+
+import pytest
+from pydantic import BaseModel
+
+from examples.sandbox import sandbox
+from mz_workflows import ActionCtx, App, Ctx, EffectFailed
+from tests.ddir.test_providers import setup
+from tests.ddir.test_unknown import Order, until
+
+pytestmark = pytest.mark.usefixtures("mz")
+FAILURES = "SELECT workflow, row_key, kind, name FROM failures ORDER BY row_key"
+# As in the README.
+RETRY = "INSERT INTO retries SELECT workflow, row_key FROM failures"
+
+
+class Bill(BaseModel):
+    order: str
+
+
+def test_a_poison_row_fails_alone_and_can_be_retried():
+    async def run():
+        broken = True
+        app = App("poison")
+        source = app.view("app.orders", "id", Order)
+
+        @app.workflow(over=source)
+        async def ship(ctx: Ctx, order: Order) -> str:
+            if order.zone == "bad" or (broken and order.id == "B"):
+                raise ValueError("card 4111 is \0 in here")
+            return order.zone
+
+        async with sandbox(app, setup) as demo, asyncio.timeout(60):
+            await demo.expect({"ship:A": "West"})
+            demo.db.execute("INSERT INTO app.orders (id, zone) VALUES ('B', 'East'), ('C', 'bad'), ('D', 'North')")
+            # B and C fail. A and D do not notice.
+            await until(demo, FAILURES, [("ship", "B", "raised", "ship"), ("ship", "C", "raised", "ship")])
+            await demo.expect({"ship:A": "West", "ship:D": "North"})
+            [(reason,), _] = demo.rows("SELECT reason FROM failures ORDER BY row_key")
+            assert reason.startswith("ValueError") and "4111" not in reason
+
+            # A new row runs again by itself.
+            demo.db.execute("UPDATE app.orders SET zone = 'South' WHERE id = 'C'")
+            await until(demo, FAILURES, [("ship", "B", "raised", "ship")])
+            await demo.expect({"ship:A": "West", "ship:C": "South", "ship:D": "North"})
+
+            # In vain, and then with success.
+            [before] = demo.rows("SELECT since FROM failures")
+            demo.db.execute(RETRY)
+            async with asyncio.timeout(20):
+                while demo.rows("SELECT since FROM failures") in ([before], []):
+                    await asyncio.sleep(0.05)
+            broken = False
+            demo.db.execute(RETRY)
+            await until(demo, FAILURES, [])
+            await demo.expect({"ship:A": "West", "ship:B": "East", "ship:C": "South", "ship:D": "North"})
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("answer", ["receipt", "refusal"])
+def test_an_idempotent_action_goes_out_again_until_it_is_answered(answer):
+    async def run():
+        sent: list[str] = []
+        app = App("again")
+        source = app.view("app.orders", "id", Order)
+
+        @app.action(key="order", idempotent=True, timeout=timedelta(milliseconds=200))
+        async def charge(ctx: ActionCtx, bill: Bill) -> str:
+            sent.append(ctx.id)
+            if len(sent) < 3:
+                await asyncio.sleep(5)
+            if answer == "refusal":
+                raise EffectFailed("no money")
+            return "paid"
+
+        @app.workflow(over=source, commit=[charge])
+        async def ship(ctx: Ctx, order: Order) -> str:
+            try:
+                return await ctx.commit(charge, Bill(order=order.id))
+            except EffectFailed as failed:
+                return f"refused: {failed}"
+
+        async with sandbox(app, setup) as demo, asyncio.timeout(60):
+            await until(demo, "SELECT owner, action FROM unknown_outcomes", [("ship:A", "charge")])
+            expected = "paid" if answer == "receipt" else "refused: no money"
+            await until(demo, "SELECT row_key, value FROM workflow_outputs", [("A", expected)])
+            assert len(sent) == 3 and len(set(sent)) == 1
+            assert demo.rows("SELECT * FROM unknown_outcomes") == demo.rows("SELECT * FROM failures") == []
+            # The second loss adds no row, because a person's answer would then count twice.
+            outcome = "result" if answer == "receipt" else "refusal"
+            log = demo.rows("SELECT status FROM operation_history ORDER BY settled_at")
+            assert log == [("unknown",), (outcome,)]
+
+    asyncio.run(run())
+
+
+def test_an_observable_without_an_answer_is_asked_three_times():
+    async def run():
+        asked: list[str] = []
+        down = True
+        app = App("outage")
+        source = app.view("app.orders", "id", Order)
+
+        @app.observable(version="1", timeout=timedelta(seconds=1))
+        async def rate(zone: str) -> int:
+            asked.append(zone)
+            if down:
+                raise ConnectionError("password in here")
+            return 7
+
+        @app.workflow(over=source, uses=[rate])
+        async def quote(ctx: Ctx, order: Order) -> int:
+            return await ctx.call(rate, order.zone)
+
+        async with sandbox(app, setup) as demo, asyncio.timeout(60):
+            await until(demo, FAILURES, [("quote", "A", "unanswered", "rate")])
+            assert len(asked) == 3
+            assert "password" not in str(demo.rows("SELECT reason FROM failures"))
+            down = False
+            demo.db.execute(RETRY)
+            await demo.expect({"quote:A": 7})
+            assert demo.rows(FAILURES) == [] and len(asked) == 4
+
+    asyncio.run(run())

@@ -1,4 +1,4 @@
-"""Connect the engine to the world: sockets, Materialize, timers and one random session ID.
+"""Connect the engine to the world: sockets, Materialize and one random session ID.
 
 Everything that happens becomes an entry in one queue. The order of that queue is the only order there is.
 The engine takes one entry at a time, after the entry is in the journal, and this module carries out the
@@ -21,8 +21,8 @@ from websockets.exceptions import ConnectionClosed
 from .bridge import cuts, insert
 from .codec import Change
 from .deployment import installed, registration
-from .engine import INPUTS, Claim, Close, Effect, Engine, Fence, Publish, Send, Settled, Timer, program
-from .journal import Boot, Connected, Disconnected, Entry, Expired, Fenced, Idle, Received, writer
+from .engine import INPUTS, Claim, Close, Effect, Engine, Fence, Publish, Send, Settled, program
+from .journal import Boot, Connected, Disconnected, Entry, Fenced, Idle, Received, writer
 from .prefix import connect
 from .providers import finding
 from .registry import Deployed
@@ -168,7 +168,8 @@ async def speak(socket: ServerConnection, frames: asyncio.Queue[Send | Close]):
     try:
         while isinstance(effect := await frames.get(), Send):
             await socket.send(effect.data)
-        await socket.close(1008, effect.reason)
+        # The protocol has room for 123 bytes.
+        await socket.close(1008, effect.reason.encode()[:123].decode(errors="ignore"))
     except ConnectionClosed:
         pass  # The reader reports it.
 
@@ -200,14 +201,13 @@ async def listen(
     record = None
     if journal is not None:
         record = writer(journal, journal_limit)
-        record(Boot(session, deployed.artifact, workers, timeout))
+        record(Boot(session, deployed.artifact, workers))
 
     inbox = Inbox()
     # The engine waits here while Materialize is slow. Nothing in transact waits for the engine.
     outbox: asyncio.Queue[Effect] = asyncio.Queue(maxsize=64)
     numbers = count(1)
     speakers: dict[int, asyncio.Queue[Send | Close]] = {}
-    timers: dict[int, asyncio.TimerHandle] = {}
     if drain is not None:
         drain.inbox = inbox
 
@@ -216,11 +216,6 @@ async def listen(
             case Send(socket) | Close(socket):
                 if socket in speakers:
                     speakers[socket].put_nowait(effect)
-            case Timer(socket, epoch, seconds):
-                if socket in timers:
-                    timers[socket].cancel()
-                loop = asyncio.get_running_loop()
-                timers[socket] = loop.call_later(seconds, inbox.put, Expired(socket, epoch))
             case Claim(name):
                 await claim(db_url, name, known)
             case _:
@@ -246,26 +241,23 @@ async def listen(
         finally:
             speaker.cancel()
             del speakers[number]
-            if number in timers:
-                timers.pop(number).cancel()
             inbox.put(Disconnected(number))
 
     async with await connect(db_url) as mirror:
-        initial = tuple(registration(deployed, session))
+        initial = tuple(registration(deployed, session, timeout))
         async with server(program(workers), INPUTS, dataflow_workers) as db, asyncio.TaskGroup() as tasks:
             if drain is not None:
                 drain.server = db
-            engine = Engine(db, deployed, session, workers, timeout, emit)
+            engine = Engine(db, deployed, session, workers, emit)
             running = [
                 tasks.create_task(subscribe(deployed, db_url, inbox, initial)),
                 tasks.create_task(transact(mirror, outbox, inbox, drain)),
                 tasks.create_task(inbox.drive(engine, record)),
             ]
             # A worker answers pings only while its event loop runs. A provider call that blocks the loop
-            # gets as long as any other call.
-            async with serve(
-                handler, host, port, max_size=8 << 20, ping_interval=20, ping_timeout=engine.patience
-            ) as ws:
+            # gets as long as any other call. A worker whose machine has vanished ends here, even an idle one.
+            patience = max(deployed.leases(timeout).values()) / 1000
+            async with serve(handler, host, port, max_size=8 << 20, ping_interval=20, ping_timeout=patience) as ws:
                 try:
                     yield f"ws://{host}:{ws.sockets[0].getsockname()[1]}/connect"
                 finally:

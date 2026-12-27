@@ -24,5 +24,12 @@
   ["final_names", "admit", []],
   ["final_names", "screen", []],
   ["pages", "screen", 32],
+  ["leases", "", 30000],
+  ["leases", "available", 30000],
+  ["leases", "charge", 30000],
+  ["leases", "charge$compensate", 30000],
+  ["leases", "model", 125000],
+  ["leases", "purchase", 30000],
+  ["leases", "reserve", 30000],
   ["nonce", [], ["$nonce", "a rule failed: "]]
 ]

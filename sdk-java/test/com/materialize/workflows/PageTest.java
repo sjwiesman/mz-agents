@@ -144,7 +144,7 @@ final class PageTest {
         app.bind(screen).handle(handler);
         var script = new Script(row);
         try {
-            new Session(app.build(), script, script, () -> false).run();
+            new Session(app.build(), script, script, () -> false).rethrowing().run();
         } catch (IllegalStateException failed) {
             throw failed.getCause() instanceof Exception cause ? cause : failed;
         }

@@ -72,7 +72,7 @@ class ValueResult(_message.Message):
     def __init__(self, value: _Optional[str] = ..., error: _Optional[str] = ...) -> None: ...
 
 class Input(_message.Message):
-    __slots__ = ("call_budget", "frame", "read", "call", "complete", "unwound", "abort", "declare", "wait", "policy_result", "provider_result", "pause", "observe", "clock", "sleep", "decide", "inspect", "compensate", "enter_tool", "leave_tool")
+    __slots__ = ("call_budget", "frame", "read", "call", "complete", "unwound", "abort", "declare", "wait", "policy_result", "provider_result", "pause", "observe", "clock", "sleep", "decide", "inspect", "compensate", "enter_tool", "leave_tool", "fail")
     CALL_BUDGET_FIELD_NUMBER: _ClassVar[int]
     FRAME_FIELD_NUMBER: _ClassVar[int]
     READ_FIELD_NUMBER: _ClassVar[int]
@@ -93,6 +93,7 @@ class Input(_message.Message):
     COMPENSATE_FIELD_NUMBER: _ClassVar[int]
     ENTER_TOOL_FIELD_NUMBER: _ClassVar[int]
     LEAVE_TOOL_FIELD_NUMBER: _ClassVar[int]
+    FAIL_FIELD_NUMBER: _ClassVar[int]
     call_budget: int
     frame: bytes
     read: Read
@@ -113,7 +114,8 @@ class Input(_message.Message):
     compensate: Compensate
     enter_tool: EnterTool
     leave_tool: LeaveTool
-    def __init__(self, call_budget: _Optional[int] = ..., frame: _Optional[bytes] = ..., read: _Optional[_Union[Read, _Mapping]] = ..., call: _Optional[_Union[Call, _Mapping]] = ..., complete: _Optional[_Union[Complete, _Mapping]] = ..., unwound: _Optional[_Union[Unwound, _Mapping]] = ..., abort: _Optional[_Union[Abort, _Mapping]] = ..., declare: _Optional[_Union[Declare, _Mapping]] = ..., wait: _Optional[_Union[Wait, _Mapping]] = ..., policy_result: _Optional[_Union[PolicyResult, _Mapping]] = ..., provider_result: _Optional[_Union[ProviderResult, _Mapping]] = ..., pause: _Optional[_Union[Pause, _Mapping]] = ..., observe: _Optional[_Union[ObserveRequest, _Mapping]] = ..., clock: _Optional[_Union[Clock, _Mapping]] = ..., sleep: _Optional[_Union[Sleep, _Mapping]] = ..., decide: _Optional[_Union[Decide, _Mapping]] = ..., inspect: _Optional[_Union[Inspect, _Mapping]] = ..., compensate: _Optional[_Union[Compensate, _Mapping]] = ..., enter_tool: _Optional[_Union[EnterTool, _Mapping]] = ..., leave_tool: _Optional[_Union[LeaveTool, _Mapping]] = ...) -> None: ...
+    fail: Fail
+    def __init__(self, call_budget: _Optional[int] = ..., frame: _Optional[bytes] = ..., read: _Optional[_Union[Read, _Mapping]] = ..., call: _Optional[_Union[Call, _Mapping]] = ..., complete: _Optional[_Union[Complete, _Mapping]] = ..., unwound: _Optional[_Union[Unwound, _Mapping]] = ..., abort: _Optional[_Union[Abort, _Mapping]] = ..., declare: _Optional[_Union[Declare, _Mapping]] = ..., wait: _Optional[_Union[Wait, _Mapping]] = ..., policy_result: _Optional[_Union[PolicyResult, _Mapping]] = ..., provider_result: _Optional[_Union[ProviderResult, _Mapping]] = ..., pause: _Optional[_Union[Pause, _Mapping]] = ..., observe: _Optional[_Union[ObserveRequest, _Mapping]] = ..., clock: _Optional[_Union[Clock, _Mapping]] = ..., sleep: _Optional[_Union[Sleep, _Mapping]] = ..., decide: _Optional[_Union[Decide, _Mapping]] = ..., inspect: _Optional[_Union[Inspect, _Mapping]] = ..., compensate: _Optional[_Union[Compensate, _Mapping]] = ..., enter_tool: _Optional[_Union[EnterTool, _Mapping]] = ..., leave_tool: _Optional[_Union[LeaveTool, _Mapping]] = ..., fail: _Optional[_Union[Fail, _Mapping]] = ...) -> None: ...
 
 class Read(_message.Message):
     __slots__ = ("token", "source", "key")
@@ -328,6 +330,14 @@ class Pause(_message.Message):
     TOKEN_FIELD_NUMBER: _ClassVar[int]
     token: int
     def __init__(self, token: _Optional[int] = ...) -> None: ...
+
+class Fail(_message.Message):
+    __slots__ = ("token", "reason")
+    TOKEN_FIELD_NUMBER: _ClassVar[int]
+    REASON_FIELD_NUMBER: _ClassVar[int]
+    token: int
+    reason: str
+    def __init__(self, token: _Optional[int] = ..., reason: _Optional[str] = ...) -> None: ...
 
 class RunPolicy(_message.Message):
     __slots__ = ("token", "name", "payload", "observation", "decision")

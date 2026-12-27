@@ -41,8 +41,14 @@ def test_load_does_not_trust_the_sdk_to_check_the_graph():
         load(app.SerializeToString(deterministic=True))
 
 
+# A provider can take longer than the code of a workflow, and gets some time to reply.
+LEASES = dict.fromkeys(["", "available", "charge", "charge$compensate", "purchase", "reserve"], 30_000) | {
+    "model": 125_000
+}
+
+
 def test_registration():
-    rows = [change for change in registration(deployed(), "test") if change[0] != "nonce"]
+    rows = [change for change in registration(deployed(), "test", 30) if change[0] != "nonce"]
     assert sorted(rows, key=repr) == sorted(
         [
             ("bindings", Update("app.orders", ("admit", "@admit"))),
@@ -53,6 +59,7 @@ def test_registration():
             ("local_names", Update("reserve")),
             ("inverses", Update("charge$compensate", ("charge", "null"))),
             ("lookups", Update("charge", 30_000)),
+            *(("leases", Update(name, lease)) for name, lease in LEASES.items()),
             ("capabilities", Update((0, "charge"), (1, -1))),
             ("capabilities", Update((0, "charge$compensate"), (0, -1))),
             ("capabilities", Update((0, "purchase"), (0, -1))),

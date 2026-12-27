@@ -42,4 +42,6 @@ SELECT 'by_hand', action, operation, coalesce(receipt::text, refusal, 'it did no
        (receipt IS NOT NULL)::int::bigint, (target IS NULL)::int::bigint
 FROM settlements JOIN unknown_outcomes USING (operation)
 UNION ALL
+SELECT 'retries', workflow, row_key, '', NULL, NULL::bigint, NULL::bigint FROM retries
+UNION ALL
 SELECT 'members', workflow, k, id, NULL, ord::bigint, size::bigint FROM page_items;

@@ -32,10 +32,10 @@ Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-a
 | How a stock sample retires purchases | A sample may retire a covered prefix and stay unavailable until a later clean read. | [Sampling](packages/runtime/src/mz_workflows_runtime/ddp/program/samples.ddp) discards the entire count if a purchase overlaps. A new count must start after every settlement it retires. The balance disappears while a purchase is in flight. |
 | What numbers fit | SQL uses numeric arithmetic for aggregate balances. | DDIR uses signed 64-bit integers. Keep all intermediate products, sums and time arithmetic in range. |
 | What maintenance removes | The maintainer checkpoints the prefix and retires historical engine rows. | `maintain` only removes superseded output mirror rows. DDIR retains business bindings and guarded source revisions in memory. Ordinary owner versions need no separate index. The delivery log grows separately. |
-| How workers disconnect | A slot can be reused after a disconnect. | A slot lasts for one connection. Run one uninterrupted installation with a fixed pool. |
+| How workers disconnect | A slot can be reused after a disconnect. | A slot lasts for one connection. Workers can come and go, and [a lost job runs again](#when-code-or-a-worker-fails). Run one uninterrupted runtime. |
 | What SQL readers see | Input and output views share one Materialize timeline. | A [bridge](packages/runtime/src/mz_workflows_runtime/bridge.py) publishes each epoch's changed answers atomically. A SQL query can see newer inputs alongside older workflow answers. |
 
-**Installing the typed runtime.** Upgrade workers and the listener together for [protocol v5](docs/protocol.md). `mz-workflows-sdk build` turns an app into an artifact, a file with every declaration and no code. The engine in `mz_workflows_runtime` works from that artifact and never imports the SDK or your modules. From Python, call `install(db, app.build_artifact())` from `mz_workflows_runtime.deployment`. Use a fresh scratch database for the [typed projections and mirror](docs/plans/2026-12-17-ddir-runtime-boundary.md#implementation-boundary). Earlier schemas have different columns. Application values stay JSON. The same DDP program handles every deployment.
+**Installing the typed runtime.** Upgrade workers and the listener together for [protocol v6](docs/protocol.md). `mz-workflows-sdk build` turns an app into an artifact, a file with every declaration and no code. The engine in `mz_workflows_runtime` works from that artifact and never imports the SDK or your modules. From Python, call `install(db, app.build_artifact())` from `mz_workflows_runtime.deployment`. Use a fresh scratch database for the [typed projections and mirror](docs/plans/2026-12-17-ddir-runtime-boundary.md#implementation-boundary). Earlier schemas have different columns. Application values stay JSON. The same DDP program handles every deployment.
 
 **How time advances.** The [bridge](packages/runtime/src/mz_workflows_runtime/bridge.py) sends application changes at their Materialize timestamps. `SUBSCRIBE WITH (PROGRESS)` advances the DDIR frontier even on idle inputs. A single advance can close many milliseconds. For example, when progress jumps from 1000 to 2001, a [timer](packages/runtime/src/mz_workflows_runtime/ddp/program/graph.ddp) due at 1500 can assign an available worker at 1500. The worker keeps that pin even if its first fetch arrives after 2000. A reply must wait for a fresh closed cut. This can add latency when subscription progress is infrequent. See [the timing rules](formal/MODEL.md#native-source-time).
 
@@ -113,7 +113,7 @@ A row in a Materialize view drives an async Python function. Its return is publi
 
 The SDK supports keyed reads, reactive computes, incremental loops, frozen answers, external observations, absolute timers and actions with two lifecycles. Use `maintain` for a state that should last while declared. Use `commit` for a permanent business obligation. Both return awaitable handles. The [runtime](docs/protocol.md#worker-concurrency) streams each invocation under a pinned assignment. DDIR decides which proofs remain valid and which effects may run.
 
-**Research scope.** Start one uninterrupted runtime per installation and connect as many stateless workers as needed. Providers must give definitive answers. Runtime failure, replaying a subscription and upgrading a running installation are outside the model.
+**Research scope.** Start one uninterrupted runtime per installation and connect as many stateless workers as needed. Runtime failure, replaying a subscription and upgrading a running installation are outside the model.
 
 | Use | Meaning | Available in |
 | --- | --- | --- |
@@ -633,7 +633,7 @@ def call_rules(team: str, prompt: str):
 
 Cache hits and skipped deliveries cost nothing. Return `Measured(value, units)` with annotation `Measured[T]` to settle actual usage. A provider must stay within its reservation. The window of a completed call starts when it settles.
 
-Set `timeout=timedelta(seconds=2)` on an action or observable to limit each call to two seconds. The default is ten seconds, and two minutes for a model. The runtime makes one attempt. An observable without a definitive answer stops the experiment.
+Set `timeout=timedelta(seconds=2)` on an action or observable to limit each call to two seconds. The default is ten seconds, and two minutes for a model. An observable without an answer is [asked again](#when-code-or-a-worker-fails). An action is not, because it may have happened.
 
 ### When nobody knows whether it happened
 
@@ -664,6 +664,41 @@ INSERT INTO mw.settlements (operation, refusal) VALUES ('4f0c...', 'they never g
 ```
 
 The receipt must fit what the action returns. One that does not is logged and changes nothing. An undo has no lookup, and its receipt is the JSON value `null`.
+
+### Send it again
+
+Some services recognize a request that they have seen. Stripe does with an idempotency key. Tell the engine, and it finds out by itself.
+
+```python
+@app.action(key="order", idempotent=True)
+async def charge(ctx: ActionCtx, bill: Bill) -> str:
+    return (await stripe.charges.create(bill.cents, idempotency_key=ctx.id)).id
+```
+
+After a timeout or a lost worker the engine calls the handler again with the **same `ctx.id`**, first after a second and then less and less often, until there is a receipt or an `EffectFailed`. An undo works the same way. Pass `ctx.id` on, and set this only if the service gives **its first answer** whenever it sees that ID again. That includes a refusal. A service that refuses a repeat and then accepts the delayed original would leave you with a charge that the workflow believes was refused. Such an action needs no lookup.
+
+A person can still settle it. A `refusal` that you write while the engine is sending the request again does not count, because that request may succeed. If the operation is still in `mw.unknown_outcomes`, look and write again.
+
+### When code or a worker fails
+
+One bad row does not stop the others.
+
+- **An error in workflow code** ends that call. The same rows would raise it again, so the engine waits until one of them changes.
+- **A lost worker** costs nothing but time. Its row runs again on another worker after a second. A row that has lost three workers in a row is left alone until its input changes.
+- **An observable that raises, times out or returns a wrong value** is asked three times in about eleven seconds. Raise `Retryable` in an action for the same treatment, but only if nothing has happened yet.
+- **An undo that is refused** leaves the hold where it is.
+
+```sql
+SELECT workflow, row_key, kind, name, reason FROM mw.failures;
+```
+
+`reason` has the type and place of an error. The message may be private, so it is only in the log of the worker. The last good answer stays in `mw.decision_status` and is marked as not valid.
+
+When you have repaired whatever it was, ask for another try. A row in `mw.retries` counts once, for the failures up to then.
+
+```sql
+INSERT INTO mw.retries SELECT workflow, row_key FROM mw.failures;
+```
 
 ## Agents
 
@@ -800,7 +835,7 @@ claude = app.model("claude", Claude("claude-opus-5-6", effort="medium", max_toke
 - **Only the worker needs credentials.** It builds the provider's client with no arguments, so `Claude` reads `ANTHROPIC_API_KEY`, an `ant auth login` profile or workload identity, and `OpenAI` reads `OPENAI_API_KEY`. Pass `client=lambda: ...` for anything else, such as a second key, a proxy or Bedrock. Credentials are not part of the version and never reach the database.
 - **Swapping providers changes one line.** `OpenAI` is in `mz_workflows.agents.openai`. For another provider, implement `Adapter`.
 - **Test with `Scripted`** from `mz_workflows.agents.testing`. It plays fixed answers.
-- A rate limit or lost connection that outlasts the client's own retries still stops the session.
+- A rate limit or lost connection that outlasts the client's own retries is [asked again](#when-code-or-a-worker-fails) after a second and after ten. Then the run waits in `mw.failures`.
 
 ## Run an application
 
@@ -815,7 +850,7 @@ uv run mz-workflows run
 uv run mz-workflows-sdk serve my_app:app
 ```
 
-Use `mz-workflows run --workers 4` and start four `serve` processes to overlap work for different owners. The default limit is one. One database serves [one session](docs/protocol.md#sessions). A second `run` refuses to start, because it would repeat completed actions. With `--journal FILE` the runtime records its input, and `mz-workflows replay FILE` [repeats the session](docs/protocol.md#one-ordered-input) without a database. All workers share [one ordering stream and one dispatch stream](docs/protocol.md#worker-concurrency). Application input views may already contain rows.
+Use `mz-workflows run --workers 4` and start four `serve` processes to overlap work for different owners. The default limit is one. A worker that ends can be replaced at any time. One database serves [one session](docs/protocol.md#sessions). A second `run` refuses to start, because it would repeat completed actions. With `--journal FILE` the runtime records its input, and `mz-workflows replay FILE` [repeats the session](docs/protocol.md#one-ordered-input) without a database. All workers share [one ordering stream and one dispatch stream](docs/protocol.md#worker-concurrency). Application input views may already contain rows.
 
 Workers never connect to Materialize. The installer, runtime and any trusted application writer need database access. The worker dials `ws://127.0.0.1:8888/connect` and must have the fingerprint of the installed artifact, which `build` prints. Doc comments are not part of the artifact, except the text an agent's model reads: tool docstrings and the output schema. Use a trusted local worker. The protocol verifies references to supplied values. It cannot prove arbitrary Python is deterministic. Row fetches resume the current stack. New snapshots can run a function again. Keep workflow bodies and computes free of I/O, ambient state and side effects. Only action and observation handlers contact providers. Bind all compute inputs explicitly.
 

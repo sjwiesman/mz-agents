@@ -137,13 +137,16 @@ let cleared = ruling::granted(Calling(k), _) |- (k, ());
 -- free worker holds nothing yet. It asks again at the next cut, still ahead
 -- of everyone who arrived after it. The services payload has an empty
 -- function name in place of a question.
+--
+-- An evaluation that has just cost a worker rests first. failures.ddp says for how long.
 let chosen_calls = unruled + cleared | map((k : Applicant, _) -> (k.resource, k)) | min;
 let ready_calls = chosen_calls(r, k) * !in_flight_calls(r, _) |- (r, k);
 let services = ready_calls | map((r, _) -> (r inject Service, ("", r)));
 let turned_down = ruling::refused(Calling(k), _) * offers(k, offer) * !call_backorders(k, _) |- (k, offer)
     | map((k : Applicant, offer : Offer) -> (k.resource, ((offer.request.kind, () inject Commit) ne, offer)));
 let call_losses = turned_down(r, v) * !chosen_calls(r, _) |- (r, v);
-let demand = (evaluations | map((owner, call) -> (owner inject Evaluate, call))) + services;
+let rested_runs = evaluations(owner, call) * !resting(owner, _) |- (owner, call);
+let demand = (rested_runs | map((owner, call) -> (owner inject Evaluate, call))) + services;
 
 -- 5. What does a started call remember?
 --

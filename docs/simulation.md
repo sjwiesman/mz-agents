@@ -33,7 +33,8 @@ A search prints which interesting things it reached, such as a worker that died 
 | `cut` | The connection ends. The process goes on, and its call takes effect later | The same |
 | `stall` | The process stops for a while with its connection open | Silence |
 | `garbage`, `empty`, `truncate`, `repeat`, `previous` | One frame is wrong, or one too many | A bad frame |
-| A mood | User code raises, refuses, hangs, cannot tell, returns a wrong value or answers late | Whatever the SDK makes of it |
+| `corrupt` | One field of a frame is wrong | A lie. The answers can then be wrong, and the runtime must still survive |
+| A mood | User code raises, refuses, hangs, cannot tell, returns a wrong value, answers late or kills its process | Whatever the SDK makes of it |
 
 A fault strikes at the nth frame sent or received, just before or after a provider call takes effect, or at a time. Several faults can strike in one run.
 
@@ -41,11 +42,19 @@ A fault strikes at the nth frame sent or received, just before or after a provid
 
 The [application](../tests/simulation/shop.py) has a path for each kind of request. Its provider writes down what really happened. The [properties](../tests/simulation/run.py) use that record, the rows and the public views. They never ask the engine what it thinks should be true. They hold at every commit, or once the faults have stopped and the work is done. The docstring of `run.py` lists them.
 
+[Mutants](../tests/simulation/test_mutants.py) show that the properties can fail. Each one breaks the runtime in one way, such as sending a lost action again, and names the property that has to notice. Add one with every new rule for failures.
+
+`SOMETIMES` in `run.py` lists what a search has to come across, such as a call that takes effect after the runtime has given up on it. `random --sometimes` fails if one of them never came up, because then the search proves little.
+
+A person takes part as well. They settle unknown outcomes from what the provider wrote down, and retry each failure twice.
+
 ## When a search finds something
 
 1. Read the shrunk schedule. `replay FILE --journal LOG` records the session, and `mz-workflows replay LOG` prints every frame and row.
 2. Decide which side is wrong. A property or the stand-in for Materialize can have a bug too. `random --healthy` checks those.
 3. Move the file to `tests/simulation/regressions/`, with the broken property in its `note`. Every file there runs in the tests.
+
+If you find a bug in another way, such as by reading the dataflow, first change the simulator so that it finds the bug too.
 
 ## Limits
 

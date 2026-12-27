@@ -202,3 +202,29 @@ FROM (
 ) waits
 LEFT JOIN pool_balances ON name = pool || '/' || pool_key AND reason = 'balance';
 CREATE INDEX waiting_idx ON waiting_requests (workflow, row_key);
+
+-- Everything that stands still because something failed. The other rows go on.
+--
+--   raised       the code raised an error. reason says where, and the log of
+--                the worker has the rest
+--   lost         one run after the other lost its worker, three in a row
+--   unanswered   an observable or an action had nothing to show, three times
+--   refused      a hold that nobody wants could not be undone, so it stays
+--
+-- name is the function, observable or action, and args is what it was asked,
+-- which is null for the workflow itself. The last answer stays in
+-- decision_status and is not valid. Holds stay too.
+--
+-- A raised or lost run starts again when a row that it read changes. A row in
+-- retries starts it in any case. It asks once, so ask again after a new failure.
+--
+--   INSERT INTO mw.retries SELECT workflow, row_key FROM mw.failures
+CREATE VIEW failures AS
+SELECT encoded::jsonb->'owner'->>0 AS workflow, encoded::jsonb->'owner'->>1 AS row_key,
+       encoded::jsonb->>'kind' AS kind, encoded::jsonb->>'name' AS name,
+       nullif(encoded::jsonb->>'args', '')::jsonb AS args,
+       encoded::jsonb->>'reason' AS reason, (encoded::jsonb->>'since')::bigint AS since
+FROM mirror_heads WHERE kind = 'failures' AND encoded IS NOT NULL;
+CREATE INDEX failures_idx ON failures (workflow, row_key);
+
+CREATE TABLE retries (workflow text NOT NULL, row_key text NOT NULL);

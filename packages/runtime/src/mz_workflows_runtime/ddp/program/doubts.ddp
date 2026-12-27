@@ -19,9 +19,11 @@
 --   doubts    resource -> Doubt
 --   unclear   assignment -> () for a call that ended without an answer
 --
+-- A worker that goes away during the call leaves the same doubt as a timeout.
+--
 -- A resource has at most one doubt, because providers.ddp offers nothing for
 -- it while the doubt stands. That one rule keeps the request from being sent
--- again, a hold from being replaced and a hold from being undone with a
+-- again under another operation, a hold from being replaced and a hold from being undone with a
 -- receipt that may be out of date.
 --
 -- asked is the time of the last attempt to find out.
@@ -41,10 +43,34 @@ let new_doubts = unclear_orders | map((id, v) -> ((), (id, v)))
 -- A person can answer while a lookup runs. If both arrive in one cut the
 -- person wins. A later answer finds no doubt and changes nothing. A lookup that
 -- cannot tell either says so with success 2, and leaves the doubt open.
+--
+-- For an idempotent action a person's no needs more care, because the engine
+-- keeps sending the request. Say a repeat leaves at 40 and a person writes at 41
+-- that the booking does not exist. The repeat can still book at 43.
+--
+--   repeatable      operation -> () for a doubt that repeats can settle
+--   under_way       operation -> () while a repeat has no reply
+--   by_hand_new     operation -> (answer, time) in the cut of that time only
+--   hand_answers    operation -> the answers that count
+--
+-- So a no counts at the time it is written, and only if no repeat is under way
+-- then. Otherwise the doubt stays open, and the person has to look again. A yes
+-- cannot become wrong, because a repeat of what exists changes nothing.
 let by_hand = input "by_hand" : (Text, (int, Text));
+let by_hand_at = by_hand | lift;
+let by_hand_new = by_hand_at - (by_hand_at | delay((_, (_, (t))) -> ((t, 1) add)))
+    | distinct | map((op, (v, (t))) -> (op, (v, t)));
+let repeatable = doubts | map((_, d : Doubt) -> (d.offer.request.name, d.operation))
+    | join(resends, (_, (op, _)) -> (op, ()));
+let under_way = authorized
+    | filter((_, (_, (_, a : Offer))) -> (a.request.kind, () inject Lookup) eq)
+    | map((_, (_, (_, a : Offer))) -> (a.prior, ())) | distinct;
+let hand_answers = (by_hand(op, v) * !repeatable(op, _) |- (op, v))
+    + (by_hand(op, (1, v)) * repeatable(op, _) |- (op, (1, v)))
+    + (by_hand_new(op, ((0, v), _)) * repeatable(op, _) * !under_way(op, _) |- (op, (0, v)));
 let looked_up = returned_answers | filter((_, (_, _, a : Offer, _)) -> (a.request.kind, () inject Lookup) eq)
     | map((_, (_, _, a : Offer, v : ProviderReply)) -> (a.prior, (v.success, v.value)));
-let told = (by_hand | map((op, (ok, v)) -> (op, (0, ok, v))))
+let told = (hand_answers | map((op, (ok, v)) -> (op, (0, ok, v))))
     + (looked_up | filter((_, (ok, _)) -> (ok, 2) ne) | map((op, (ok, v)) -> (op, (1, ok, v))));
 let by_operation = doubts | map((r, d : Doubt) -> (d.operation, (r, d)));
 let findings = by_operation | join(told, (_, ((r, d), answer)) -> (r, (answer, d))) | min;
@@ -96,17 +122,37 @@ let undecided = open_doubts | filter((_, d : Doubt) -> (d.offer.request.kind, ()
 -- 5. When do we ask?
 --
 --   lookups     action name -> how long to wait before each attempt
+--   resends     names of idempotent actions -> ()
 --   inquiries   applicant -> an Offer of kind Lookup, once it is due
 --
 -- With lookups every 30, the doubt from 12 is due at 42. Waiting before the
 -- first attempt gives a request that is still under way time to show up.
 --
--- The offer cites the operation in doubt as its prior. An undo has no lookup, so
--- only a person can settle it. A lookup has no rules and takes nothing.
+-- The offer cites the operation in doubt as its prior. A lookup handler finds
+-- receipts, so it has nothing to say about an undo. A lookup has no rules and
+-- takes nothing.
+--
+-- An idempotent action needs no handler. Its service does an operation once,
+-- however often it arrives. providers.py sends such an inquiry as the original
+-- request under the original operation, and its reply settles the doubt. This
+-- also works for an undo.
+--
+--   lookup_due   () -> (time, resource, Doubt) for actions with a lookup handler
+--   resend_due   the same for idempotent actions
+--
+-- A repeat waits for as long as the doubt has already lasted, but at least a
+-- second and at most five minutes. A service that is down for an hour then sees
+-- some twenty repeats of a call and not thousands.
 let lookups = input "lookups" : (Text, Millis);
-let inquiries = open_doubts | filter((_, d : Doubt) -> (d.offer.request.kind, () inject Undo) ne)
-    | map((r, d : Doubt) -> (d.offer.request.name, (r, d)))
-    | join(lookups, (_, ((r, d : Doubt), every)) -> ((), ((d.asked, every) add, r, d)))
+let resends = input "resends" : (Text, ());
+let in_question = open_doubts | map((r, d : Doubt) -> (d.offer.request.name, (r, d)));
+let answerable = in_question | filter((_, (_, d : Doubt)) -> (d.offer.request.kind, () inject Undo) ne);
+let lookup_due = answerable | join(lookups, (_, ((r, d : Doubt), every)) -> ((), ((d.asked, every) add, r, d)));
+let resend_due = in_question | join(resends, (_, ((r, d : Doubt), _)) ->
+    let age = (d.asked, d.id.epoch) sub in
+    let pause = ((age, 1000) lt, 1000, ((age, 300000) gt, 300000, age) select) select in
+    ((), ((d.asked, pause) add, r, d)));
+let inquiries = lookup_due + resend_due
     | delay((_, (due, _, _)) -> (due))
     | map((_, (_, r, d : Doubt)) -> (Applicant { resource = r, owner = d.offer.owner }, Offer {
         owner = d.offer.owner,

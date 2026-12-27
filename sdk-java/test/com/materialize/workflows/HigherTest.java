@@ -107,7 +107,7 @@ final class HigherTest {
         tests.test("the model hears why a tool failed", HigherTest::told);
         tests.test("an agent stops at its limit without its proposals", HigherTest::limited);
         tests.test("a refused model ends the run", HigherTest::unanswered);
-        tests.test("a tool that exceeds its grants ends the session", HigherTest::exceeded);
+        tests.test("a tool cannot exceed its grants", HigherTest::exceeded);
         tests.test("a malformed reply has a canonical form", HigherTest::malformed);
     }
 
@@ -438,7 +438,7 @@ final class HigherTest {
 
         private void perform(Output job) throws IOException {
             this.job = job;
-            new Session(app, this, this, () -> false).run();
+            new Session(app, this, this, () -> false).rethrowing().run();
         }
 
         private Output start(String function, String arguments) {

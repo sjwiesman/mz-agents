@@ -30,6 +30,7 @@ PARTS = (
     "assignment",
     "delivery",
     "intake",
+    "failures",
     "validation",
     "dispatch",
 )

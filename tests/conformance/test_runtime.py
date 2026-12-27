@@ -21,7 +21,7 @@ DEPLOYED = load(bytes.fromhex(ARTIFACT["bytes"]))
 def test_registration():
     assert DEPLOYED.fingerprint == ARTIFACT["id"]
     rows: list[Any] = []
-    for name, update in registration(DEPLOYED, "test"):
+    for name, update in registration(DEPLOYED, "test", 30):
         assert (update.diff, update.time) == (1, 0)
         value: Any = update.value
         if name == "nonce":

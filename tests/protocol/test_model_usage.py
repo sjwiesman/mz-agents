@@ -12,9 +12,8 @@ from mz_workflows.agents.testing import Scripted, answer
 from mz_workflows.sdk.app import encode
 from mz_workflows.sdk.worker import call_provider
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
-from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_runtime.deployment import load
-from mz_workflows_runtime.inputs import DONE, OBSERVE, REFUSED, AssignmentId, Command, ProviderReply
+from mz_workflows_runtime.inputs import DONE, NOTHING, OBSERVE, REFUSED, AssignmentId, Command, ProviderReply
 from mz_workflows_runtime.providers import request, settle as record
 
 REQUEST = Request(agent="a", account="a", instructions="", prompt="", history=[], tools=[], output={})
@@ -53,9 +52,9 @@ def test_a_report_arrives_as_it_was_made(turn, stopped, units):
     assert settled.success == DONE and Reply.model_validate_json(settled.value).stopped == stopped
 
 
-def test_a_report_above_the_bound_is_refused():
-    with pytest.raises(ProtocolError, match="reservation"):
-        settle(Scripted([Measured(ANSWER, BOUND + 1)]))
+def test_a_report_above_the_bound_is_no_answer():
+    _, settled = settle(Scripted([Measured(ANSWER, BOUND + 1)]))
+    assert settled == ProviderReply(NOTHING, "the usage is above what the rules had set aside", -1)
 
 
 def test_a_refused_request_reports_nothing():
@@ -73,5 +72,6 @@ def test_a_timeout_reports_nothing_and_settles_nothing():
     model: Any = app.model("model", Slow([]), timeout=limit)
     outcome = asyncio.run(call_provider(model, REQUEST))
     assert outcome.HasField("unknown") and not outcome.HasField("usage")
-    with pytest.raises(ProtocolError, match="definitive"):
-        settle(Slow([]), limit)
+    # Nothing happened that anybody has to find out about, so the engine can ask again.
+    _, settled = settle(Slow([]), limit)
+    assert settled.success == NOTHING and settled.usage == -1

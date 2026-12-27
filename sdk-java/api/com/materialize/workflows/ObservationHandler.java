@@ -15,8 +15,8 @@ public interface ObservationHandler<I, R> {
      * @param input the question
      * @return the answer
      * @throws ObservationFailedException if the service has no answer to give. The caller can catch it
-     * @throws Exception if the service cannot be asked, which stops the runtime. Retry a failure that can
-     *     pass before throwing it
+     * @throws Exception if the service cannot be asked. The engine asks again after a pause, three times in
+     *     all, and {@code mw.failures} then lists the question
      */
     R handle(I input) throws Exception;
 }

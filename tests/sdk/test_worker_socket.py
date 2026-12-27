@@ -114,18 +114,18 @@ def test_a_blocked_row_ends_the_job_and_the_next_one_starts_from_the_top():
     assert [message.assignment.epoch for message in sent if message.HasField("finish")] == [10, 11]
 
 
-def test_an_error_ends_the_session_and_its_details_stay_here():
+def test_an_error_ends_its_call_and_its_details_stay_here():
     log: list[str] = []
     sent: list[pb.Frame] = []
 
     def fail() -> None:
         raise ValueError("secret")
 
-    with pytest.raises(ValueError, match="secret"):
-        asyncio.run(converse(pricing(log, fail), sent, invoke()))
+    asyncio.run(converse(pricing(log, fail), sent, invoke()))
     assert log == ["cleanup"]
-    assert kinds(sent) == ["hello", "failure"]
-    assert "secret" not in str(sent) and "ValueError" not in str(sent)
+    assert kinds(sent) == ["hello", "batch", "finish"]
+    failure = sent[1].batch.facts[-1].end.failure
+    assert failure.startswith("ValueError at test_worker_socket.py:") and "secret" not in str(sent)
 
 
 def test_a_cancelled_worker_unwinds_its_job_and_sends_nothing_more():

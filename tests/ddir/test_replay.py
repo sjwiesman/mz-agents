@@ -20,7 +20,6 @@ from mz_workflows_runtime.journal import (
     Boot,
     Connected,
     Disconnected,
-    Expired,
     Fenced,
     Idle,
     Received,
@@ -42,12 +41,11 @@ class Load(BaseModel):
 
 def test_entries_survive_the_file(tmp_path):
     entries = [
-        Boot("4f1c", b"\x00\xff", 2, 30.0),
+        Boot("4f1c", b"\x00\xff", 2),
         Cut(100, [("rows", Update(("a", "k"), ("é", (1, -2), ()), -1, 7)), ("constants", Update("", 1))]),
         Connected(1),
         Received(1, b"\x08\x01"),
         Fenced(3, 140),
-        Expired(1, 100),
         Idle(4),
         Disconnected(1),
     ]
@@ -103,12 +101,12 @@ def test_replay_repeats_a_live_session(mz, tmp_path, monkeypatch):
     live = Fingerprint()
     start = Engine.__init__
 
-    def watched(self, db, deployed, session, workers, timeout, emit):
+    def watched(self, db, deployed, session, workers, emit):
         async def seen(effect):
             live.see(effect)
             await emit(effect)
 
-        start(self, db, deployed, session, workers, timeout, seen)
+        start(self, db, deployed, session, workers, seen)
 
     monkeypatch.setattr(Engine, "__init__", watched)
 

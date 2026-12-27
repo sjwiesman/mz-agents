@@ -6,7 +6,7 @@ same mirror rows, on any machine and with any number of dataflow threads.
 
 One JSON array per line:
 
-    ["Boot", 1, "4f1c...", "CgZxdW90...", 2, 30.0]
+    ["Boot", 2, "4f1c...", "CgZxdW90...", 2]
     ["Cut", 1800000000000, [["rows", ["app.orders", "A17"], "{\\"boxes\\":3}", 1, 0]]]
     ["Connected", 1]
     ["Received", 1, "CAUS..."]
@@ -28,7 +28,7 @@ from .bridge import Cut
 from .codec import Items, Term, Update
 
 log = logging.getLogger(__name__)
-FORMAT = 1
+FORMAT = 2
 
 
 @dataclass(frozen=True)
@@ -38,7 +38,6 @@ class Boot:
     session: str
     artifact: bytes
     workers: int
-    timeout: float
 
 
 @dataclass(frozen=True)
@@ -66,22 +65,14 @@ class Fenced:
 
 
 @dataclass(frozen=True)
-class Expired:
-    """The time for the assignment that started at this epoch has run out."""
-
-    socket: int
-    epoch: int
-
-
-@dataclass(frozen=True)
 class Idle:
     """Somebody wants to know when nothing is left to do."""
 
     token: int
 
 
-type Entry = Boot | Cut | Connected | Received | Disconnected | Fenced | Expired | Idle
-KINDS = {kind.__name__: kind for kind in (Boot, Connected, Received, Disconnected, Fenced, Expired, Idle)}
+type Entry = Boot | Cut | Connected | Received | Disconnected | Fenced | Idle
+KINDS = {kind.__name__: kind for kind in (Boot, Connected, Received, Disconnected, Fenced, Idle)}
 
 
 def _plain(value: Term) -> Term:
@@ -100,8 +91,8 @@ def encode(entry: Entry) -> str:
     match entry:
         case Cut(time, rows):
             fields = time, [(name, _plain(r.key), _plain(r.value), r.diff, r.time) for name, r in rows]
-        case Boot(session, artifact, workers, timeout):
-            fields = FORMAT, session, base64.b64encode(artifact).decode(), workers, timeout
+        case Boot(session, artifact, workers):
+            fields = FORMAT, session, base64.b64encode(artifact).decode(), workers
         case Received(socket, data):
             fields = socket, base64.b64encode(data).decode()
         case _:
@@ -116,10 +107,10 @@ def decode(line: str) -> Entry:
             time, rows = fields
             return Cut(time, [(name, Update(_term(k), _term(v), diff, at)) for name, k, v, diff, at in rows])
         case "Boot":
-            version, session, artifact, workers, timeout = fields
+            version, session, artifact, workers = fields[:4]
             if version != FORMAT:
                 raise ValueError(f"journal format {version} is not supported")
-            return Boot(session, base64.b64decode(artifact), workers, timeout)
+            return Boot(session, base64.b64decode(artifact), workers)
         case "Received":
             return Received(fields[0], base64.b64decode(fields[1]))
         case _:

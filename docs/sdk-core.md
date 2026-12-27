@@ -110,8 +110,8 @@ An inverse is applied like any action. Its target has the text fields `operation
 | --- | --- | --- |
 | `returned` | `result` | `result` |
 | `refusal` | `refusal` | `refusal` |
-| `unknown`, `timed_out` or `failed` | `unknown` | `unknown`, which stops the runtime |
-| `retryable` | `retryable`, which stops the runtime. For a lookup it is `unknown` | `retryable`, which stops the runtime |
+| `unknown`, `timed_out` or `failed` | `unknown` | `unknown`, and the runtime asks again later |
+| `retryable` | `retryable`, and the runtime sends it again later. For a lookup it is `unknown` | `retryable`, and the runtime asks again later |
 | `invalid`, or a value that does not match the schema | `unknown` | The session closes with a failure |
 | `returned` or `invalid` with a usage outside 0 to 10^15 | `unknown` without a usage | The session closes with a failure |
 
@@ -240,14 +240,14 @@ The [contracts](contracts.md#values) define the one text of each value. The host
 
 `mz_build`, `mz_expand`, `mz_rules` and `mz_plan` return an error as data. Branch on codes and never on messages.
 
-The runtime checks every message. It checks the sequence, the grants, each value against its schema and the shape of the rules. DDIR checks the call tree, the waits and the reason for each suspension. An invalid stream stops the runtime before the invocation publishes anything. A failure stops it too, because an exception in user code has no retry.
+The runtime checks every message. It checks the sequence, the grants, each value against its schema and the shape of the rules. DDIR checks the call tree, the waits and the reason for each suspension. An invalid stream publishes nothing. If a message is wrong, the runtime closes the connection and gives the job to another worker. A binding connects again after that.
 
 ## Cancellation
 
 - **Suspension is not cancellation.** It is a normal end. Nothing of the call survives in the worker, and cleanup in user code runs. A later assignment runs the function from the top, possibly in another language.
 - **Cancellation reaches the worker as a closed socket.** The runtime allows 30 seconds by default for an evaluation, and for a provider at least 5 seconds beyond the longest declared timeout.
-- **A provider call that has started can still take effect** after its timeout or after the socket closes. Nobody sends it again.
-- **A disconnected worker is not replaced.** Its slot is not given to another worker. One with an open assignment stops the runtime. After an idle one disconnects, the runtime stops when it gives that slot its next job.
+- **A provider call that has started can still take effect** after its timeout or after the socket closes. The runtime sends it again only if the action is idempotent, with the same operation ID.
+- **A worker can come and go at any time.** Each connection is a new worker to the runtime. The [protocol](protocol.md#when-a-worker-or-its-code-fails) says what happens to the job of a lost one.
 
 ## Trust
 

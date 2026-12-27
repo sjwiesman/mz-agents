@@ -33,7 +33,15 @@ PATHS = {
     "price": (price(3), order("x", "price"), order("y", "price", 2, at=300)),
     "fee": (price(3), order("x", "fee"), order("y", "price", at=300)),
     "ship": (order("x", "ship"), order("y", "ship", at=300)),
-    "hold": (stock(1), order("x", "hold"), order("y", "hold", at=300), Edit(500, "app.orders", "x")),
+    "mail": (order("x", "mail"), order("y", "mail", at=300)),
+    "hold": (
+        stock(3),
+        order("x", "hold", 2),
+        order("y", "hold", 2, at=300),
+        order("x", "hold", at=400),
+        order("x", "hold", 2, at=600),
+        Edit(800, "app.orders", "x"),
+    ),
     "trip": (trip("x"), trip("y", at=300)),
     "claim": (request("x"), request("y"), request("z", at=300)),
 }
@@ -52,8 +60,10 @@ def enumerate_faults(workers: int = 1) -> Iterator[Schedule]:
                 yield replace(plain, faults=(Fault(0, event, nth, "cut", 400),))
                 yield replace(plain, faults=(Fault(0, event, nth, "stall", 3000),), calm=4000)
                 if event == "send":
-                    for action in FRAME:
+                    for action in FRAME[:-1]:
                         yield replace(plain, faults=(Fault(0, event, nth, action),))
+                    for choice in range(8):
+                        yield replace(plain, faults=(Fault(0, event, nth, "corrupt", choice),))
         for at in (150, 250, 299, 301):
             yield replace(plain, faults=(Fault(0, "at", at, "kill"),))
             yield replace(plain, faults=(Fault(0, "at", at, "cut", 200),))
@@ -61,12 +71,15 @@ def enumerate_faults(workers: int = 1) -> Iterator[Schedule]:
 
 # Which piece of user code can misbehave in which ways, by the kind of the row.
 SITES = {
-    "price": [("fulfil", "raise")],
+    "price": [("fulfil", "raise"), ("fulfil", "crash")],
     "fee": [("fee", how) for how in ("raise", "refuse", "retry", "hang", "invalid", "late")],
     "ship": [("ship", how) for how in ("raise", "refuse", "retry", "unknown", "hang", "invalid", "late")],
+    "mail": [("mail", how) for how in ("raise", "retry", "hang", "late")],
     "hold": [("reserve", how) for how in ("raise", "refuse", "unknown", "hang", "late")]
+    + [("update reserve", how) for how in ("raise", "refuse", "late")]
     + [("undo reserve", how) for how in ("raise", "unknown", "hang", "late")],
-    "trip": [("ship", "refuse"), ("ship", "late"), ("charge", "raise"), ("charge", "late")],
+    "trip": [("travel", "raise"), ("ship", "refuse"), ("ship", "late"), ("charge", "raise"), ("charge", "late")],
+    "claim": [("claim", "raise")],
 }
 
 
@@ -105,12 +118,14 @@ def scenario(seed: int) -> Schedule:
     for _ in range(rng.choice([0, 1, 3])):
         at, sku = rng.randrange(1, span), rng.choice(skus)
         path, key = rng.choice(keys)
-        change = rng.choice(["price", "price", "bug", "stock", "delete", "kind"])
+        change = rng.choice(["price", "price", "bug", "poison", "stock", "delete", "kind"])
         match change:
             case "price":
                 edits.append(price(rng.randint(1, 5), sku, at))
             case "bug":
                 edits += [price(-1, sku, at), price(rng.randint(1, 5), sku, at + rng.randint(1, 300))]
+            case "poison":
+                edits += [price(-2, sku, at), price(rng.randint(1, 5), sku, at + rng.randint(1, 3000))]
             case "stock":
                 edits.append(stock(rng.randint(1, 4), sku, at))
             case "delete" if path not in ("trip", "claim"):
@@ -123,8 +138,13 @@ def scenario(seed: int) -> Schedule:
     for _ in range(rng.randint(1, 5) if actions else 0):
         action = rng.choice(actions)
         event = "send" if action in FRAME else rng.choice(["send", "recv", "act", "acted", "at"])
-        nth = rng.randrange(1, span) if event == "at" else rng.randint(1, 12)
+        nth = rng.randint(1, 12)
+        if event == "at":
+            # Half of them strike while a change is on its way, so both can arrive in one cut.
+            nth = rng.choice([rng.randrange(1, span), rng.choice(edits).at + rng.randint(1, 25)])
         ms = rng.choice([0, 20, 400, 1500]) if action != "stall" else rng.choice([20, 400, 1500])
+        if action == "corrupt":
+            ms = rng.randrange(1000)
         if (event, action) != ("at", "stall"):
             faults.append(Fault(rng.randrange(workers), event, nth, action, ms))
     moods: list[Mood] = []
@@ -140,7 +160,7 @@ def scenario(seed: int) -> Schedule:
         slots=rng.randint(1, workers),
         jitter=rng.randrange(1, 1 << 30),
         restart=rng.choice([10, 50, 500]),
-        calm=span + 1000,
+        calm=max(span, *(edit.at for edit in edits)) + 1000,
         batch=rng.choice([128, 128, 1]),
         tick=rng.choice([20, 100, 1000]),
         clerk=rng.choice([100, 100, 1000]),

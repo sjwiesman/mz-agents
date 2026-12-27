@@ -18,9 +18,10 @@
 -- 1. What kind of answer can a child give?
 --
 -- A call finishes with a value or stops without one. It stops at a read
--- that cannot proceed, a pending wait, a timer, a child that stopped, or a
--- gap. A gap means that the worker reached its work limit before this call.
--- The next worker starts there. For reads, confirmed absence is a usable
+-- that cannot proceed, a pending wait, a timer, a child that stopped, a gap or
+-- an error in its code. A gap means that the worker reached its work limit
+-- before this call. The next worker starts there. An error has a text in
+-- failure, and its reads explain it like they explain a result. For reads, confirmed absence is a usable
 -- answer while a block prevents progress.
 enum Invocation = Root | Call;
 enum NodeResult = Completed Json | Suspended;
@@ -30,7 +31,7 @@ enum ReadResult = Present Json | Missing | Blocked;
 -- rows. Each edge saves what the parent relied on at a particular position,
 -- including whether that use is a step. A step asks the engine to freeze
 -- the child's answer. The permanent record of that value is a seal.
-struct Node = { invocation: Invocation, result: NodeResult, deadline: Millis, gap: int };
+struct Node = { invocation: Invocation, result: NodeResult, deadline: Millis, gap: int, failure: Text };
 struct Read = { position: int, source: Text, key: Text, result: ReadResult };
 struct Edge = { position: int, child: Question, expected: NodeResult, seal: int };
 
@@ -42,8 +43,8 @@ struct Edge = { position: int, child: Question, expected: NodeResult, seal: int 
 struct ReadInput = { position: int, source: Text, key: Text, value: Text, blocked: int };
 struct EdgeInput = { position: int, handle: Text };
 let returns = wire_returns
-    | map((t, (q : Question, (v, deadline, gap))) ->
-        (t, (q, Node { invocation = (q.args len, () inject Call, () inject Root) select, result = (v len, v inject Completed, () inject Suspended) select, deadline, gap })));
+    | map((t, (q : Question, (v, deadline, gap, failure))) ->
+        (t, (q, Node { invocation = (q.args len, () inject Call, () inject Root) select, result = (v len, v inject Completed, () inject Suspended) select, deadline, gap, failure })));
 let evidence = wire_evidence
     | map((t, (q, (position, source, key, v, blocked))) ->
         let available = (v len, v inject Present, () inject Missing) select in

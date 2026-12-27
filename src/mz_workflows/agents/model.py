@@ -135,8 +135,8 @@ class Adapter(ABC):
         Report only what the provider counted, at most bound. A plain Reply reports nothing, and the
         whole estimate stays spent. Measured(reply, 0) gives all of it back.
 
-        Raise ObservationFailed if asking again cannot help. The run then stops with failed. Any other
-        exception stops the runtime, so retry inside.
+        Raise ObservationFailed if asking again cannot help. The run then stops with failed. After any
+        other exception the engine asks again a few times, and mw.failures then lists the question.
         """
 
     def bound(self, request: Request) -> int:

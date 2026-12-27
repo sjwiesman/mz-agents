@@ -74,7 +74,7 @@ Rules that hold everywhere:
 - List what a function uses in uses=, maintain= and commit=. Its callers list its actions too.
 - Catch EffectFailed around an awaited action, and ObservationFailed around an awaited
   observable that can fail. Catch it where you await. An exception that leaves a workflow or a
-  compute stops the runtime.
+  compute ends the run without a result. mw.failures lists the row until something it read changes.
 - The key of an action names one thing across all workflows. The target is the exact request.
   Leave out of it whatever can change without changing the request, such as a note or a status.
 - Annotate every parameter and result. Values must survive JSON.

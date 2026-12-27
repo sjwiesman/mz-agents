@@ -197,6 +197,7 @@ def _action(action: Action) -> pb.Action:
             undo=action.remover is not None,
             compensate=action.compensator is not None,
             lookup_ms=action.lookup_ms,
+            idempotent=action.idempotent,
             rules=_rules(action.rules),
         )
     return pb.Action(

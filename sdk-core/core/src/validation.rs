@@ -323,6 +323,10 @@ fn check_action(action: &pb::Action, names: &Names) -> Result {
             checked(provider.receipt.as_ref())?;
             check_number(provider.timeout_ms, 1)?;
             check_number(provider.lookup_ms, 0)?;
+            require(
+                !provider.idempotent || provider.lookup_ms == 0,
+                "an idempotent action is sent again, so it needs no lookup",
+            )?;
             check_call_rules(provider.rules.as_ref())
         }
         ActionKind::Allocation(allocation) => {

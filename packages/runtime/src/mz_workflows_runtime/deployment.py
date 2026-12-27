@@ -84,7 +84,7 @@ async def installed(db: psycopg.AsyncConnection) -> Deployed:
     return load(artifact)
 
 
-def registration(deployed: Deployed, session: str) -> Iterator[Change]:
+def registration(deployed: Deployed, session: str, timeout: float) -> Iterator[Change]:
     """Persistent inputs installed at the timestamp of the first closed snapshot.
 
     The nonce tells a refusal by a rule from the refusals of a provider. It differs between sessions.
@@ -103,9 +103,13 @@ def registration(deployed: Deployed, session: str) -> Iterator[Change]:
             yield "inverses", Update(action.name, (action.inverse.action, "null"))
         if action.provider.lookup_ms:
             yield "lookups", Update(action.name, action.provider.lookup_ms)
+        if deployed.resendable(action.name):
+            yield "resends", Update(action.name)
         yield "capabilities", Update((0, action.name), (int(local or action.provider.update), -1))
     for obs in app.observables:
         yield "capabilities", Update((1, obs.name), (0, obs.ttl_ms or -1))
+    for name, lease in sorted(deployed.leases(timeout).items()):
+        yield "leases", Update(name, lease)
     yield "constants", Update(UNIT, 1)
     for source in sorted(deployed.tracked):
         yield "tracked", Update(source)

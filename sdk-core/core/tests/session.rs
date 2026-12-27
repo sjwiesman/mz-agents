@@ -274,7 +274,7 @@ impl Host {
         };
         assert_eq!(
             (frames.len(), hello.version, hello.manifest.len()),
-            (1, 5, 64)
+            (1, 6, 64)
         );
         assert!(matches!(transfer, Transfer::Idle(_)));
         Self(session.unwrap())

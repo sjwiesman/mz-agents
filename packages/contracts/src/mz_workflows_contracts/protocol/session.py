@@ -6,7 +6,7 @@ from google.protobuf.message import DecodeError
 
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 
-VERSION = 5
+VERSION = 6
 MAX_BATCH = 64
 MAX_FACTS = 1 << 18
 

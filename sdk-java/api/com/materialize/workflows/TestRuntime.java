@@ -155,7 +155,9 @@ final class TestRuntime {
 
     private static void serve(Application app, byte[] artifact, Transport peer) throws IOException {
         try (var core = new NativeCore(artifact)) {
-            new Session(app, core, peer, () -> false, Worker.MAX_CALL_BUDGET).run();
+            new Session(app, core, peer, () -> false, Worker.MAX_CALL_BUDGET)
+                    .rethrowing()
+                    .run();
         }
     }
 

@@ -34,6 +34,8 @@ from .waits import resolve
 
 # A flag and a value. RowAnswer and StepAnswer say what the flag means.
 FLAGGED = (range(2), str)
+# Longer texts of errors are cut. The log of the worker has all of it.
+MAX_REASON = 1000
 
 
 def payload_size(value: Term) -> int:
@@ -313,6 +315,9 @@ class Stream:
         elif kind == "final" and final:
             result = end.final.result
             await self.final(frame, end.final)
+        elif kind == "failure":
+            if not end.failure:
+                raise ProtocolError("a failure needs a text")
         elif kind == "result" and not final:
             canonical_result(fn, end.result)
             result = end.result
@@ -321,7 +326,7 @@ class Stream:
         if frame.step and kind not in ("step", "suspended"):
             raise ProtocolError("missing step suspension")
         q = Question(fn.name, frame.raw if fn.HasField("compute") else "")
-        node = NodeInput(result, end.deadline_ms, int(end.gap))
+        node = NodeInput(result, end.deadline_ms, int(end.gap), end.failure[:MAX_REASON])
         await self.emit("end", (q, node, frame.position, 2 if end.paused else int(end.step)))
 
     async def final(self, frame: Grant, final: pb.Final):

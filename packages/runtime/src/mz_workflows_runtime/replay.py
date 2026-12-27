@@ -21,7 +21,7 @@ async def replay(path: Path, see: Callable[[Effect], None], dataflow_workers: in
         see(effect)
 
     async with server(program(boot.workers), INPUTS, dataflow_workers) as db:
-        engine = Engine(db, load(boot.artifact), boot.session, boot.workers, boot.timeout, emit)
+        engine = Engine(db, load(boot.artifact), boot.session, boot.workers, emit)
         await engine.start()
         for entry in entries:
             await engine.step(entry)

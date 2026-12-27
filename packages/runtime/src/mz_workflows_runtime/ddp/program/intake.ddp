@@ -52,7 +52,9 @@ let closing = finishes(id, (t, n)) * evaluating(id, (o, q)) |- (id, (t, n, o, q)
 
 -- wire_done releases the slot even if validation rejects the stream. The
 -- next occupant can enter at this same timestamp with a different ID.
-let wire_done = settled_slots + (closing | map((id, _) -> (id, ())));
+--
+-- A lost run has no finish. failures.ddp decides when it runs again.
+let wire_done = settled_slots + (closing | map((id, _) -> (id, ()))) + lost_runs;
 set evaluating = eval_starts + (evaluating(id, v) * !wire_done(id, _) |- (id, v));
 
 -- 2. What can one occurrence of a call say?
