@@ -211,13 +211,17 @@ def judge(world: "World", row: tuple, tables: Tables):
     """At every commit: only a row that is there twice is reported, from the moment it is, and nobody uses one."""
     kind, workflow, key, epoch, encoded, *_ = row
     if encoded is None:
+        if kind == "failures":
+            world.since.pop((workflow, key), None)
         return
     if kind == "failures" and (failure := json.loads(encoded))["kind"] == "ambiguous":
         name, k = failure["name"], json.loads(failure["args"])
         if not twice(tables, name, k):
             world.result.broke("ambiguous", f"{failure['owner']} blames {name}/{k} at {epoch - START}")
-        if failure["since"] != epoch:
-            world.result.broke("ambiguous", f"{failure} was published at {epoch}")
+        # The first commit gives the time, which stays until the failure is gone, whatever the rows hold meanwhile.
+        since = world.since.setdefault((workflow, key), epoch)
+        if failure["since"] != since:
+            world.result.broke("ambiguous", f"{failure} was published at {epoch} and began at {since}")
         world.reach(f"{name} had two rows for a key")
     elif kind == "live":
         table = {"fulfil": "app.orders", "pair": "app.pairs"}.get(workflow)
@@ -227,20 +231,25 @@ def judge(world: "World", row: tuple, tables: Tables):
         voted(world, row)
 
 
-def voted(world: "World", row: tuple):
-    """A proposal ends with the first vote that was the only one, whatever the dataflow says about the others."""
-    key, encoded, admission, start, end = row[2], row[4], row[5], row[6], row[13]
+def first_vote(world: "World", admission: str, start: int) -> tuple[int, str] | None:
+    """When a vote on this proposal was first the only one, and what follows from it."""
     for stamp, past, _ in world.past:
         votes = variants(past, "app.ballots", admission)
         if stamp > start and len(votes) == 1 and votes[0]["outcome"] in ("yes", "no"):
-            want = "approved" if votes[0]["outcome"] == "yes" else "declined"
-            if (end, json.loads(encoded)) != (stamp, want):
-                world.result.broke(
-                    "first vote", f"{key} is {encoded} at {end - START}, expected {want} at {stamp - START}"
-                )
-            world.reach("a vote was the only one")
-            return
-    world.result.broke("first vote", f"{key} is {encoded} at {end - START}, and no vote was ever the only one")
+            return stamp, "approved" if votes[0]["outcome"] == "yes" else "declined"
+    return None
+
+
+def voted(world: "World", row: tuple):
+    """A proposal ends with the first vote that was the only one, whatever the dataflow says about the others."""
+    key, encoded, admission, start, end = row[2], row[4], row[5], row[6], row[13]
+    if (first := first_vote(world, admission, start)) is None:
+        world.result.broke("first vote", f"{key} is {encoded} at {end - START}, and no vote was ever the only one")
+        return
+    world.reach("a vote was the only one")
+    if (end, json.loads(encoded)) != first:
+        stamp, want = first
+        world.result.broke("first vote", f"{key} is {encoded} at {end - START}, expected {want} at {stamp - START}")
 
 
 def check(world: "World", blocked: set[str]):
@@ -278,11 +287,11 @@ def check(world: "World", blocked: set[str]):
         if ("lot", key) not in right and not all(("lot", item) in bindings for item in items):
             broke("progress", f"lot:{key} never bound")
     for key in tables.get("app.cases", {}):
-        row = bindings.get(("verdict", key))
-        if row is None:
-            if ("verdict", key) not in right:
-                broke("progress", f"verdict:{key} never bound")
-        elif row[11] == "pending":
-            votes = variants(tables, "app.ballots", row[5])
-            if len(votes) == 1:
-                broke("progress", f"verdict:{key} ignores its only vote")
+        if ("verdict", key) not in bindings and ("verdict", key) not in right:
+            broke("progress", f"verdict:{key} never bound")
+    for (workflow, key), row in bindings.items():
+        # A second vote that comes later does not excuse a proposal that missed the first.
+        if workflow != "verdict" or row[11] != "pending" or world.proposals.bound(row):
+            continue
+        if first := first_vote(world, row[5], row[6]):
+            broke("first vote", f"{key} is pending, expected {first[1]} at {first[0] - START}")

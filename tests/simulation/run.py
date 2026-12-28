@@ -200,6 +200,8 @@ class World:
         self.ended = False
         self.used: Counter[str] = Counter()
         self.seals: dict[tuple[str, str], str] = {}
+        # When each ambiguity in mw.failures began, by its public key.
+        self.since: dict[tuple[str, str], int] = {}
         for fault in schedule.faults:
             self.reach(f"scheduled {fault.action} at {fault.event}")
         self.engine: Engine

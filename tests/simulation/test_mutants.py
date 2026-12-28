@@ -465,6 +465,37 @@ MUTANTS = {
         ),
         "first vote",
     ),
+    "miss a vote before a second one comes": Mutant(
+        program(("let votes = labels |", "let votes = labels | filter((_, _) -> (0, 1) eq) |")),
+        doubled(
+            Edit(0, "app.cases", "c", {}),
+            Edit(900, "app.ballots", "c", {"outcome": "yes"}),
+            Edit(950, COPIES, "app.ballots/c", {"outcome": "no"}),
+        ),
+        "first vote",
+        requires=("a vote was the only one",),
+    ),
+    "start a failure again when its rows change": Mutant(
+        program(
+            ("let causes_new = causes_at", "let causes_first = causes_at"),
+            (
+                "var causes_since : (Cause, Epoch);",
+                "let causes_new = causes_first + (ambiguities\n"
+                "    | map((owner, row) -> (row inject RowRevision, Ambiguity { owner, row } inject Ambiguous))\n"
+                "    | join(row_edits, (_, (c, t)) -> (c, t))) | distinct;\n"
+                "var causes_since : (Cause, Epoch);",
+            ),
+        ),
+        # The price changes while there are two rows. Then the second one goes, and comes back.
+        doubled(
+            PAIR,
+            Edit(300, COPIES, "app.prices/c", {}),
+            price(6, "c", 600),
+            Edit(800, COPIES, "app.prices/c"),
+            Edit(1000, COPIES, "app.prices/c", {}),
+        ),
+        "ambiguous",
+    ),
     "hide a vote that is there twice": Mutant(
         program((" + stopped_reviews", "")),
         doubled(
