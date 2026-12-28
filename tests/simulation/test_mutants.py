@@ -465,7 +465,8 @@ def test_publication_checks(family):
             elif (
                 kind == "balances"
                 and name == "used"
-                and row[2].split("/")[0] in ("stock", "booked", "places", "seats", "inventory")
+                and row[2].split("/")[0]
+                in ("stock", "booked", "places", "seats", "inventory", "credit", "tokens", "slots")
             ):
                 changed = (*row[:14], (row[14] or 0) + 1)
             else:

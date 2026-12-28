@@ -180,6 +180,10 @@ def complete(world: "World", blocked: set[str]):
         from . import warehouse
 
         warehouse.check(world)
+    if world.schedule.workload == "accounting":
+        from . import accounting
+
+        accounting.check(world)
     db, broke = world.db, world.result.broke
     answers = db.outputs()
     for key in db.tables.get("app.bookings", {}):

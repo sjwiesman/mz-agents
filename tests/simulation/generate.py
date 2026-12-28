@@ -344,6 +344,7 @@ FAMILIES = (
     "packets",
     "agents",
     "warehouse",
+    "accounting",
 )
 
 
@@ -439,6 +440,11 @@ def explore(seed: int, family: str | None = None) -> Schedule:
                 Mood("purchase", rng.choice(["a0", "b0", "b1"]), rng.choice(["refuse", "late", "unknown", "stray"]), 1)
             )
             clerk = clerk or 300
+        case "accounting":
+            from . import accounting
+
+            edits.extend(accounting.edits(rng))
+            clerk = clerk or 100
         case "packets":
             # Keep large frames in flight beside a short quote on the same socket.
             rate = rng.choice([8192, 16384, 32768])

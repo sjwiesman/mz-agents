@@ -104,3 +104,7 @@ All 16 schedules passed. Each exercised delegation, acting and proposing tools, 
 ### Externally managed inventory (`warehouse`)
 
 All 16 schedules passed. Thirteen exercised manual settlement, including three where a purchase took effect after the runtime gave up. No overselling or stranded reservations surfaced. No count changed while a snapshot was in flight in this sample.
+
+### Resource accounting (`accounting`)
+
+All 16 schedules passed. The initial checker misread the correction time as the call end in seed 13. The ledger dates usage from the original end. In-flight holds also retain their admission price and cancelled assignments can temporarily hold capacity without a delivery record. The revised model checks measured or estimated postings separately from those holds. No framework failure remained.

@@ -41,6 +41,7 @@ TIMEOUT = 200
 FEE = 7
 # What each action makes.
 THINGS = {
+    "meter": "report",
     "purchase": "item",
     "ship": "van",
     "mail": "letter",

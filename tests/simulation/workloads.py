@@ -59,6 +59,10 @@ def extend(app: App, provider: Provider, build: int):
             from . import warehouse
 
             warehouse.register(app, provider)
+        case "accounting":
+            from . import accounting
+
+            accounting.register(app, provider)
         case "graph":
             baskets(app, provider, build)
         case "packets":

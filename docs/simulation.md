@@ -41,6 +41,7 @@ A search saves the original schedule and a diagnostic report for every failure i
 | `decisions` | Overlapping pages bind atomically. The earliest eligible vote or timeout determines a review. |
 | `agents` | Scripted agents delegate, propose purchases, recover from invalid requests and commit through tools. Check the provider against the approved cases. |
 | `warehouse` | Race delayed inventory snapshots with purchases, refusals and uncertain outcomes. Compare provider shipments, receipts and outstanding reservations. |
+| `accounting` | Run competing jobs under rolling token estimates, measured usage, reusable slots and live prices on windowed credit. Reconstruct admission limits at each start. |
 | `graph` | A frozen price, a loop, grouped versioned observations with expiry and a downstream reader agree with the pinned inputs. |
 | `recovery` | Repair crashing inputs across retry delays with nobody to force retries. |
 | `links`, `packets` | Shared slow connections, departures, full buffers and large round trips near 64 KiB and 1 MiB alongside a short quote. |
