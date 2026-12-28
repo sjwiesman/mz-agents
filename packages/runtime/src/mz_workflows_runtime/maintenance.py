@@ -29,10 +29,18 @@ async def maintain(db: AsyncConnection, limit: int = 128) -> int:
     """Retire a bounded page. Run only one blind retractor at a time."""
     if limit < 1:
         raise ValueError("limit must be positive")
+    removed = await retire_mirror(db, limit)
+    if removed:
+        return removed
+    return await retire_diagnostics(db, limit)
+
+
+async def retire_mirror(db: AsyncConnection, limit: int) -> int:
+    """Retire up to limit superseded mirror rows, preserving each key's head."""
     blind = await can_retract(db)
     rows = await (await db.execute("SELECT * FROM obsolete LIMIT %s", (limit,))).fetchall()
     if not rows:
-        return await retire_diagnostics(db, limit)
+        return 0
     if blind:
         text, number = sql.SQL("%s::text"), sql.SQL("%s::bigint")
         columns = [text, text, text, number, text, text, number, *([text] * 6), *([number] * 2)]

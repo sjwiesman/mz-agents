@@ -8,7 +8,7 @@ import psycopg
 import pytest
 
 from mz_workflows_runtime.engine import LOOKUPS, Engine
-from mz_workflows_runtime.maintenance import maintain
+from mz_workflows_runtime.maintenance import retire_mirror
 
 from .clock import Direct, execute
 from .generate import explore
@@ -71,14 +71,14 @@ class Mirror:
         for _ in range(total + 2):
             self.publish()
             limit = self.rng.randint(1, 7)
-            n = await maintain(db, limit)
+            n = await retire_mirror(db, limit)
             assert 0 <= n <= limit
             retired += n
             assert len(self.rows) + len(self.pending) + retired == total
             assert all(head in self.rows for head in self.heads.values())
             if not self.pending and len(self.rows) == len(self.heads):
                 break
-        assert await maintain(db, 1) == 0
+        assert await retire_mirror(db, 1) == 0
         assert self.probes == 1
         assert retired > 0 and len(self.rows) == len(self.heads)
 
