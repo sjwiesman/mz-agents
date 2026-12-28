@@ -145,3 +145,29 @@ uv run --locked python -m tests.simulation.search replay docs/simulation-finding
 ```
 
 Both schedules passed and their journals replayed identically with one, two and four DDIR threads. All 20 recovery seeds from 2430140 through 2430159 and all 163 simulation tests passed.
+
+## Process isolation across a build rollback
+
+**Open framework defect.** [CI run 245](https://github.com/sjwiesman/mz-agents/actions/runs/52199556411/job/161417959440) on `3f6fafef` found `alone` in seed 2450283 (`original-7b2781259b04.json`). The [protocol](../protocol.md#who-is-to-blame) requires the next attempt after two consecutive process deaths to run alone. Neither order was deleted and neither evaluation answered between the two deaths.
+
+| Virtual ms | What the runtime sees for order `o1` |
+| ---: | --- |
+| 191 | Build 2 starts the evaluation. |
+| 239 | Rollback to build 1 restores a suspended evaluation waiting for a provider. The order is still present. |
+| 259 | The first process loss arrives. The evaluation is neither running nor requested at this cut. |
+| 286 | A provider reply makes the evaluation necessary again. |
+| 349 | The next process loss arrives. The engine counts only one death. |
+| 1,349 | The next attempt starts without isolation. Order `o0` has the same problem at 1,498 ms. |
+
+[blame.ddp](../../packages/runtime/src/mz_workflows_runtime/ddp/program/blame.ddp#L65-L78) joins the death count to `concerned`. When the first loss removes the running assignment during the gap in evaluation demand, that join drops the death. The provider reply does not count as an answer from the evaluation.
+
+The original retries happened to have no neighbors. The [diagnostic schedule](rollback-isolation.json) adds an unrelated order at 1,355 ms. Process 11 accepts it on slot 19 while `o1` still runs on slot 18. All three answers are correct, but another process death could take the unrelated order down too. Extend generated coverage across activation, rollback, temporary suspension and competing arrivals.
+
+```sh
+uv run --locked python -m tests.simulation.search random --start 2450283 -n 1 --shrink-seconds 0
+uv run --locked python -m tests.simulation.search replay docs/simulation-findings/rollback-isolation.json
+```
+
+The same CI run also found `progress` in recovery seed 2450010. This repeats the [simulator timeout](#input-repair-during-worker-loss) fixed in `1dfe1991`. The old simulator stopped at 102,418 ms. The earliest legal retry was at 111,430 ms. The current simulator observed the correct answer `3` for `c` at 112,032 ms.
+
+The job was cancelled before artifact upload. Both regenerated originals match the schedule hashes printed by CI. Their journals and the diagnostic variant replay identically with one, two and four DDIR threads.

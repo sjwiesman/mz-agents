@@ -1,0 +1,292 @@
+{
+ "edits": [
+  {
+   "at": 0,
+   "table": "app.prices",
+   "key": "a",
+   "row": {
+    "cents": 2
+   }
+  },
+  {
+   "at": 0,
+   "table": "app.stock",
+   "key": "a",
+   "row": {
+    "units": 1
+   }
+  },
+  {
+   "at": 0,
+   "table": "app.orders",
+   "key": "o0",
+   "row": {
+    "kind": "fee",
+    "sku": "a",
+    "units": 2
+   }
+  },
+  {
+   "at": 0,
+   "table": "app.orders",
+   "key": "o1",
+   "row": {
+    "kind": "fee",
+    "sku": "a",
+    "units": 2
+   }
+  },
+  {
+   "at": 62,
+   "table": "app.prices",
+   "key": "a",
+   "row": {
+    "cents": 5
+   }
+  },
+  {
+   "at": 162,
+   "table": "app.prices",
+   "key": "a",
+   "row": {
+    "cents": -2
+   }
+  },
+  {
+   "at": 198,
+   "table": "app.stock",
+   "key": "a",
+   "row": {
+    "units": 2
+   }
+  },
+  {
+   "at": 991,
+   "table": "app.prices",
+   "key": "a",
+   "row": {
+    "cents": 2
+   }
+  },
+  {
+   "at": 1355,
+   "table": "app.orders",
+   "key": "extra",
+   "row": {
+    "kind": "price",
+    "sku": "a",
+    "units": 1
+   }
+  }
+ ],
+ "workers": [
+  {
+   "at": 161,
+   "code": 1,
+   "build": 1,
+   "until": 0,
+   "killed": false,
+   "process": 1
+  },
+  {
+   "at": 705,
+   "code": 2,
+   "build": 2,
+   "until": 0,
+   "killed": false,
+   "process": 2
+  },
+  {
+   "at": 173,
+   "code": 1,
+   "build": 1,
+   "until": 185,
+   "killed": true,
+   "process": 3
+  },
+  {
+   "at": 101,
+   "code": 1,
+   "build": 1,
+   "until": 149,
+   "killed": false,
+   "process": 4
+  },
+  {
+   "at": 132,
+   "code": 1,
+   "build": 1,
+   "until": 207,
+   "killed": true,
+   "process": 5
+  },
+  {
+   "at": 57,
+   "code": 1,
+   "build": 1,
+   "until": 181,
+   "killed": false,
+   "process": 6
+  },
+  {
+   "at": 37,
+   "code": 2,
+   "build": 2,
+   "until": 221,
+   "killed": true,
+   "process": 7
+  },
+  {
+   "at": 161,
+   "code": 1,
+   "build": 1,
+   "until": 0,
+   "killed": false,
+   "process": 1
+  },
+  {
+   "at": 161,
+   "code": 1,
+   "build": 1,
+   "until": 0,
+   "killed": false,
+   "process": 1
+  },
+  {
+   "at": 705,
+   "code": 2,
+   "build": 2,
+   "until": 0,
+   "killed": false,
+   "process": 2
+  },
+  {
+   "at": 173,
+   "code": 1,
+   "build": 1,
+   "until": 185,
+   "killed": true,
+   "process": 3
+  },
+  {
+   "at": 173,
+   "code": 1,
+   "build": 1,
+   "until": 185,
+   "killed": true,
+   "process": 3
+  },
+  {
+   "at": 101,
+   "code": 1,
+   "build": 1,
+   "until": 149,
+   "killed": false,
+   "process": 4
+  },
+  {
+   "at": 101,
+   "code": 1,
+   "build": 1,
+   "until": 149,
+   "killed": false,
+   "process": 4
+  },
+  {
+   "at": 101,
+   "code": 1,
+   "build": 1,
+   "until": 149,
+   "killed": false,
+   "process": 4
+  },
+  {
+   "at": 132,
+   "code": 1,
+   "build": 1,
+   "until": 207,
+   "killed": true,
+   "process": 5
+  },
+  {
+   "at": 132,
+   "code": 1,
+   "build": 1,
+   "until": 207,
+   "killed": true,
+   "process": 5
+  },
+  {
+   "at": 132,
+   "code": 1,
+   "build": 1,
+   "until": 207,
+   "killed": true,
+   "process": 5
+  },
+  {
+   "at": 37,
+   "code": 2,
+   "build": 2,
+   "until": 221,
+   "killed": true,
+   "process": 7
+  }
+ ],
+ "faults": [
+  {
+   "worker": 1,
+   "event": "send",
+   "nth": 5,
+   "action": "cut",
+   "ms": 0
+  },
+  {
+   "worker": 0,
+   "event": "acted",
+   "nth": 2,
+   "action": "cut",
+   "ms": 1500
+  },
+  {
+   "worker": 0,
+   "event": "act",
+   "nth": 2,
+   "action": "cut",
+   "ms": 20
+  },
+  {
+   "worker": 1,
+   "event": "send",
+   "nth": 10,
+   "action": "stall",
+   "ms": 20
+  }
+ ],
+ "moods": [],
+ "switches": [
+  {
+   "at": 184,
+   "build": 2,
+   "ahead": 0
+  },
+  {
+   "at": 239,
+   "build": 1,
+   "ahead": 0
+  }
+ ],
+ "slots": 8,
+ "jitter": 299164777,
+ "restart": 10,
+ "calm": 1991,
+ "clerk": 100,
+ "batch": 128,
+ "tick": 20,
+ "rate": 0,
+ "note": "2450283 with a concurrent order at 1355 ms",
+ "workload": "shop",
+ "progress_ms": 0,
+ "fence_ms": 0,
+ "publish_ms": 0
+}
