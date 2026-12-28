@@ -16,6 +16,8 @@ The [next plan](docs/plans/2026-12-27-shared-connection.md) lets a worker proces
 
 The [simulation coverage plan](docs/plans/2026-12-27-simulation-coverage.md) describes gaps in the original checks. The [findings log](docs/simulation-findings/README.md) records the results of extending the simulator across admission, delivery, upgrades and shared connections.
 
+The [process isolation plan](docs/plans/2026-12-27-process-isolation.md) covers the loss of process death history when a build rollback temporarily suspends an evaluation.
+
 ### DDIR types
 
 The [DDIR type plan](docs/plans/2026-12-24-ddir-types.md) fixes zero quantities in waiting requests and introduces native options, enums and named records inside the runtime. The DDIR codec stays private to the runtime. SDKs in any language use the unchanged [portable contracts](docs/contracts.md) and [worker protocol](docs/protocol.md).
