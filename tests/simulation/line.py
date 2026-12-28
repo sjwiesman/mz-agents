@@ -117,11 +117,51 @@ class Line:
         self.needed: set[Job] = set()
         self.deaths: dict[Job, int] = {}
         self.expected: set[Job] = set()
+        self.published_queue: dict[Job, tuple[int, bool]] = {}
+        self.published_jobs: dict[tuple[int, int], Job] = {}
+        self.after_match: dict[int, Job] = {}
+        self.admitted: dict[int, str] = {}
+        self.build = ""
+        # Who runs alone according to the dataflow, and what it should know about that.
         self.alone: set[Job] = set()
         self.runs: dict[tuple[int, int], Run] = {}
         self.losses: dict[Job, Losses] = {}
         # Earliest legal retry of each outstanding evaluation, in logical milliseconds.
         self.retry_at: dict[Job, int] = {}
+
+    def publication(self, batch: dict[str, list[tuple]]):
+        """Reconstruct the SQL projection solely from the effects seen by the writer."""
+        for _, fn, key, _, since, alone, _ in batch.get("evaluation_versions", []):
+            self.queue_version((fn, key), since, alone)
+        for _, resource, _, since, alone, *_ in batch.get("service_versions", []):
+            self.queue_version(("", resource), since, alone)
+        for _, slot, at, since, _, fn, key, _ in batch.get("evaluation_attempts", []):
+            self.published_jobs[slot, at] = (fn, key)
+            assert since <= at
+        for _, slot, at, since, _, resource, *_ in batch.get("service_attempts", []):
+            self.published_jobs[slot, at] = ("", resource)
+            assert since <= at
+        for _, slot, at, end, _ in batch.get("finishes", []):
+            assert at < end
+            del self.published_jobs[slot, at]
+        for _, slot, _, fingerprint, _ in batch.get("slot_history", []):
+            self.admitted[slot] = fingerprint
+        for _, slot, _ in batch.get("retirements", []):
+            del self.admitted[slot]
+
+    def queue_version(self, job: Job, since: int | None, alone: bool):
+        if since is None:
+            del self.published_queue[job]
+        else:
+            self.published_queue[job] = since, alone
+
+    def check_publication(self, epoch: int):
+        want = {job: (since, job in self.alone) for job, since in self.waiting.items()}
+        running = {slot: job for (slot, _), job in self.published_jobs.items()}
+        if self.published_queue != want or running != self.after_match or len(running) != len(self.published_jobs):
+            self.broke("introspection", f"at {epoch} the published queue or occupied slots disagree with the scheduler")
+        if {s for s, build in self.admitted.items() if build == self.build} != self.slots:
+            self.broke("introspection", f"at {epoch} the published slots disagree with the active build")
 
     async def follow(self, db: Server):
         names = (
@@ -271,6 +311,7 @@ class Line:
         lone = {slot: job in self.expected for slot, job in self.busy.items()}
         right = sorted(places(self.slots, lone, self.homes, *lines))
         pairs = sorted((row.key[0], row.value) for row in started)
+        self.after_match = self.busy | dict(pairs)
         jobs = {job for _, job in pairs}
         if len(jobs) < len(pairs) or [(slot, turns.get(job)) for slot, job in pairs] != right:
             self.broke("in order", f"at {at} {pairs} started, and the turns were {right}")

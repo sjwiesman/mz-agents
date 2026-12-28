@@ -37,11 +37,6 @@ let active_build = current_build | map((_, build) -> (build, ()));
 let slots = connected | map((slot, (build, process)) -> (build, (slot, process)))
     | join(active_build, (_, (worker, _)) -> worker);
 
---   builds    (build, "") -> how many of its workers are connected
---
--- Nobody should activate a build that no worker has. mw.builds shows this.
-output "builds" = connected | map((_, (build, _)) -> ((build, ""), ())) | count;
-
 -- 2. When did this build take over?
 --
 --   activated    () -> the time, in that cut only

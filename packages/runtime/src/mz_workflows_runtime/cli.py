@@ -136,7 +136,9 @@ def main() -> None:
     command = actions.add_parser("replay", help="Run a journal again, without a database, workers or providers")
     command.add_argument("journal", type=Path, help="The file that run --journal wrote")
     command.add_argument("--dataflow-workers", type=int, default=1, help="DDIR threads (default: %(default)s)")
-    command = actions.add_parser("maintain", parents=[database], help="Reclaim superseded output mirror rows")
+    command = actions.add_parser(
+        "maintain", parents=[database], help="Reclaim superseded outputs and old scheduler history"
+    )
     command.add_argument("--limit", type=int, default=128, help="Rows to reclaim in each batch (default: %(default)s)")
     opts = parser.parse_args()
     match opts.command:

@@ -60,8 +60,48 @@ output "send" = commands | map((id, ((op, (_, (owner, (kind, name, key, target, 
 output "skip" = authorize(id, _) * checking(id, _) * !granted(id, _) |- (id, ());
 output "transfer" = granted(id, _) * !commands(id, _) |- (id, ());
 
+-- 3. Which jobs could use another worker?
+--
+-- A17 first asked at 7, B9 at 8. At 10 one slot takes A17. The line
+-- contains both. Publish B9 since 8 and the start (slot,10) since 7.
+-- Reading queued here would show the previous cut. A change to B9's
+-- arguments keeps the age and sends no argument bytes to SQL.
+let dated_jobs = (together | map((job, t) -> (job, (t, 0))))
+    + (apart | map((job, t) -> (job, (t, 1))));
+let unassigned = dated_jobs(job, age) * !matched(job, _) |- (job, age);
+output "evaluation_queue" = unassigned(Evaluate(o), age) * ready_jobs(Evaluate(o), (fn, _))
+    |- (o, (age, fn));
+
+-- One service job per resource, even if several applicants want it.
+-- Identify the winning owner and handler without giving away the target.
+let service_details = ready_calls(r, k) * offers(k, offer) |- (r, offer)
+    | map((r, a : Offer) -> (r, (a.owner, a.request.name, a.request.kind enlist unweave .0 head)));
+output "service_queue" = unassigned(Service(r), age) * service_details(r, v) |- (r, (age, v));
+let starts_dated = selected | join(dated_jobs);
+output "evaluation_starts" = starts_dated(Evaluate(o), (id, age)) * ready_jobs(Evaluate(o), (fn, _))
+    |- (id, (age, o, fn));
+output "service_starts" = starts_dated(Service(r), (id, age)) * service_details(r, v) |- (id, (age, r, v));
+
+-- 4. Which free siblings must stay idle?
+--
+-- A reserved process may still be draining ordinary work. A newly
+-- secluded job starts in this cut and enters hosted in the next.
+let newly_alone = secluded(_, slot) * slots(slot, process) |- (process, ());
+let alone_now = lone_rooms + newly_alone | distinct;
+output "isolation" = (alone_now | map((process, _) -> (process, "running")))
+    + (kept(process, _) * !alone_now(process, _) |- (process, "reserved"));
+
+-- A lease starts once, when an evaluation starts or a call gets permission.
+-- A finish ends the lease. A rejected stream still releases its slot.
+output "lease_starts" = begun | join(leases, (_, ((id, t), ms)) -> (id, (t, ms) add));
+let raised_tickets = raises | map(((t, _), _) -> (t, ())) | distinct;
+output "evaluation_ends" = (closing(id, (t, _, _, _)) * invalid_stream(t, _) |- (id, "invalid"))
+    + (closing(id, (t, _, _, _)) * !invalid_stream(t, _) * raised_tickets(t, _) |- (id, "raised"))
+    + (closing(id, (t, _, _, _)) * !invalid_stream(t, _) * !raised_tickets(t, _) |- (id, "accepted"));
+
 -- Place in the program
 --   assignment   assigned pairs each slot and read pin with one job
 --   delivery     checking, granted and commands describe a later decision
---   engine.py    drains these five tails and routes them by AssignmentId
+--   engine.py    drains the five command tails by AssignmentId
 --   providers.py executes a command only on the send path
+--   introspection.py   turns the scheduler tails into SQL rows

@@ -257,6 +257,13 @@ NARROW = Schedule(
 )
 
 MUTANTS = {
+    "report already assigned jobs as waiting": Mutant(
+        program(
+            ("let unassigned = dated_jobs(job, age) * !matched(job, _) |- (job, age);", "let unassigned = dated_jobs;")
+        ),
+        CROWD,
+        "introspection",
+    ),
     "send a lost action again": Mutant(silent(NOTHING), once("ship", ACTED), "one effect"),
     "take a lost action for refused": Mutant(silent(REFUSED), once("ship", ACTED), "no silent call"),
     "forget that a slot has closed": Mutant(

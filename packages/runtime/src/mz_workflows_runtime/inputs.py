@@ -95,6 +95,12 @@ class Lost:
     id: AssignmentId
     fate: int | None
     reason: str
+    timed_out: bool = False
+
+    def outcome_code(self) -> str:
+        if self.fate is None:
+            return "unsent"
+        return "timed_out" if self.timed_out else "lost"
 
 
 @dataclass(frozen=True)
@@ -105,6 +111,16 @@ class Settlement:
     outcome: ProviderReply | int | None = None
     # None if the job comes back as it was.
     fate: int | None = None
+    disposition: str | None = None
+
+    def outcome_code(self) -> str:
+        if self.disposition:
+            return self.disposition
+        if self.outcome is None:
+            return "unsent"
+        if isinstance(self.outcome, int):
+            return "sample_failed" if self.outcome < 0 else "result"
+        return ("refusal", "result", "unknown", "no_answer")[self.outcome.success]
 
 
 class Question(NamedTuple):
@@ -132,6 +148,8 @@ def source_change(
             value = (label, payload)
         case "builds":
             value = payload
+        case "active" if n is not None:
+            value = n
         case "retries" | "active":
             value = ()
         case "by_hand" if n is not None and p is not None:

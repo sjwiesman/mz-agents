@@ -11,6 +11,7 @@ from psycopg import AsyncConnection, sql
 
 from .codec import Change, Update, checked
 from .inputs import source_change
+from .prefix import insert_rows
 
 
 @dataclass
@@ -110,7 +111,7 @@ def mirror_rows(epoch: int, changes: dict[str, list[Update]]) -> list[tuple]:
                     BINDING, row_value
                 )
                 binding = (admission, start, driver, source, accept, request, status, proof, end)
-            elif kind in ("balances", "builds"):
+            elif kind == "balances":
                 balance = checked(int, row_value)
             elif kind == "waiting":
                 encoded = json.dumps(Waiting(*checked(WAITING, row_value))._asdict())
@@ -127,7 +128,7 @@ def storable(row: tuple) -> tuple:
     return tuple(value.replace("\0", "\ufffd") if isinstance(value, str) else value for value in row)
 
 
-async def insert(db: AsyncConnection, rows: list[tuple], history: list[tuple]):
+async def insert(db: AsyncConnection, rows: list[tuple], history: list[tuple], diagnostics: dict[str, list[tuple]]):
     """Publish a balance and the operations that changed it atomically."""
     async with db.transaction():
         # Keep large pages below the PostgreSQL parameter count limit.
@@ -141,3 +142,7 @@ async def insert(db: AsyncConnection, rows: list[tuple], history: list[tuple]):
                 await cur.executemany(
                     "INSERT INTO delivery_log VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", history
                 )
+
+        for table, facts in diagnostics.items():
+            internal = table.endswith("_versions") or table in ("samples", "retirements", "lease_starts")
+            await insert_rows(db, table, facts, schema="mw_internal" if internal else "mw_introspection")

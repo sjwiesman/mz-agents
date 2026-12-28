@@ -43,6 +43,7 @@ from .codec import Change, Update, checked
 from .inputs import (
     ANSWERED,
     DIED,
+    NOTHING,
     SILENT,
     AssignmentId,
     Authorize,
@@ -50,11 +51,13 @@ from .inputs import (
     Evaluation,
     Greeting,
     Lost,
+    ProviderReply,
     Settlement,
     Slot,
     WorkerEvent,
     changes,
 )
+from .introspection import TAILS as SCHEDULER_TAILS, Batch, Introspection
 from .journal import Connected, Disconnected, Entry, Fenced, Gone, Idle, Received
 from .programs import DEFINITIONS, PARTS, source
 from .providers import COMMAND, finding, history_row, request, settle, silence, unable
@@ -137,7 +140,7 @@ TAILS = (
     "history",
     "waiting",
     "failures",
-    "builds",
+    *SCHEDULER_TAILS,
     "invalid",
 )
 LOOKUPS = ("blocked", "rows", "reuse", "steps", "receipts")
@@ -182,6 +185,7 @@ class Publish:
     epoch: int
     rows: list[tuple]
     history: list[tuple]
+    diagnostics: Batch
 
 
 @dataclass(frozen=True)
@@ -314,6 +318,8 @@ def output_batches(tails: dict[str, Tail], epoch: int):
     for name, tail in tails.items():
         for row in tail.drain(epoch):
             by_time[row.time][name].append(row)
+    # Progress and worker lifecycle events can occur without a DDIR change.
+    by_time.setdefault(epoch, {})
     for stamp in sorted(by_time):
         delta = by_time[stamp]
         for error in delta.pop("invalid", []):
@@ -349,6 +355,7 @@ class Engine:
         self.numbers = 0
         self.floor = 0
         self.published = 0
+        self.diagnostics = Introspection(session, workers)
         self.idle: list[Idle] = []
         # What was published when each token was last fenced.
         self.seen: dict[int, int] = {}
@@ -363,6 +370,7 @@ class Engine:
     async def step(self, entry: Entry):
         match entry:
             case Cut():
+                self.diagnostics.received = entry.time
                 self.replies.cut(entry)
             case Fenced(through, time):
                 self.replies.fence(through, time)
@@ -375,6 +383,7 @@ class Engine:
                 # Whatever made it stop, its process is well.
                 await self.vanish(peer, "the worker stopped", SILENT)
             case Gone(process):
+                self.diagnostics.event(process, None, None, "disconnected")
                 peers = [peer for peer, its in self.processes.items() if its == process]
                 if jobs := [job for peer in peers if isinstance(w := self.peers[peer], Worker) and (job := w.job)]:
                     log.warning("Worker process %s is gone, with these jobs: %s", process, ", ".join(jobs))
@@ -436,7 +445,11 @@ class Engine:
             case Call(id, Command() as command, pb.Frame() as frame):
                 outcome = decode(data, "outcome", pin=frame).outcome
                 worker.exchange = None
-                await self.queue(Settlement(id, settle(worker.deployed, command, outcome), ANSWERED))
+                result = settle(worker.deployed, command, outcome)
+                retry = (
+                    outcome.HasField("retryable") and isinstance(result, ProviderReply) and result.success == NOTHING
+                )
+                await self.queue(Settlement(id, result, ANSWERED, "retryable" if retry else None))
             case _:
                 raise ProtocolError("a worker spoke out of turn")
 
@@ -447,7 +460,7 @@ class Engine:
             await self.reject(peer, "expected a hello")
             return
         if hello.version != VERSION:
-            await self.reject(peer, "worker protocol mismatch")
+            await self.reject(peer, "worker protocol mismatch", event="protocol_mismatch")
             return
         greeting = Greeting(peer, hello.manifest, hello.language, hello.code)
         if greeting.build in self.builds:
@@ -465,11 +478,16 @@ class Engine:
         source = build, greeting.language
         # The dataflow relies on the same names and policies in the database, here and in each worker.
         if build not in self.builds:
-            await self.reject(peer, f"build {build[:12]} is not deployed")
+            await self.reject(peer, f"build {build[:12]} is not deployed", event="undeployed")
         # Equal builds must give equal answers. Workers that declare the same and compute something else would
         # change an answer without a reason that anybody can see.
         elif greeting.code and self.sources.setdefault(source, greeting.code) != greeting.code:
-            await self.reject(peer, f"another worker runs other code as build {build[:12]}, so change the build")
+            await self.reject(
+                peer,
+                f"another worker runs other code as build {build[:12]}, so change the build",
+                build=build,
+                event="code_mismatch",
+            )
         elif (
             # A worker that leaves makes room for the one that replaces it.
             sum(
@@ -477,7 +495,7 @@ class Engine:
             )
             >= self.limit
         ):
-            await self.reject(peer, "no slot is free", Cause.CAUSE_FULL)
+            await self.reject(peer, "no slot is free", Cause.CAUSE_FULL, build=build)
         else:
             if not self.numbers:
                 await self.emit(Claim(self.session))
@@ -487,7 +505,21 @@ class Engine:
             return worker.slot()
         return None
 
-    async def reject(self, peer: int, reason: str, cause: Cause = Cause.CAUSE_REFUSED):
+    async def reject(
+        self,
+        peer: int,
+        reason: str,
+        cause: Cause = Cause.CAUSE_REFUSED,
+        *,
+        build: str | None = None,
+        event: str | None = None,
+    ):
+        member = self.peers[peer]
+        slot = member.number if isinstance(member, Worker) else None
+        if isinstance(member, Worker):
+            build = member.deployed.fingerprint
+        code = event or Cause.Name(cause).removeprefix("CAUSE_").lower()
+        self.diagnostics.event(self.processes[peer], slot, build, code)
         del self.peers[peer], self.processes[peer]
         await self.emit(Close(peer, cause, reason))
 
@@ -495,6 +527,8 @@ class Engine:
         """The listener has lost this worker, unless the engine ended it first."""
         self.processes.pop(peer, None)
         if isinstance(worker := self.peers.pop(peer, None), Worker):
+            if fate != DIED:
+                self.diagnostics.event(worker.process, worker.number, worker.deployed.fingerprint, "worker_lost")
             await self.lose(worker, reason, fate)
 
     async def part(self, peer: int):
@@ -504,9 +538,9 @@ class Engine:
     async def expel(self, worker: Worker, reason: str, cause: Cause = Cause.CAUSE_FAILED):
         log.warning("Worker %s of process %s is over: %s", worker.number, worker.process, reason)
         await self.reject(worker.peer, reason, cause)
-        await self.lose(worker, reason, SILENT)
+        await self.lose(worker, reason, SILENT, cause == Cause.CAUSE_EXPIRED)
 
-    async def lose(self, worker: Worker, reason: str, fate: int):
+    async def lose(self, worker: Worker, reason: str, fate: int, timed_out: bool = False):
         """The session is over. Nothing that its worker still says or does counts.
 
         The fate is DIED if the whole process may be gone, and SILENT if only this worker is at fault.
@@ -519,7 +553,7 @@ class Engine:
                 # The rows that it has read are evidence of what went wrong.
                 await stream.flush()
                 worker.exchange = None
-                await self.queue(Lost(stream.job.id, fate, reason))
+                await self.queue(Lost(stream.job.id, fate, reason, timed_out))
             case Call(id, Command() as command):
                 worker.exchange = None
                 await self.queue(Settlement(id, silence(command, reason), fate))
@@ -554,6 +588,8 @@ class Engine:
     async def close(self, cut: Cut, replies: list[WorkerEvent | Idle]):
         epoch = cut.time
         pending = list(self.rows(cut))
+        activation = next((r.value for name, r in cut.rows if name == "active" and r.diff > 0), None)
+        events: list[WorkerEvent] = []
         for ticket, event in enumerate(replies, 1):
             if isinstance(event, Idle):
                 self.idle.append(event)
@@ -570,20 +606,27 @@ class Engine:
                     raise ProtocolError("wrong assignment pin")
                 if not isinstance(event, Authorize):
                     worker.epoch = None
+            events.append(event)
             pending.extend(changes(event, ticket, epoch))
         await self.db.advance(pending, epoch)
 
         # A local allocation or a new decision reaches its readers one cut later.
         news = False
         for stamp, delta in output_batches(self.tails, epoch):
+            diagnostics = self.diagnostics.batch(stamp, delta, events if stamp == epoch else None)
             await self.dispatch(stamp, delta)
             changed = delta.pop("allocations", []) + delta.get("bindings", [])
             news = stamp == epoch and any(row.diff > 0 for row in changed)
             history = [storable(history_row(row)) for row in delta.pop("history", []) if row.diff > 0]
             rows = mirror_rows(stamp, delta)
-            if history or rows:
+            # Only application publications can change the inputs being drained.
+            business = bool(history or rows)
+            if business:
                 self.published += 1
-                await self.emit(Publish(stamp, rows, history))
+            applied = activation if stamp == epoch and isinstance(activation, int) else None
+            self.diagnostics.sample(diagnostics, stamp, applied, business)
+            if diagnostics:
+                await self.emit(Publish(stamp, rows, history, diagnostics))
         for worker in self.slots.values():
             # A job can still have reached the worker in the cut before the one that retired its slot.
             if worker.leaving and worker.retired and worker.epoch is None and not worker.closed:
@@ -644,14 +687,15 @@ class Engine:
                     if reason := unable(worker.deployed, command):
                         worker.exchange = None
                         # The worker was not asked, so this says nothing about its process.
-                        await self.queue(Settlement(key, reason, SILENT))
+                        await self.queue(Settlement(key, reason, SILENT, "unsent"))
                         continue
                     call.command, call.frame = command, request(worker.deployed, key, command)
                     await self.emit(Send(worker.peer, call.frame.SerializeToString()))
                 else:
                     # Nothing leaves for a skip, a transfer or a worker that is gone. All need a fresh fence.
                     worker.exchange = None
-                    await self.queue(Settlement(key))
+                    disposition = {"skip": "skipped", "transfer": "transferred"}.get(channel, "unsent")
+                    await self.queue(Settlement(key, disposition=disposition))
 
     async def assign(self, worker: Worker, id: AssignmentId, row: Update | None):
         worker.epoch = id.epoch

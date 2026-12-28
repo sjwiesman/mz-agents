@@ -72,6 +72,8 @@ The [application](../tests/simulation/shop.py) has a path for each kind of reque
 
 **Process history.** The simulator records outcomes by assignment ID and applies them when the corresponding completion reaches the dataflow. At each closed timestamp it counts driver copies using the workload's bindings and tracks blocked sources, terminal bindings and running assignments. Its independent death counts determine which evaluations must run alone. It checks the runtime's retained counts and isolation flags, the process chosen for each start, and whether another job joins before release. Run `uv run --locked python -m tests.simulation.search explore --family isolation --start 0 -n 10` for a sweep including withdrawal, key reuse, and replies between crashes.
 
+**Published scheduler state.** The simulator reconstructs the [queues and assignments](introspection.md#worker-capacity-and-progress) from the writer’s batches. After every cut it checks queue membership, eligibility times, isolation flags, running jobs and active slots against its independent model.
+
 [Mutants](../tests/simulation/test_mutants.py) show that the properties can fail. Each one breaks the runtime in one way, such as sending a lost action again, and names the property that has to notice. The generated controls also perturb final values, retract bindings and change balances one at a time. Restoring the publication must restore a clean result.
 
 `SOMETIMES` in `run.py` lists what a search has to come across, such as a call that takes effect after the runtime has given up on it. `random --sometimes` fails if one of them never came up, because then the search proves little.

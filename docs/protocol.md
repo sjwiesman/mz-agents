@@ -232,6 +232,6 @@ The runtime cannot tell a crash from a lost connection. Code that freezes a whol
 
 ## Maintenance
 
-Run one `mz-workflows maintain` at a time. [Maintenance](../packages/runtime/src/mz_workflows_runtime/maintenance.py) retires bounded pages of superseded mirror rows identified by the indexed obsolete view. If blind retractions are available it uses them. Otherwise it deletes the selected versions by key. The runtime trims DDIR lookup history separately as assignment pins advance.
+Run one `mz-workflows maintain` at a time. [Maintenance](../packages/runtime/src/mz_workflows_runtime/maintenance.py) retires bounded pages of superseded mirror rows identified by the indexed obsolete view. If blind retractions are available it uses them. Otherwise it deletes the selected versions by key. The same command prunes [scheduler history](introspection.md#worker-capacity-and-progress) while preserving open assignments. The runtime trims DDIR lookup history separately as assignment pins advance.
 
 See the [binary fixtures](../tests/protocol/frames.txt), [identity vectors](../tests/protocol/vectors.json), [stream tests](../tests/ddir/test_stream.py) and [formal model](../formal/MODEL.md#worker-facts).

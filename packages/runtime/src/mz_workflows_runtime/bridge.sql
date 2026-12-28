@@ -6,15 +6,17 @@ CREATE TABLE deployment (artifact bytea, fingerprint text);
 -- The newest activation says which build runs. An older build can come back, so
 -- the same fingerprint can appear again under a higher number.
 CREATE TABLE activations (n bigint, fingerprint text);
-CREATE VIEW installed AS SELECT fingerprint FROM activations ORDER BY n DESC LIMIT 1;
+CREATE VIEW activation AS SELECT n, fingerprint FROM activations ORDER BY n DESC LIMIT 1;
+CREATE VIEW installed AS SELECT fingerprint FROM activation;
 CREATE DEFAULT INDEX ON installed;
 
--- Every session that got a worker. The runtime keeps its receipts in memory, so
+-- Every session that claimed its first worker. The runtime keeps its receipts in memory, so
 -- a second session would repeat what the first one completed.
 CREATE TABLE sessions (session text);
 
 -- One append-only stream conveys both live answers and diagnostic values.
--- A null encoded payload removes a key. JSON null is the text 'null'.
+-- A null amount removes a balance. Other retractable kinds use
+-- a null encoded payload to remove a key. JSON null is the text 'null'.
 CREATE TABLE mirror (
     kind text, workflow text, row_key text, epoch bigint, encoded text,
     admission text, admitted_at bigint, driver_key text, review_source text,
@@ -242,10 +244,3 @@ FROM mirror_heads WHERE kind = 'failures' AND encoded IS NOT NULL;
 CREATE INDEX failures_idx ON failures (workflow, row_key);
 
 CREATE TABLE retries (workflow text NOT NULL, row_key text NOT NULL);
-
--- The builds that somebody has deployed. workers counts the connections of each.
--- An activation needs at least one worker that can do the job.
-CREATE VIEW builds AS
-SELECT fingerprint, fingerprint IN (SELECT fingerprint FROM installed) AS active, coalesce(amount, 0) AS workers
-FROM (SELECT DISTINCT fingerprint FROM deployment) deployed
-LEFT JOIN (SELECT workflow AS fingerprint, amount FROM mirror_heads WHERE kind = 'builds') connected USING (fingerprint);

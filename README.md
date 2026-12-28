@@ -31,7 +31,7 @@ Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-a
 | When a decision can retry | Missing supply installs a witness on that partition. | A decision that must wait keeps its proposal and its place in line. The engine tests it again as balances and prices change, and the worker runs again only if something it read changes. A declined hold is tested again until it fits. A declined commit stays final. |
 | How a stock sample retires purchases | A sample may retire a covered prefix and stay unavailable until a later clean read. | [Sampling](packages/runtime/src/mz_workflows_runtime/ddp/program/samples.ddp) discards the entire count if a purchase overlaps. A new count must start after every settlement it retires. The balance disappears while a purchase is in flight. |
 | What numbers fit | SQL uses numeric arithmetic for aggregate balances. | DDIR uses signed 64-bit integers. Keep all intermediate products, sums and time arithmetic in range. |
-| What maintenance removes | The maintainer checkpoints the prefix and retires historical engine rows. | `maintain` only removes superseded output mirror rows. DDIR retains business bindings and guarded source revisions in memory. Ordinary owner versions need no separate index. The delivery log grows separately. |
+| What maintenance removes | The maintainer checkpoints the prefix and retires historical engine rows. | `maintain` removes superseded mirror rows and prunes scheduler history. DDIR retains business bindings and guarded source revisions in memory. Ordinary owner versions need no separate index. The delivery log grows separately. |
 | How workers disconnect | A slot can be reused after a disconnect. | A slot lasts for one worker. Workers can come and go, and [a lost job runs again](#when-code-or-a-worker-fails). Run one uninterrupted runtime. |
 | What SQL readers see | Input and output views share one Materialize timeline. | A [bridge](packages/runtime/src/mz_workflows_runtime/bridge.py) publishes each epoch's changed answers atomically. A SQL query can see newer inputs alongside older workflow answers. |
 
@@ -77,7 +77,15 @@ Java applications start with the [Java guide](sdk-java/README.md), and TypeScrip
 
 The runtime also needs a DDIR server. Outside a checkout, set `MZ_WORKFLOWS_DDIR_SERVER` to its path. Run `scripts/check_wheels.sh` to build every package and check each one in an environment of its own.
 
-Query `mw.workflow_outputs` for live results and `mw.decision_status` for the last completed result and its validity. Read permanent results from `mw.final_outputs`, open reviews from `mw.pending_decisions`, current limits from `mw.pool_balances` and the reason each request waits from `mw.waiting_requests`. Run `uv run mz-workflows maintain` to reclaim superseded mirror rows.
+The [Materialize introspection reference](docs/introspection.md) covers every table and view in `mw`, what writes it and what each row means. Query `mw.workflow_outputs` for live results and `mw.decision_status` for the last completed result and its validity. Read permanent results from `mw.final_outputs`, open reviews from `mw.pending_decisions`, current limits from `mw.pool_balances` and reasons for admission and service waits from `mw.waiting_requests`. Run `uv run mz-workflows maintain` to reclaim superseded mirror rows.
+
+For monitoring and autoscaling, start with [worker capacity and progress](docs/introspection.md#worker-capacity-and-progress). Install in a fresh database. Check freshness and session identity before acting. A missing row is unknown capacity. The [design](docs/plans/2026-12-27-introspection.md) gives a scaling policy and describes further diagnostics.
+
+```sql
+SELECT session, fingerprint, published_through, admitted, busy, free,
+       queued, oldest_wait_ms, isolated_queue
+FROM mw_introspection.capacity;
+```
 
 To learn the SDK, start with `help(mz_workflows)` and `help(mz_workflows.agents)`. The doc comments say when to use each part, what it needs and how it fails. [Tests](tests/sdk/test_docs.py) register and type-check every example in them.
 
@@ -844,7 +852,7 @@ claude = app.model("claude", Claude("claude-opus-5-6", effort="medium", max_toke
 
 Create an `App` with a unique build ID. Change it whenever code or configuration changes, and [switch to the new build](#deploy-new-code) while the runtime goes on. Register each input with a schema-qualified name, a stable non-null text key and a Pydantic model describing the projected columns. Register computes and upstream workflows before their callers, and list them in `uses=`. Give every function typed positional arguments and a return annotation.
 
-Install in a fresh database containing the application views. Installation owns a new `mw` schema. Run one runtime and one worker for that database in separate terminals. Replace `my_app:app` with an importable module and attribute.
+Install in a fresh database containing the application views. Installation owns new `mw`, `mw_introspection` and `mw_internal` schemas. Run one runtime and one worker for that database in separate terminals. Replace `my_app:app` with an importable module and attribute.
 
 ```sh
 uv run mz-workflows-sdk build my_app:app --out app.pb
@@ -865,7 +873,7 @@ Invalidation immediately retracts the current return. For reporting during repai
 
 Duplicate keys block the affected key. A null key blocks the projection. Supply `readiness="schema.coverage"` when empty data could indicate a backfill or outage. That view must contain exactly one row with `ready = true` before the engine can rely on presence or absence. Without this optional check the projection is assumed complete.
 
-To reclaim superseded output mirror rows, run `uv run mz-workflows maintain --limit 128`. Run **one maintainer per installation**. It retires up to that many rows in each batch until none are left. With `enable_repeat_row` enabled, the command writes exact negative copies of the retired rows. Otherwise it deletes them by key and epoch. Only the local setup script changes this system flag. Keep the database for the lifetime of its commitments and seals.
+To reclaim superseded output mirror rows, run `uv run mz-workflows maintain --limit 128`. Run **one maintainer per installation**. It retires mirror rows and [scheduler history](docs/introspection.md#worker-capacity-and-progress) in bounded pages until none are eligible. With `enable_repeat_row` enabled, the command writes exact negative copies of retired mirror rows. Otherwise it deletes them by key and epoch. Scheduler history always uses keyed deletes. Only the local setup script changes this system flag. Keep the database for the lifetime of its commitments and seals.
 
 ### Run several workers in one process
 

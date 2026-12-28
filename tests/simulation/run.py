@@ -21,6 +21,7 @@ once the faults stop
   same end       answers equal those of the final rows, whatever happened on the way
   no silent call every effect is in the history, or an unknown outcome says that it may exist
   balanced       the balance equals what the provider holds
+  introspection  published queues, occupied slots and active workers match the scheduler after each cut
   capacity       replaying booking starts and settlements never overdraws the limit
   no leaks       no job is open, and every healthy worker has a slot
   clean leave    a worker that is asked to leave ends its job first and then goes
@@ -471,6 +472,8 @@ class World:
             *args, emit = args
 
             async def seen(effect):
+                if isinstance(effect, runtime.Publish):
+                    self.line.publication(effect.diagnostics)
                 self.fingerprint.see(effect)
                 await emit(effect)
 
@@ -490,6 +493,16 @@ class World:
 
                 with patch.object(db, "advance", advanced):
                     yield db
+
+        close = Engine.close
+
+        async def closed(engine: Engine, cut: Cut, replies):
+            for name, row in cut.rows:
+                if name == "active" and row.diff > 0:
+                    assert isinstance(row.key, tuple) and isinstance(row.key[0], str)
+                    self.line.build = row.key[0]
+            await close(engine, cut, replies)
+            self.line.check_publication(cut.time)
 
         step, queue, admit = Engine.step, Engine.queue, Engine.admit
 
@@ -538,7 +551,7 @@ class World:
                 FULL=self.schedule.restart / 1000,
             ),
             patch.object(Engine, "__init__", watched),
-            patch.multiple(Engine, step=stepped, queue=queued, admit=admitted, hear=heard),
+            patch.multiple(Engine, close=closed, step=stepped, queue=queued, admit=admitted, hear=heard),
         ):
             async with listener.listen(
                 "sim", workers=self.schedule.slots, timeout=LEASE / 1000, drain=drain, journal=self.journal

@@ -166,4 +166,5 @@ def test_publication_order():
     assert list(output_batches(tails, 200)) == [
         (150, {"live": [first], "standing": [diagnostic]}),
         (180, {"live": [last]}),
+        (200, {}),  # A closed cut can publish progress without application changes.
     ]
