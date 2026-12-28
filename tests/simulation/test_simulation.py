@@ -76,7 +76,7 @@ def test_workload_and_replay(family, tmp_path):
         "accounting": "a metered job",
         "timers": "a deadline passed",
         "graph": "a grouped observation reached a reader",
-        "recovery": "a worker was lost during a run",
+        "recovery": "an evaluation retried after its pause",
         "links": "a worker left on a slow connection",
         "packets": "a worker sent a multi-piece frame",
     }[family]

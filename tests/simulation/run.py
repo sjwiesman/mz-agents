@@ -13,6 +13,7 @@ always
   in order       the job that has waited longest goes to the process that runs the fewest
   alone          a job that was in two dying processes in a row runs alone, and no other job does
   own fault      a job is given up for three losses that were its own, or for one of a process that it had alone
+  retry delay    an evaluation waits out the pause after a loss, even when its inputs change
   connected      a process that reads keeps its connection, however slow that is
 once the faults stop
   progress       every row reaches an answer, a visible failure or an unknown outcome
@@ -170,7 +171,6 @@ class World:
         self.used: Counter[str] = Counter()
         self.untrusted: set[tuple[str, str]] = set()
         self.altered: dict[tuple[int, int], tuple[str, str]] = {}
-        self.due = 0
         self.seals: dict[tuple[str, str], str] = {}
         for fault in schedule.faults:
             self.reach(f"scheduled {fault.action} at {fault.event}")
@@ -357,8 +357,6 @@ class World:
             self.reach(f"a failure was {failure['kind']}")
             # A row can fail in a function of one build and then in another function of the next one.
             cause = (*owner, failure["kind"], failure.get("name"), self.db.active)
-            if failure["kind"] == "lost":
-                self.due = max(self.due, failure["since"] - START + 100_000)
             if self.schedule.clerk and self.retried[cause] < RETRIES:
                 self.retried[cause] += 1
                 self.tasks.append(asyncio.create_task(self.retry(*owner)))
@@ -583,17 +581,17 @@ class World:
             return
         wrong: list[tuple[str, str]] = []
         try:
-            # An edit may repair a parked job without cancelling its 100 s rest.
-            # Keep the bound finite even if the engine emits a new failure forever.
-            limit = asyncio.timeout(None)
-            async with limit:
-                limit.reschedule((begun + PATIENCE) / 1000)
+            # Allow the normal patience after the last retry becomes legal.
+            # Bound the extension even if workers keep dying forever.
+            until = begun
+            async with asyncio.timeout_at((until + PATIENCE) / 1000) as limit:
                 while True:
+                    due = min(begun + 300_000, max(self.line.retry_at.values(), default=0) - START)
+                    if due > until:
+                        until = due
+                        limit.reschedule((until + PATIENCE) / 1000)
                     # A drain on an engine without a worker would wait for one.
                     await drain.wait()
-                    until = min(begun + 300_000, self.due)
-                    if until > begun:
-                        limit.reschedule((until + PATIENCE) / 1000)
                     wrong = self.look()
                     if not wrong and not self.soon():
                         return

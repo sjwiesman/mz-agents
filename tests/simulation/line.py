@@ -27,6 +27,7 @@ output "line_busy" = hosted(id, _) * held(id, job) |- (id, job)
 output "line_started" = assigned | map((id : AssignmentId, (job, _)) -> (id, {NAME}));
 output "line_alone" = alone | map((job, _) -> ({NAME}, ()));
 output "line_needed" = concerned | map((job, _) -> ({NAME}, ()));
+output "line_strikes" = strikes_now | map((o, s : Strike) -> (o, (s.at, s.own, s.deaths)));
 output "line_parked" = (giving_up | map((o, _) -> (o, ()))) + (spent_calls | map((r, _) -> (("", r), ())));
 """
 
@@ -101,11 +102,13 @@ class Line:
         self.alone: set[Job] = set()
         self.runs: dict[tuple[int, int], Run] = {}
         self.losses: dict[Job, Losses] = {}
+        # Earliest legal retry of each outstanding evaluation, in logical milliseconds.
+        self.retry_at: dict[Job, int] = {}
         # Rows that were deleted. If one comes back at once, the dataflow may not have noticed.
         self.deleted: set[Job] = set()
 
     async def follow(self, db: Server):
-        names = ("ready", "slots", "busy", "started", "alone", "needed", "parked")
+        names = ("ready", "slots", "busy", "started", "alone", "needed", "strikes", "parked")
         self.tails = {name: await db.tail(f"line_{name}") for name in names}
 
     def ended(self, id: tuple[int, int], fate: int | None):
@@ -149,6 +152,20 @@ class Line:
         for row in changes.get("needed", ()):
             if row.diff < 0 and row.key not in rows:
                 self.losses.pop(row.key, None)
+        # An input can change before the loss is recorded. The pause still
+        # applies even when there is no failure to publish.
+        for row in sorted(changes.get("strikes", ()), key=lambda row: row.diff):
+            if row.diff < 0:
+                self.retry_at.pop(row.key, None)
+                continue
+            lost_at, own, deaths = row.value
+            if max(own, deaths) >= 3:
+                pause = 100_000
+            elif own + deaths == 1:
+                pause = 1_000
+            else:
+                pause = 10_000
+            self.retry_at[row.key] = lost_at + pause
         if self.waiting.keys() - self.ready:
             self.reach("a job left the line before a worker took it")
         self.waiting = {job: self.waiting.get(job, at) for job in self.ready}
@@ -186,6 +203,11 @@ class Line:
 
     def begin(self, at: int, id: tuple[int, int], job: Job):
         """See who is in the process already, and whether this job may join."""
+        if (due := self.retry_at.get(job)) is not None:
+            if at < due:
+                self.broke("retry delay", f"{job} started at {at} before {due}")
+            else:
+                self.reach("an evaluation retried after its pause")
         process, deaths = self.homes[id[0]], self.losses.get(job, Losses()).deaths
         others = [run for run in self.runs.values() if run.process == process]
         run = self.runs[tuple(id)] = Run(job, process, bool(others))

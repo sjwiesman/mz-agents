@@ -44,7 +44,7 @@ A search saves the original schedule and a diagnostic report for every failure i
 | `accounting` | Run competing jobs under rolling token estimates, measured usage, reusable slots and live prices on windowed credit. Reconstruct admission limits at each start. |
 | `timers` | Move and revoke timers while a required view loses and regains readiness. Check every wakeup against the input history. |
 | `graph` | A frozen price, a loop, grouped versioned observations with expiry and a downstream reader agree with the pinned inputs. |
-| `recovery` | Repair crashing inputs across retry delays with nobody to force retries. |
+| `recovery` | Repair crashing inputs across retry delays with nobody to force retries. Check for early retries and missing wakeups. |
 | `links`, `packets` | Shared slow connections, departures, full buffers and large round trips near 64 KiB and 1 MiB alongside a short quote. |
 
 `pairs` runs a first loss, observes the events that follow it and uses those positions to place the next fault. It includes the single-loss controls. It tries both separate processes and workers sharing one connection.
@@ -76,6 +76,8 @@ The [application](../tests/simulation/shop.py) has a path for each kind of reque
 **Workers come and go.** In about a third of shop schedules up to six more workers join at some time, and some of the workers leave. An equal one always stays, because otherwise the rest of the work would rightly wait forever. The simulator expects a normal close for a departing worker with no injected fault. A [valid evaluation timeout during departure](simulation-findings/README.md#worker-departure-and-evaluation-timeouts) can also trip this check.
 
 **Workers share processes.** In about half of the shop schedules each worker gets up to three others in its process. When one of them kills the process, all of them are lost at the same moment. In some of these schedules the code for one or two orders crashes two or three times, or always, while other orders arrive.
+
+**Recovery timing.** The simulator reads each outstanding evaluation's loss time and counts at the input cut. It calculates the earliest retry using the [protocol](protocol.md#who-is-to-blame) and checks each assignment against that time. A repair can prevent a failure from appearing while the pause still applies. The simulator allows its usual 90 seconds for progress after a retry becomes eligible, with at most five minutes of extra time per run. It returns as soon as the work settles.
 
 **Connections are slow.** Every process has one connection for all of its workers. In about a third of shop schedules it carries only a few bytes in a millisecond and has room for 256. Whoever writes then waits until the other side has read, as at a real socket. Two sides that wait for each other would lose the connection, and the property `connected` notices that. The packet workload also sends long frames. [test_packets.py](../tests/runtime/test_packets.py) checks packet framing directly and [test_connections.py](../tests/runtime/test_connections.py) covers real sockets.
 

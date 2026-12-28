@@ -1,0 +1,56 @@
+{
+ "edits": [
+  {
+   "at": 0,
+   "table": "app.prices",
+   "key": "b",
+   "row": {
+    "cents": -2
+   }
+  },
+  {
+   "at": 0,
+   "table": "app.orders",
+   "key": "b",
+   "row": {
+    "kind": "price",
+    "sku": "b",
+    "units": 1
+   }
+  },
+  {
+   "at": 11409,
+   "table": "app.prices",
+   "key": "b",
+   "row": {
+    "cents": 6
+   }
+  }
+ ],
+ "workers": [
+  {
+   "at": 0,
+   "code": 1,
+   "build": 1,
+   "until": 0,
+   "killed": false,
+   "process": 0
+  }
+ ],
+ "faults": [],
+ "moods": [],
+ "switches": [],
+ "slots": 1,
+ "jitter": 719581476,
+ "restart": 50,
+ "calm": 1000,
+ "clerk": 100,
+ "batch": 128,
+ "tick": 100,
+ "rate": 0,
+ "note": "recovery 2430150",
+ "workload": "recovery",
+ "progress_ms": 0,
+ "fence_ms": 0,
+ "publish_ms": 0
+}

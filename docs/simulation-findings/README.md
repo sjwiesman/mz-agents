@@ -130,3 +130,18 @@ All eight histories in `test_maintenance.py` passed the pin and trim checks. Bot
 ### Combined verification
 
 All 161 tests under `tests/simulation` passed in six local shards, including the publication mutations and journal replays. The SDK campaign runs separately. The samples found no new confirmed framework defect. Real Materialize and network behavior remain outside this campaign.
+
+## Input repair during worker loss
+
+**Resolved simulator timeout.** [CI run 52195168041](https://github.com/sjwiesman/mz-agents/actions/runs/52195168041/job/161403837522) found this in `recovery 2430150`. The price changed at 11,409 ms, before the runtime recorded the third loss at 11,470 ms. The repair prevented a visible failure. The simulator stopped at 102,409 ms even though the next legal retry was at 111,470 ms. The runtime published the correct answer, `6`, at 111,909 ms.
+
+The simulator now derives retry deadlines from loss records even when no failure is published. The recovery sweep observes the crashes of a control run and moves repairs across each one. Mutations shorten the pauses or suppress wakeups to check both failure modes.
+
+Replay the generated workload and the [minimized schedule](repair-during-loss.json) with the release server.
+
+```sh
+uv run --locked python -m tests.simulation.search explore --family recovery --start 2430150 -n 1
+uv run --locked python -m tests.simulation.search replay docs/simulation-findings/repair-during-loss.json
+```
+
+Both schedules passed and their journals replayed identically with one, two and four DDIR threads. All 20 recovery seeds from 2430140 through 2430159 and all 163 simulation tests passed.

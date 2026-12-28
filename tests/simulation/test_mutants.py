@@ -277,6 +277,16 @@ MUTANTS = {
     "give up without a word": Mutant(
         program(("raised_failures + lost_failures", "raised_failures")), POISON, "progress"
     ),
+    "retry evaluations before the pause ends": Mutant(
+        program(("1000, (spent, 100000, 10000)", "100, (spent, 10000, 1000)")),
+        explore(0, "recovery"),
+        "retry delay",
+    ),
+    "never wake a resting evaluation": Mutant(
+        program(("let rested = strikes_now", "let rested = strikes_now | filter((_, _) -> 0)")),
+        explore(0, "recovery"),
+        "progress",
+    ),
     "hide a request that can never be granted": Mutant(
         program((" + undo_failures + stuck_failures | min", " + undo_failures | min")),
         Schedule((order("x", "ship", 2), order("x", "ship", 3, at=500))),

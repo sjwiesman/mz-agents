@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from .clock import execute
+from .clock import execute, now
 from .generate import order, price, refund, stock, trip
 from .run import World, run
 from .schedule import Edit, Fault, Mood, Schedule, Worker
@@ -55,13 +55,34 @@ def test_a_row_that_kills_workers_is_given_up_after_three():
     assert kind == "lost" and 11_000 < at < 13_000
 
 
-def test_a_repaired_row_runs_after_its_pause():
-    """The third loss is just over. The next pause lasts a hundred seconds, so one worker pays at most that often."""
-    repaired = replace(Schedule((price(-2), *ROWS[1:], price(5, at=400))), clerk=0)
-    result, _ = failures(repaired)
-    assert not result.broken
-    assert result.reached["raise in total"] == 1
-    assert result.answers[("fulfil", "x")] == "5"
+def test_repairs_across_worker_losses():
+    """Sweep repairs across each crash, both before and after the runtime learns of it."""
+    plan = Schedule((price(-2), *ROWS[1:]), clerk=0, fence_ms=20, calm=14_000)
+    crashes = []
+
+    async def observe():
+        world = World(plan, None)
+
+        def crash(worker):
+            crashes.append(now())
+            world.network.crash(worker)
+
+        world.provider.crash = crash
+        return await world.run()
+
+    control = execute(observe)
+    assert not control.broken and len(crashes) == 3
+    for attempt, at in enumerate(crashes, 1):
+        for delay in (0, 400):
+            repaired = replace(plan, edits=(*plan.edits, price(5, at=at + delay)))
+            result, seen = failures(repaired)
+            assert not result.broken, (attempt, delay, result.broken)
+            assert result.reached["raise in total"] == attempt
+            assert result.reached["an evaluation retried after its pause"] == attempt
+            assert result.answers[("fulfil", "x")] == "5"
+            assert result.answers[("fulfil", "y")] == "8"
+            if attempt == len(crashes):
+                assert bool(seen) == bool(delay)
 
 
 @pytest.mark.parametrize("how,kind", [("raise", "raised"), ("crash", "lost")])
