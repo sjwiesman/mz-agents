@@ -102,3 +102,7 @@ The simulator trusts its [model of Materialize](../tests/simulation/materialize.
 - **Before a new DDIR server.** Set `MZ_WORKFLOWS_DDIR_SERVER` to the new binary and run the same commands.
 
 The seeds come from the number of the CI run, so no two searches try the same schedules.
+
+## Deployment histories
+
+Run `uv run pytest -q tests/simulation/test_upgrades.py` to exercise deployment and activation against a simulated catalog. Each seed mixes 40 commands with changes in worker availability and open operations. The independent model checks compatibility against all registered builds, including rollback, forced activation and the catalog state after a refusal. Select an individual history with `-k 'history[7]'`.

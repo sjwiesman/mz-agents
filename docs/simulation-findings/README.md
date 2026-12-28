@@ -108,3 +108,7 @@ All 16 schedules passed. Thirteen exercised manual settlement, including three w
 ### Resource accounting (`accounting`)
 
 All 16 schedules passed. The initial checker misread the correction time as the call end in seed 13. The ledger dates usage from the original end. In-flight holds also retain their admission price and cancelled assignments can temporarily hold capacity without a delivery record. The revised model checks measured or estimated postings separately from those holds. No framework failure remained.
+
+### Deployment compatibility
+
+All 32 seeds in `test_upgrades.py` passed (1,280 generated commands). No unsafe switch or catalog mutation on rejection surfaced. The catalog supplies open operations and worker counts directly, so these histories cover the runtime checks independently of SQL execution.
