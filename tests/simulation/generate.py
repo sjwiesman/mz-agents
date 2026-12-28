@@ -377,6 +377,7 @@ FAMILIES = (
     "builds",
     "supplies",
     "settlements",
+    "copies",
 )
 
 
@@ -410,7 +411,7 @@ def isolation(seed: int) -> Schedule:
         pause = rng.randint(100, 300)
         resume = rng.randint(600, 900)
         if case == 4:
-            edits += [Edit(pause, "app.copies", "x", {}), Edit(resume, "app.copies", "x")]
+            edits += [Edit(pause, "app.copies", "app.orders/x", {}), Edit(resume, "app.copies", "app.orders/x")]
         elif case == 5:
             edits += [
                 Edit(pause, "app.coverage", "orders", {"ready": False}),
@@ -744,6 +745,10 @@ def explore(seed: int, family: str | None = None) -> Schedule:
             from . import supplies
 
             edits.extend(supplies.edits(rng))
+        case "copies":
+            from . import copies
+
+            edits.extend(copies.edits(rng))
         case "timers":
             from . import timers
 

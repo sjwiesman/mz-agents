@@ -29,6 +29,7 @@ from mz_workflows_runtime.inputs import Completion
 from mz_workflows_runtime.server import Server, Tail
 
 from .clock import START
+from .copies import twice
 
 if TYPE_CHECKING:
     from .run import World
@@ -123,10 +124,10 @@ def total(demands: Iterable[Demand]) -> Counter[str]:
 
 
 def absent(tables: dict, name: str) -> bool:
-    """Whether nobody supplies this number, such as app.stock.units/a."""
+    """Whether nobody supplies this number, such as app.stock.units/a. Two rows with the key supply none."""
     source, _, key = name.partition("/")
     table, _, field = source.rpartition(".")
-    return not isinstance(tables.get(table, {}).get(key, {}).get(field), int)
+    return twice(tables, table, key) or not isinstance(tables.get(table, {}).get(key, {}).get(field), int)
 
 
 class Proposals:

@@ -225,9 +225,12 @@ CREATE INDEX waiting_idx ON waiting_requests (workflow, row_key);
 --   stuck        the request does not fit what its key has for good, or a hold
 --                that nothing can update. Only another request helps, so a row
 --                in retries does not
+--   ambiguous    several rows of a view have the key that it needs. It goes on
+--                once there is one, and a row in retries does not help
 --
 -- name is the function, observable or action, and args is what it was asked,
--- which is null for the workflow itself. The last answer stays in
+-- which is null for the workflow itself. For ambiguous they are the view and
+-- the key. The last answer stays in
 -- decision_status and is not valid. Holds stay too.
 --
 -- A raised or lost run starts again when a row that it read changes. A row in

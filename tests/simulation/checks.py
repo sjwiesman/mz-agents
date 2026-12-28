@@ -4,6 +4,7 @@ import json
 from collections import Counter
 from typing import TYPE_CHECKING
 
+from . import copies
 from .clock import START
 from .workloads import REVIEW_MS, TTL
 
@@ -188,6 +189,7 @@ def complete(world: "World", blocked: set[str]):
         from . import supplies
 
         supplies.check(world)
+    copies.check(world, blocked)
     if world.schedule.workload == "keys":
         from . import keys
 

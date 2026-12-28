@@ -206,6 +206,7 @@ All three require a separately fenced settlement. Withdrawal after a send cannot
 | An observable has no usable answer, or anything says `Outcome.retryable` | The engine asks again after 1 second and after 10. The third time of one kind parks it |
 | An undo is refused | The hold stays and nothing is sent |
 | A request does not match what its key has for good, or a hold that nothing can update | It waits and `mw.failures` lists it as `stuck`. Only another request helps, so `mw.retries` does not |
+| A view has several rows for a key that something needs | None of them counts. `mw.failures` lists each owner that this stops as `ambiguous`, with the view and the key. It goes on when one row is left, and `mw.retries` does not help. Workflows that read the answer of such an owner wait without a failure of their own |
 
 A worker is **lost** when it or its connection ends before the runtime has let it [leave](#how-a-worker-leaves), when it breaks the protocol or when its time is up. The time counts in the timestamps of Materialize, from the assignment of an evaluation and from the send of a call. It is `--timeout` for an evaluation, and at least 5 seconds more than the declared timeout for a call. The runtime ends a lost worker, and nothing that it still sends counts. A finished reply that contradicts itself also counts as a loss, but its worker stays connected. A worker process that runs on can still finish a provider call, which is why the outcome is unknown.
 

@@ -7,7 +7,7 @@ import pytest
 from pydantic import BaseModel
 
 from examples.sandbox import sandbox
-from mz_workflows import ActionCtx, App, Ctx, EffectFailed
+from mz_workflows import ActionCtx, App, Ctx, EffectFailed, Live
 from tests.ddir.test_providers import setup
 from tests.ddir.test_unknown import Order, until
 
@@ -219,5 +219,71 @@ def test_a_request_that_can_never_be_granted_is_visible(before):
             demo.db.execute("UPDATE app.orders SET zone = 'West' WHERE id = 'A'")
             await until(demo, FAILURES, [])
             await demo.expect(first)
+
+    asyncio.run(run())
+
+
+def test_a_key_with_two_rows_is_a_failure():
+    """The simulator stands in for SQL. Here real views have the second row, and mw.failures is read as SQL."""
+
+    class Rate(BaseModel):
+        zone: str
+        cents: int
+
+    class Hall(BaseModel):
+        hall: str
+        seats: Live
+
+    def tables(db):
+        setup(db)
+        db.execute("CREATE TABLE app.rates (zone text, cents int)")
+        db.execute("INSERT INTO app.rates VALUES ('West', 4), ('East', 5)")
+        db.execute("CREATE TABLE app.halls (hall text, seats int)")
+        db.execute("INSERT INTO app.halls VALUES ('West', 9), ('East', 9), ('East', 9)")
+
+    async def run():
+        app = App("twice")
+        source = app.view("app.orders", "id", Order)
+        rates = app.view("app.rates", "zone", Rate)
+        seats = app.pool("seats", over=app.view("app.halls", "hall", Hall), limit="seats")
+
+        @app.allocation(key="id")
+        def seat(order: Order):
+            yield seats.take(order.zone, 1)
+
+        @app.workflow(over=source, uses=[rates])
+        async def quote(ctx: Ctx, order: Order) -> int:
+            rate = ctx.read(rates, order.zone)
+            return rate.cents if rate else 0
+
+        @app.workflow(over=source, maintain=[seat])
+        async def sit(ctx: Ctx, order: Order) -> str:
+            return (await ctx.maintain(seat, order)).zone
+
+        why = "SELECT workflow, row_key, kind, name, args #>> '{}' FROM failures ORDER BY workflow, row_key"
+        async with sandbox(app, tables) as demo, asyncio.timeout(60):
+            await demo.expect({"quote:A": 4, "sit:A": "West"})
+            demo.db.execute("INSERT INTO app.orders (id, zone) VALUES ('B', 'East')")
+            await until(demo, why, [("sit", "B", "ambiguous", "app.halls", "East")])
+            await demo.expect({"quote:A": 4, "sit:A": "West", "quote:B": 5})
+
+            # An equal second row is one too many as well.
+            demo.db.execute("INSERT INTO app.rates VALUES ('West', 4)")
+            rate = ("quote", "A", "ambiguous", "app.rates", "West")
+            await until(demo, why, [rate, ("sit", "B", "ambiguous", "app.halls", "East")])
+            demo.db.execute("INSERT INTO app.orders (id, zone) VALUES ('B', 'North')")
+            row = ("ambiguous", "app.orders", "B")
+            await until(demo, why, [rate, ("quote", "B", *row), ("sit", "B", *row)])
+            await demo.expect({"quote:A": 4, "sit:A": "West", "quote:B": 5}, invalid=("quote:A", "quote:B"))
+
+            demo.db.execute("DELETE FROM app.orders WHERE zone = 'North'")
+            demo.db.execute("UPDATE app.rates SET cents = 7 WHERE zone = 'West' AND cents = 4")
+            demo.db.execute("DELETE FROM app.halls WHERE hall = 'East'")
+            demo.db.execute("INSERT INTO app.halls VALUES ('East', 9)")
+            await until(demo, why, [rate])
+            demo.db.execute("DELETE FROM app.rates WHERE zone = 'West'")
+            demo.db.execute("INSERT INTO app.rates VALUES ('West', 8)")
+            await until(demo, why, [])
+            await demo.expect({"quote:A": 8, "sit:A": "West", "quote:B": 5, "sit:B": "East"})
 
     asyncio.run(run())

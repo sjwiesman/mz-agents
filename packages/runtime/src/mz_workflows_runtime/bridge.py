@@ -116,7 +116,11 @@ def mirror_rows(epoch: int, changes: dict[str, list[Update]]) -> list[tuple]:
             elif kind == "waiting":
                 encoded = json.dumps(Waiting(*checked(WAITING, row_value))._asdict())
             elif kind == "failures":
-                encoded = json.dumps(Failure(*checked(FAILURE, row_value))._asdict())
+                failure = Failure(*checked(FAILURE, row_value))
+                if failure.kind == "ambiguous":
+                    # The key of a row is plain text. The arguments of the other kinds are JSON already.
+                    failure = failure._replace(args=json.dumps(failure.args))
+                encoded = json.dumps(failure._asdict())
             else:
                 encoded = row_value
         records.append((kind, workflow, key, epoch, encoded, *binding, balance))
