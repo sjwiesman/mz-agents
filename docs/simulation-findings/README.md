@@ -60,6 +60,22 @@ Repeat the three-step search from the repository root after building the server.
 uv run --locked python -m tests.simulation.search explore --family tour --start 1 -n 96 --shrink-seconds 0
 ```
 
+## Changed messages, wrong digests and missing numbers
+
+CI run 247 and nightly run 4 reported 18 schedules, which the search reduced to 19 smaller ones. The [plan](../plans/2026-12-27-simulation-failures.md) has the diagnosis. The runtime had one defect and the simulator had four.
+
+| Finding | Classification and evidence |
+| --- | --- |
+| Two pools whose keys differ in U+0000 and U+FFFD had one public balance. | **Runtime defect.** The bridge replaced U+0000 before publication. Both [rule validators](../contracts.md#keys) refuse it now, also from a worker that does not. The `keys` family compares every publication with the ledger. |
+| A claim or a hold with a changed key, amount or list of takes broke `balanced`. | Checker error. The runtime charged what the message asked for. The simulator expected one seat per claim. It now [derives each balance](../simulation.md#properties) from the accepted rules. |
+| A changed first hello broke `no leaks`, or `right then` after a rollback. | Checker error. The digest that comes first counts for the session, and the simulator assumed that of a healthy worker. It now models admission and compares answers with the code that really ran. |
+| Two reduced schedules had holds that waited forever. | Checker and reduction error. The reduction had dropped the row with the limit of the pool, which is another cause than the original one. A smaller schedule has to keep the unusual events of the original. |
+| One nightly shard never saw a person withdraw a settlement. | Missing coverage. The `settlements` family reaches it in 12 to 16 of about 31 runs in each of seven windows of 2,965 schedules. |
+
+After the changes all 37 schedules pass with their original event still present, and so do the controls without the changed messages. The provider calls of the 18 originals are the same as in the CI reports. So are the published versions, except for line numbers in failures. In three runs the last answer has the same value but settles 16 to 30 ms earlier or later.
+
+The search then ran with fresh seeds and with the ranges that had failed. No property broke in 2,965 random schedules from seed 61000000, 3,200 from seed 2470000, every single fault, all 1,232 switches of builds and 320 healthy controls.
+
 ## Other observations
 
 | Observation | Classification and evidence |
