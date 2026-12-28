@@ -354,6 +354,8 @@ class Watch:
         # From then on nobody can wait for the rows of these answers.
         self.kept: dict[tuple[str, int], int] = {}
         self.waiting: dict[tuple[str, str], int] = {}
+        # When the latest run of an owner began.
+        self.began: dict[tuple[str, str], int] = {}
         # When something became final, by its owner or its key.
         self.final: dict[tuple[str, str], int] = {}
 
@@ -385,6 +387,7 @@ class Watch:
                     self.waiting[owner] = at
                 else:
                     self.waiting.pop(owner, None)
+            self.began |= dict.fromkeys(started, at)
 
     def seal(self, at: int, row):
         """An answer is frozen only at a moment at which the workflow can come that far, and with what it says then."""
@@ -423,6 +426,12 @@ class Watch:
             return True
         _, tables, build = self.world.at(since)
         first = evidence(tables, build)
+        # A wait comes back when a build or a row does. A run that began in between can still end, and what it
+        # saw is out of date by then. That takes the place of what the wait was based on.
+        if owner in self.began:
+            _, tables, build = self.world.at(self.began[owner])
+            if evidence(tables, build) != evidence(*self.world.at(at)[1:]):
+                return True
         return any(evidence(tables, build) != first for stamp, tables, build in self.world.past if since < stamp <= at)
 
 
