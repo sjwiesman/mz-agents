@@ -1,0 +1,14 @@
+name: Use the release SDK core
+description: Install the shared Linux library and Wasm module from this run
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: sdk-core-linux
+        path: sdk-core/target
+    - shell: bash
+      run: |
+        test -s sdk-core/target/release/libmz_sdk_ffi.so
+        test -s sdk-core/target/wasm32-unknown-unknown/release/mz_sdk_ffi.wasm
+        echo "MZ_SDK_PREBUILT=1" >> "$GITHUB_ENV"

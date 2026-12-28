@@ -25,7 +25,9 @@ scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
 # The expected outputs come from the optimized library without a sanitizer.
-cargo build --manifest-path sdk-core/Cargo.toml --locked --release -p mz-sdk-ffi
+if [[ ${MZ_SDK_PREBUILT:-0} != 1 ]]; then
+    cargo build --manifest-path sdk-core/Cargo.toml --locked --release -p mz-sdk-ffi
+fi
 PYTHONPATH=. uv run --locked python sdk-core/tests/test_resilience.py "$scratch/corpus.bin"
 
 # With an explicit target, the flags do not reach build scripts and procedural macros.

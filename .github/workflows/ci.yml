@@ -18,8 +18,29 @@ jobs:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/build-ddir
 
+  build-sdk-core:
+    name: Build the Linux and WebAssembly SDK libraries
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - working-directory: sdk-core
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo build --locked --release -p mz-sdk-ffi
+          cargo build --locked --release -p mz-sdk-ffi --target wasm32-unknown-unknown
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-core-linux
+          path: |
+            sdk-core/target/release/libmz_sdk_ffi.so
+            sdk-core/target/wasm32-unknown-unknown/release/mz_sdk_ffi.wasm
+          if-no-files-found: error
+          overwrite: true
+
   sdk-core:
     name: Native and import-free WebAssembly
+    needs: build-sdk-core
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -30,10 +51,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Build and replay native and import-free Wasm sessions
-        run: |
-          rustup target add wasm32-unknown-unknown
-          MZ_SDK_CYCLES=100000 bash scripts/check_sdk_core.sh
+      - uses: ./.github/actions/use-sdk-core
+      - name: Test the core and replay native and import-free Wasm sessions
+        run: MZ_SDK_CYCLES=100000 bash scripts/check_sdk_core.sh
       - name: Check the standalone C binding and fixture generation
         run: |
           uv run --locked python sdk-core/example-c/generate.py
@@ -41,6 +61,7 @@ jobs:
           CFLAGS="-g -fsanitize=address,undefined -fno-omit-frame-pointer" sh sdk-core/example-c/test.sh
   sdk-sanitizers:
     name: Native SDK memory safety
+    needs: build-sdk-core
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -49,10 +70,11 @@ jobs:
         with:
           python-version: '3.13'
       - run: rustup toolchain install nightly-2026-09-02 --profile minimal
+      - uses: ./.github/actions/use-sdk-core
       - run: bash scripts/check_sdk_sanitizers.sh
   sdk:
     name: Java, Python and TypeScript workers
-    needs: build-ddir
+    needs: [build-ddir, build-sdk-core]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -69,8 +91,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Build the shared library and Python extension
-        run: uv run --locked cargo build --manifest-path sdk-core/Cargo.toml --locked --release --workspace
+      - uses: ./.github/actions/use-sdk-core
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -93,8 +114,6 @@ jobs:
           uv run --locked python -m tests.conformance.embedded.providers
           uv run --locked python -m tests.conformance.embedded.live_providers
           uv run --locked python -m tests.conformance.embedded.agent_workflow
-          rustup target add wasm32-unknown-unknown
-          cargo build --manifest-path sdk-core/Cargo.toml --locked --release --target wasm32-unknown-unknown
           JAVA_RELEASE=27 MZ_PLAN_HOSTS=1 uv run --locked pytest -q sdk-core/tests/test_plans.py sdk-core/tests/test_values.py
       - name: Test the TypeScript package and mix its workers with Java and Python
         run: |
@@ -120,11 +139,12 @@ jobs:
           uv run --locked python -m tests.conformance.embedded.agent_workflow
       - name: Verify benchmark workloads and frame counts
         run: |
-          bash sdk-core/bench/test.sh --jobs 200 --warmup 100 --rounds 1
+          uv run --locked bash sdk-core/bench/test.sh --jobs 200 --warmup 100 --rounds 1
           uv run --locked python -m tests.conformance.embedded.bench --sessions 1 2 --jobs 20 --replays 4 --repeat 1
 
   sdk-release:
     name: Packaged SDKs on ${{ matrix.os }}
+    needs: build-sdk-core
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -143,11 +163,15 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.9.4'
+      - uses: ./.github/actions/use-sdk-core
+        if: runner.os == 'Linux'
+      - name: Build the macOS SDK library
+        if: runner.os == 'macOS'
+        run: cargo build --manifest-path sdk-core/Cargo.toml --locked --release -p mz-sdk-ffi
       - name: Install the wheels and run both Java consumers against them
         run: |
           export PYTHON_CONSUMER="$RUNNER_TEMP/consumer"
           SDK_PYTHONS="3.13 3.14 3.15" bash scripts/check_wheels.sh
-          cargo build --manifest-path sdk-core/Cargo.toml --locked --release -p mz-sdk-ffi
           sh sdk-core/example-c/test.sh
           bash sdk-java/release.sh
           for consumer in maven gradle; do

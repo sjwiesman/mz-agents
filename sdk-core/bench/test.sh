@@ -2,7 +2,7 @@
 # Build the release libraries and the clients, then measure every binding on the same jobs.
 #   sdk-core/bench/test.sh [--sizes 1024 65536] [--warmup N] [--jobs N] [--rounds N] [--json FILE]
 #   JAVA_HOME   a JDK 27. Otherwise the one on the PATH
-# It also needs Maven and protoc, for sdk-java/build.sh.
+# It also needs Maven for sdk-java/build.sh.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
@@ -15,7 +15,11 @@ if [[ ! "$version" =~ ^javac\ 27([.-]|$) ]]; then
 fi
 
 manifest="$root/sdk-core/Cargo.toml"
-cargo build --quiet --locked --release --manifest-path "$manifest" --workspace
+if [[ ${MZ_SDK_PREBUILT:-0} == 1 ]]; then
+    cargo build --quiet --locked --release --manifest-path "$manifest" -p mz-workflows-host
+else
+    cargo build --quiet --locked --release --manifest-path "$manifest" --workspace
+fi
 cargo build --quiet --locked --release --manifest-path "$manifest" -p mz-sdk-core --example replay
 
 built="$(bash "$root/sdk-java/build.sh")"
