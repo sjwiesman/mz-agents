@@ -59,10 +59,10 @@ def test_duplicate_finish_does_not_double_publish():
 
 def example():
     rows = [
-        ("link", "", (0, "1", 0)),
+        ("link", "", (0, "1", 0, 0)),
         ("read", "1", (0, "prices", "West", "4", 0)),
         ("end", "1", (("price", '["West"]'), NodeInput("4", 0, 0), 1, 0)),
-        ("link", "", (1, "1", 0)),
+        ("link", "", (1, "1", 0, 0)),
         ("end", "", (("quote", ""), NodeInput("8", 0, 0), 2, 0)),
     ]
     return [(name, Update((1, 10), (i, h, v))) for i, (name, h, v) in enumerate(rows, 1)]
@@ -120,17 +120,17 @@ def test_bad_stream(damage):
             case "hole":
                 rows.pop(1)
             case "cycle":
-                rows[0] = ("link", Update((1, 10), (1, "", (0, "", 0))))
+                rows[0] = ("link", Update((1, 10), (1, "", (0, "", 0, 0))))
             case "orphan":
                 rows.append(("end", Update((1, 10), (6, "x", (("unused", "[]"), NodeInput("1", 0, 0), 0, 0)))))
             case "wrong root":
                 rows[-1] = ("end", Update((1, 10), (5, "", (("other", ""), NodeInput("8", 0, 0), 2, 0))))
             case "forged":
-                rows[3] = ("link", Update((1, 10), (4, "", (1, "fake", 0))))
+                rows[3] = ("link", Update((1, 10), (4, "", (1, "fake", 0, 0))))
             case "read":
                 rows[3] = ("reread", Update((1, 10), (4, "", (1, 0))))
             case "conflict":
-                rows[3] = ("link", Update((1, 10), (4, "", (1, "2", 1))))
+                rows[3] = ("link", Update((1, 10), (4, "", (1, "2", 1, 0))))
                 rows.insert(4, ("end", Update((1, 10), (5, "2", (("price", '["West"]'), NodeInput("5", 0, 0), 0, 0)))))
                 rows[-1] = ("end", Update((1, 10), (6, "", (("quote", ""), NodeInput("8", 0, 0), 2, 0))))
         async with server(PROBE, INPUTS) as db:

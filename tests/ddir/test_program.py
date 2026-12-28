@@ -162,8 +162,8 @@ def test_read_and_result_variants():
     asyncio.run(check())
 
 
-def test_first_receipt_use_and_last_step():
-    """Only the first use can break a proof. Only the last call can seal."""
+def test_first_receipt_use_and_freezing_call():
+    """Only the first use can break a proof. Only a call that freezes can seal."""
     probe = (
         PROGRAM
         + """
@@ -179,7 +179,6 @@ output "frozen" = calls(t, (_, Edge { position, seal = 1, .. })) |- (t, position
             rows = [
                 ("capabilities", Update((0, "hold"), (0, -1))),
                 *pulse("intents", 1, (q, Intent(2, "r", req, 0, "")), 1),
-                *pulse("step_requests", (1, q), (), 1),
             ]
             for pos in [8, 4]:
                 rows.extend(pulse("receipt_uses", (1, q, 2), (pos, "op"), 1))
@@ -191,7 +190,7 @@ output "frozen" = calls(t, (_, Edge { position, seal = 1, .. })) |- (t, position
                         1,
                     )
                 )
-                rows.extend(pulse("calls", 1, (q, (pos + 1, str(pos))), 1))
+                rows.extend(pulse("calls", 1, (q, (pos + 1, str(pos), int(pos == 8))), 1))
             await db.advance(rows)
             assert await db.peek("used", 1) == [Update(1, (4, "op"))]
             assert await db.peek("frozen", 1) == [Update(1, 9)]

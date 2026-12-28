@@ -7,12 +7,13 @@ type Occurrence = (Ticket, Text);
 
 -- A call can finish with a result or suspend while it waits for data.
 -- EndSite gives its question and the number of positions used. A link
--- names a child and the first position that cited that child.
+-- names a child and the first position that cited that child. freeze is 1
+-- if the caller wants to keep that answer, even if the child has none yet.
 struct NodeInput = { result: Text, deadline: Millis, gap: int, failure: Text, missing: int };
 -- The failure says what the code raised, and is empty otherwise. The step is 1 if the call waits for its last child to be frozen, and 2 if it
 -- stops because an outcome it read is unknown.
 struct EndSite = { question: Question, node: NodeInput, size: int, step: int };
-struct LinkSite = { position: int, child: Text, first: int };
+struct LinkSite = { position: int, child: Text, first: int, freeze: int };
 
 -- A wait groups requests whose answers must arrive together. A declaration
 -- describes a request, and an intent adds its position and expected result.

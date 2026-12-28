@@ -141,7 +141,11 @@ output "waiting" = why_waiting | join(request_names, (p, (why, who)) -> (p, (why
 -- acme is still on record, and nothing in it is out of date. Nobody asks for it
 -- any more, though. Only the walk of graph.ddp can tell. It starts at the
 -- current drivers and goes no further than the first site that has to change.
--- actionable in providers.ddp has the valid calls on that path.
+-- actionable has the valid call at its end.
+--
+-- Two pages can share a record by mistake. Once one of them has decided, the
+-- other never runs again, so it waits for nothing. eligible of admission.ddp
+-- drops it in the same cut.
 --
 -- A call can also need a decision. Readers see one in the cut after it becomes
 -- final, but the mirror shows it at once. still_missing drops the calls that wait
@@ -149,7 +153,8 @@ output "waiting" = why_waiting | join(request_names, (p, (why, who)) -> (p, (why
 let needs_row = graph | filter((_, node : Node) -> (node.missing, 0) gt)
     | map((n, node : Node) -> ((n, (node.missing, 1) sub), ()));
 let absent_rows = current_reads | map((n, read : Read) -> ((n, read.position), (read.source, read.key)));
-let unmet = absent_rows((n, p), row) * needs_row((n, p), _) * actionable(n, _) |- (row, n);
+let unmet = absent_rows(((o, q), p), row) * needs_row(((o, q), p), _) * actionable((o, q), _) * ?eligible(o, _)
+    |- (row, (o, q));
 let decided_now = bindings_now | filter((_, d : Decision) -> (d.status, () inject Pending) ne)
     | map(((fn, k), _) -> (fn, k)) | join(names, (_, (k, name)) -> ((name, k), ()));
 let still_missing = unmet - (unmet(row, n) * decided_now(row, _) |- (row, n));
@@ -159,8 +164,8 @@ output "missing_rows" = still_missing | map((row, n) -> (n, row)) | join(recorde
             (o, q.fn, q.args, source, key, since)));
 
 -- Place in the program
---   nodes, graph                    supply the calls that need a missing row
---   providers                       says which of them somebody still asks for
+--   nodes                           supplies the calls that need a missing row
+--   graph, admission                say which of them somebody still asks for
 --   ledger                          supplies the verdicts, rules and places
 --   admission, allocations, calls   name each request and its owner
 --   pump                            publishes the rows with the balances

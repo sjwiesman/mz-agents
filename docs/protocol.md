@@ -159,7 +159,7 @@ The worker's `batch_size` limits how many calls one invocation executes, indepen
 
 A blocked row, a required row that is missing, suspended child, missing wait group, future deadline, step, gap or pause can suspend a call. A pause (`End.paused`) means that the call read an unknown outcome and stops until it is settled. DDIR rejects a pause in a call that read none.
 
-A call that needs a row and finds none ends with `End.missing`. The core decides this from an ordinary fetch or reread, so the runtime learns of it only at the end. The last fact before the end must be that read, and it must have found nothing. DDIR rejects anything else. The read stays evidence like any other absence, so the call runs again once the row exists. A present JSON `null` is a row. A blocked source ends the call as `suspended` instead. Like every suspension this is no decision: holds stay as they are, and nothing is published or frozen. `mw.missing_rows` lists the rows that calls wait for.
+A call that needs a row and finds none ends with `End.missing`. The core decides this from an ordinary fetch or reread, so the runtime learns of it only at the end. The last fact before the end must be that read, and it must have found nothing. DDIR rejects anything else. The read stays evidence like any other absence, so the call runs again once the row exists. A present JSON `null` is a row. A blocked source ends the call as `suspended` instead. A call that ends this way decides nothing: holds stay as they are, and nothing is published or frozen. Two other suspensions do have such effects. A sleep until a future deadline requests what the workflow has declared so far and lets go of holds that it no longer declares. A step lets DDIR freeze the answer of its child. `mw.missing_rows` lists the rows that calls wait for.
 
 A deadline must be later than the assignment pin. A group requested with `ctx.all` consumes its replies together. A definitive refusal is a terminal answer.
 
@@ -173,7 +173,7 @@ A saga can reverse its own successful forward commits after a refusal. The worke
 
 Observation identity includes the owner, observable, version and canonical arguments. It leaves out the build, so new code can use the answers that are there. The runtime computes this identity as an [ID](contracts.md#identity) in the namespace `observe`. The value is a list of those four texts in that order. Resource identity is an ID in the namespace `resource` of the list of action and key. The worker receives only the callable and arguments for provider execution. DDIR tracks expiry and compares consumed answers.
 
-A step first checks for a seal at the pin. A sealed result resumes the workflow immediately. Otherwise the workflow suspends on the requested child. DDIR seals only a valid step with current authority and schedules the continuation. Ordinary calls remain reactive.
+A step first checks for a seal at the pin. A sealed result resumes the workflow immediately. Otherwise the workflow suspends on the requested child. The relay records with the call that it is a freeze, also when the child has no answer yet. DDIR seals only a valid step that the workflow still reaches, and schedules the continuation. A caller that stopped for a freeze continues as soon as there is a seal, whoever asked for it. Ordinary calls remain reactive.
 
 ## Allocation actions
 

@@ -95,7 +95,7 @@ def decision(world: "World", row: tuple, tables: dict):
                 "atomic page", f"page {driver} at {epoch - START} bound {sorted(members)}, expected {sorted(expected)}"
             )
         world.reach("a page bound")
-    elif workflow in ("settle", "follow"):
+    elif workflow in ("settle", "follow", "crew"):
         from . import needs
 
         needs.decision(world, workflow, key, epoch, json.loads(encoded), tables)

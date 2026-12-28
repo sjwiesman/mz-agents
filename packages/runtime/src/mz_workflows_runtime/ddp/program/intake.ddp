@@ -301,16 +301,14 @@ let wire_final_reads = all_evidence(t, (_, (_, s, k, v, _))) * final_tickets(t, 
 
 -- Keep the child handle on each edge. nodes.ddp can resolve it from a
 -- local answer or a cached reference. Even an earlier equivalent child may
--- be cited. A step marks the caller whose last link needs a seal.
+-- be cited. The last field says whether the caller wants to freeze the answer.
 --
---   wire_calls           3 -> (root, (position 2, h1))
+--   wire_calls           3 -> (root, (position 2, h1, 0))
 --   wire_local_handles   (3, price(West)) -> h1 for an executed child
 --   wire_references      (3, h1) -> Reference for a cache hit instead
---   wire_step_requests   (3, root) -> () if the caller ended on a step
-let wire_calls = linked_sites((t, h), (p, child, _)) * live_sites((t, h), q) |- (t, (q, (p, child)));
+let wire_calls = linked_sites((t, h), (p, child, _, freeze)) * live_sites((t, h), q) |- (t, (q, (p, child, freeze)));
 let wire_local_handles = call_check::local_handles(t, (q, h)) * accepted_stream(t, _) |- ((t, q), h);
 let wire_references = hit_sites((t, h), (child, v)) * live_sites((t, h), _) |- ((t, child), v);
-let wire_step_requests = terminals((t, h), (_, (_, _, _, 1))) * live_sites((t, h), q) |- ((t, q), ());
 
 -- 7. What did a declaration authorize?
 --

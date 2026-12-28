@@ -39,13 +39,12 @@ let wire_branches = input "branches" : (Ticket, (Text, Json));
 
 -- Graph tests supply individual answers and read positions. A call cites a
 -- handle. Resolve it either through a cached reference or through the local
--- question-to-handle relation. A step marks the caller separately.
+-- question-to-handle relation. It also says whether the caller freezes the answer.
 let wire_returns = input "returns" : (Ticket, (Question, NodeInput));
 let wire_evidence = input "evidence" : (Ticket, (Question, ReadInput));
 let wire_references = input "references" : ((Ticket, Text), Reference);
 let wire_local_handles = input "local_handles" : ((Ticket, Question), Text);
 let wire_calls = input "calls" : (Ticket, (Question, EdgeInput));
-let wire_step_requests = input "step_requests" : ((Ticket, Question), ());
 
 -- A declaration and a use have different positions. Keep operation IDs on
 -- the uses. Attach acquisition evidence, provider counts and rules to the

@@ -100,8 +100,8 @@ class Materialize:
                 for of, name in self.live:
                     if of == source and isinstance(row.get(name), int):
                         yield "facts", source, key, "", name, row[name], None
-                if source in ("app.pages", "app.lots"):
-                    items, workflow = row["items"], "bundle" if source == "app.pages" else "lot"
+                if workflow := {"app.pages": "bundle", "app.lots": "lot", "app.crews": "crew"}.get(source):
+                    items = row["items"]
                     for position, member in enumerate(items, 1):
                         yield "members", workflow, key, member["id"], None, position, len(items)
                 if isinstance(row.get("outcome"), str):

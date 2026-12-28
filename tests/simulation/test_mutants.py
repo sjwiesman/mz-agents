@@ -14,7 +14,9 @@ from unittest.mock import patch
 
 import pytest
 
+from mz_workflows import Decision
 from mz_workflows.sdk.process import Process
+from mz_workflows.sdk.worker import Lookups
 from mz_workflows_contracts import ContractError, rules
 from mz_workflows_runtime import connections, engine, listener, stream
 from mz_workflows_runtime.inputs import (
@@ -424,6 +426,59 @@ DECIDING = replace(
         Edit(600, "app.terms", "a", {"value": 3}),
     ),
 )
+
+
+def needing(how: str, terms: dict[str, int], *later: Edit) -> Schedule:
+    """One row that needs its terms, and the terms that are there from the start. The others change later."""
+    keys = {"gate": ["x", "z"], "nest": ["x", "y", "z"]}.get(how, ["z"])
+    row = {"how": how, "keys": keys, "units": 7, "revision": 1, "until": 1500}
+    first = (Edit(0, "app.terms", key, {"value": value}) for key, value in terms.items())
+    return replace(
+        LACKING,
+        edits=(
+            Edit(0, "app.coverage", "gate", {"ready": True}),
+            Edit(0, "app.needs", "race", row),
+            *first,
+            *later,
+        ),
+    )
+
+
+def term(at: int, key: str, value: int | None = None) -> Edit:
+    return Edit(at, "app.terms", key, None if value is None else {"value": value})
+
+
+def undecided_needed(rows: Lookups, key: str):
+    """Look up a decision that is not there as if it said None."""
+    return "None" if isinstance(rows._source, Decision) and rows.get(key) is None else REQUIRED(rows, key)
+
+
+REQUIRED = Lookups.__getitem__
+# It asks for a berth and waits for z. Then the call before that goes to sleep.
+SLEEPING = needing("gate", {"x": 2}, term(600, "x", 3))
+# The workflow asks for a seal of z before its call does. z goes away right after the seal.
+CALLER = needing("nest", {"x": 2, "y": 1}, term(600, "y", 10), term(600, "z", 4), term(613, "z"))
+# The call can freeze z again while nobody can read x.
+AUTHORITY = needing(
+    "nest",
+    {"x": 2, "y": 10},
+    term(600, "z", 4),
+    Edit(609, COPIES, "app.terms/x", {}),
+    term(609, "z"),
+    term(650, "z", 4),
+    term(1000, "z", 9),
+    Edit(1000, COPIES, "app.terms/x"),
+)
+# Two pages share a record. The one that cannot decide loses it to the other.
+SHARING = replace(
+    LACKING,
+    edits=(
+        Edit(0, "app.coverage", "gate", {"ready": True}),
+        Edit(0, "app.crews", "c0", {"key": "a", "items": [{"id": "all"}, {"id": "only0"}]}),
+        Edit(0, "app.crews", "c1", {"key": "b", "items": [{"id": "all"}, {"id": "only1"}]}),
+        term(600, "b", 5),
+    ),
+)
 BARE = Schedule((order("x", "hold"), order("y", "hold", sku="b"), stock(3, "b"), stock(3, at=500)))
 UNKNOWN = "output unknown = (unquoted | map((_, i) -> (i, ()))) + blocked | distinct;"
 
@@ -726,7 +781,7 @@ MUTANTS = {
         "needs",
     ),
     "name a row that nobody asks for any more": Mutant(
-        program(("* actionable(n, _) |- (row, n);", "* !invalid(n, _) |- (row, n);")), LACKING, "needs"
+        program(("* actionable((o, q), _) * ?eligible", "* !invalid((o, q), _) * ?eligible")), LACKING, "needs"
     ),
     "let a later sleep release a hold": Mutant(
         program(
@@ -741,8 +796,49 @@ MUTANTS = {
     "wait for the rows of a frozen answer": Mutant(
         program(("let relied_on = current_links - had_seal;", "let relied_on = current_links;")),
         # The row goes away between the seal and the next run of its caller.
-        explore(135, "needs"),
+        CALLER,
         "progress",
+    ),
+    "forget a freeze whose call had no answer yet": Mutant(
+        program(
+            (
+                "(_, edge : Edge) -> (edge.seal, 1) eq);",
+                "(_, edge : Edge) -> ((edge.seal, 1) eq, (edge.expected, () inject Suspended) ne) all);",
+            )
+        ),
+        CALLER,
+        "progress",
+    ),
+    "freeze where the workflow cannot come any more": Mutant(
+        program(("let safe = requests(n, r) * actionable(n, _) |-", "let safe = requests(n, r) * !invalid(n, _) |-")),
+        AUTHORITY,
+        "needs",
+    ),
+    "ask for what comes after a sleep": Mutant(
+        program(("+ (asked_by_now | map(((o, r), req)", "+ (desired | map(((o, r), req)")), SLEEPING, "needs"
+    ),
+    "wait with a page that has lost its record": Mutant(
+        program(("* actionable((o, q), _) * ?eligible(o, _)", "* actionable((o, q), _)")), SHARING, "needs"
+    ),
+    "change a hold for a row that has gone": Mutant(
+        program(("    * actionable((owner, q), _) |- (resource,", "    * reachable((owner, q), _) |- (resource,")),
+        needing("hold", {"z": 3}, term(600, "z", 5), term(604, "z")),
+        "needs",
+    ),
+    "try again while a row is still missing": Mutant(
+        program(
+            (
+                "let awake = timers | delay(",
+                "let restless = graph | filter((_, node : Node) -> (node.missing, 0) gt)\n"
+                "    | join(recorded, (n, (_, at)) -> (n, (at, 500) add));\n"
+                "let awake = timers + restless | delay(",
+            )
+        ),
+        needing("plain", {}, term(1800, "z", 5)),
+        "needs",
+    ),
+    "decide without a decision that is needed": Mutant(
+        patch.object(Lookups, "__getitem__", undecided_needed), DECIDING, "needs"
     ),
     "wait for a decision that readers see": Mutant(
         program(

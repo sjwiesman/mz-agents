@@ -124,7 +124,7 @@ class Stream:
                     ref = fact.repeat
                     if ref.position >= frame.position:
                         raise ProtocolError("forward call")
-                    await self.emit("link", (frame.site(), ref.occurrence, ref.position))
+                    await self.emit("link", (frame.site(), ref.occurrence, ref.position, 0))
                 case "reread":
                     if not 0 < fact.reread <= frame.position:
                         raise ProtocolError("forward read")
@@ -178,7 +178,7 @@ class Stream:
             parent.step = True
         child = str(self.sequence)
         pos = parent.site()
-        await self.emit("link", (pos, child, pos))
+        await self.emit("link", (pos, child, pos, int(request.step)))
         found = pb.Found(reference=pb.Reference(position=pos, occurrence=child))
         if hit is not None:
             assert isinstance(hit, str)

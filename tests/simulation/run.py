@@ -132,6 +132,7 @@ SOMETIMES = frozenset(
         "a request passed once its number was there",
         *(f"a missing row arrived for {how}" for how in needs.WAYS),
         "a holder waited for a missing row",
+        "a page with a needed row decided",
         "refused a worker with another digest",
         "a matching worker followed a refused one",
         "a build with a worker became active again",
@@ -215,7 +216,7 @@ class World:
         self.line = Line(self.result.broke, self.reach)
         self.publication = Publication(self)
         self.proposals = Proposals(self)
-        self.frozen = needs.Seals(self)
+        self.frozen = needs.Watch(self)
         self.builds = Builds(self)
 
     def reach(self, what: str):
