@@ -1,0 +1,16 @@
+name: Build DDIR
+description: Build the release server and planner once for this workflow run
+runs:
+  using: composite
+  steps:
+    # Tests race real deadlines, which the debug server is too slow to meet.
+    - run: scripts/build_ddir.sh --release --with-planner
+      shell: bash
+    - uses: actions/upload-artifact@v4
+      with:
+        name: ddir-linux
+        path: |
+          vendor/differential-dataflow/target/release/ddir_server
+          vendor/differential-dataflow/target/release/ddir-plan
+        if-no-files-found: error
+        overwrite: true

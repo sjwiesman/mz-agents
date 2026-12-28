@@ -1,0 +1,14 @@
+name: Use DDIR
+description: Install the DDIR binaries built by this workflow run
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: ddir-linux
+        path: ${{ runner.temp }}/ddir
+    - shell: bash
+      run: |
+        # Artifact downloads lose executable permissions. The planner tests look beside the server.
+        chmod +x "$RUNNER_TEMP/ddir/ddir_server" "$RUNNER_TEMP/ddir/ddir-plan"
+        echo "MZ_WORKFLOWS_DDIR_SERVER=$RUNNER_TEMP/ddir/ddir_server" >> "$GITHUB_ENV"

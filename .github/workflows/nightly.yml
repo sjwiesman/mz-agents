@@ -12,8 +12,21 @@ on:
 permissions:
   contents: read
 jobs:
+  build-ddir:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        id: source
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'ddir-runtime' || github.sha }}
+      - uses: ./.github/actions/build-ddir
+
   search:
     name: ${{ matrix.name }}
+    needs: build-ddir
     runs-on: ubuntu-latest
     timeout-minutes: 150
     strategy:
@@ -28,13 +41,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'schedule' && 'ddir-runtime' || github.ref }}
+          ref: ${{ needs.build-ddir.outputs.commit }}
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: '3.13'
-      - name: Build DDIR
-        shell: bash
-        run: scripts/build_ddir.sh --release | sed -n 's/^export //p' >> "$GITHUB_ENV"
+      - uses: ./.github/actions/use-ddir
       - name: Search
         run: |
           start=$(((GITHUB_RUN_NUMBER * 10 + ${{ matrix.shard || 0 }}) * 1000000))

@@ -11,6 +11,13 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 jobs:
+  build-ddir:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/build-ddir
+
   sdk-core:
     name: Native and import-free WebAssembly
     runs-on: ubuntu-latest
@@ -45,6 +52,7 @@ jobs:
       - run: bash scripts/check_sdk_sanitizers.sh
   sdk:
     name: Java, Python and TypeScript workers
+    needs: build-ddir
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -71,13 +79,13 @@ jobs:
         run: |
           JAVA_RELEASE=27 bash sdk-java/test.sh
           uv run --locked python sdk-java/test/check_export.py sdk-java/build/tests/shipping.pb < sdk-java/build/tests/shipping.json
+      - uses: ./.github/actions/use-ddir
       - name: Check Python and Java workers against Materialize and DDIR
         run: |
           MZ_TEST_EXPANDED_PATH="$RUNNER_TEMP/expanded.pb" uv run --locked pytest -q sdk-core/python/tests
           cmp "$RUNNER_TEMP/expanded.pb" sdk-java/build/tests/expanded.pb
           uv run --locked mz-workflows-sdk build examples.workflows.shipping.app --out "$RUNNER_TEMP/shipping.pb"
           cmp "$RUNNER_TEMP/shipping.pb" sdk-java/build/tests/shipping.pb
-          eval "$(bash scripts/build_ddir.sh --release)"
           uv run --locked python -m tests.conformance.embedded.check python java
           uv run --locked python -m tests.conformance.embedded.mixed sdk-java/build/tests/shipping.pb
           uv run --locked python -m tests.conformance.embedded.paired
@@ -94,20 +102,17 @@ jobs:
           npm test --prefix sdk-typescript
           node sdk-typescript/build/examples/shipping.js "$RUNNER_TEMP/wasm.pb"
           cmp "$RUNNER_TEMP/wasm.pb" sdk-java/build/tests/shipping.pb
-          eval "$(bash scripts/build_ddir.sh --release)"
           bash sdk-typescript/consumer/check.sh
           uv run --locked python -m tests.conformance.embedded.check wasm
           uv run --locked python -m tests.conformance.embedded.mixed --workers java wasm sdk-java/build/tests/shipping.pb
           uv run --locked python -m tests.conformance.embedded.mixed --workers python wasm sdk-java/build/tests/shipping.pb
       - name: Kill and freeze workers in every language
         run: |
-          eval "$(bash scripts/build_ddir.sh --release)"
           uv run --locked python -m tests.conformance.embedded.faults sdk-java/build/tests/shipping.pb
       - name: Share plans, providers and agents across TypeScript and Python
         env:
           MZ_SECOND_SDK: typescript
         run: |
-          eval "$(bash scripts/build_ddir.sh --release)"
           uv run --locked python -m tests.conformance.embedded.paired
           uv run --locked python -m tests.conformance.embedded.providers
           uv run --locked python -m tests.conformance.embedded.live_plans
@@ -150,20 +155,17 @@ jobs:
           done
 
   ddir:
+    needs: build-ddir
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      # Tests race real deadlines, which the debug server is too slow to meet.
-      - name: Build DDIR
-        shell: bash
-        run: scripts/build_ddir.sh --release | sed -n 's/^export //p' >> "$GITHUB_ENV"
+      - uses: ./.github/actions/use-ddir
       - run: cargo test --locked --manifest-path vendor/differential-dataflow/Cargo.toml -p ddir-server
 
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: '3.13'
-      - run: cargo build --release --locked --manifest-path vendor/differential-dataflow/Cargo.toml -p interactive --bin ddir-plan
       # These need no Materialize. The workflows job runs the engine tests that do.
       - name: Check the engine one file at a time
         run: |
@@ -176,6 +178,7 @@ jobs:
 
   simulation:
     name: Simulated faults
+    needs: build-ddir
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -183,9 +186,7 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: '3.13'
-      - name: Build DDIR
-        shell: bash
-        run: scripts/build_ddir.sh --release | sed -n 's/^export //p' >> "$GITHUB_ENV"
+      - uses: ./.github/actions/use-ddir
       - run: uv run --locked pytest -q tests/simulation
       # Every push tries other schedules. A failure prints the smallest one, and its seed makes it again.
       - name: Search for new failures
@@ -226,6 +227,7 @@ jobs:
           if-no-files-found: ignore
 
   workflows:
+    needs: build-ddir
     runs-on: ubuntu-latest
     timeout-minutes: 45
     services:
@@ -261,10 +263,7 @@ jobs:
             sleep 1
           done
           exit 1
-      # Tests race real deadlines, which the debug server is too slow to meet.
-      - name: Build DDIR
-        shell: bash
-        run: scripts/build_ddir.sh --release | sed -n 's/^export //p' >> "$GITHUB_ENV"
+      - uses: ./.github/actions/use-ddir
       - name: Check a worker without an SDK against the installed runtime
         run: bash scripts/check_standalone.sh
       - name: Check fallback mirror maintenance
