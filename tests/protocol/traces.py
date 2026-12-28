@@ -35,7 +35,7 @@ rates = app.view("app.rates", "zone", Rate)
 
 @app.compute(uses=[rates])
 async def price(ctx: Ctx, zone: str) -> int:
-    rate = ctx.read(rates, zone)
+    rate = ctx.rows(rates).get(zone)
     return rate.price if rate else 0
 
 

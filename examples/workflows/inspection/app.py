@@ -36,7 +36,7 @@ async def remove(receipt: str) -> None:
 @app.loop(uses=[readings], maintain=[flag])
 async def inspect(ctx: Ctx, i: int, state: Progress, batch: str) -> Iteration[Progress]:
     key = f"{batch}/{i}"
-    sample = ctx.read(readings, key)
+    sample = ctx.rows(readings).get(key)
     if sample is None:
         return Stop(state)
     if sample.failed and state.previous_failed:

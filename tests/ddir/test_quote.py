@@ -33,7 +33,7 @@ def quotes(calls: list):
 
     @app.workflow(over=orders, uses=[rates])
     async def quote(ctx: Ctx, order: Order) -> int:
-        rate = ctx.read(rates, order.zone)
+        rate = ctx.rows(rates).get(order.zone)
         calls.append((order.zone, rate.price if rate else None, ctx.read_at))
         return order.boxes * rate.price if rate else 0
 

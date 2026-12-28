@@ -62,7 +62,7 @@ async def reinstate(hold: Suspension) -> None:
 
 @app.workflow(over=unpaid, uses=[policy], commit=[send_reminder], maintain=[suspend])
 async def dun(ctx: Ctx, invoice: Invoice) -> str:
-    schedule = ctx.read(policy, "default")
+    schedule = ctx.rows(policy).get("default")
     if schedule is None:
         return "no policy"
     # The reminder number stays the same when finance moves its deadline.

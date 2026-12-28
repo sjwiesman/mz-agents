@@ -109,7 +109,7 @@ from mz_workflows.sdk.clients import per_worker
 from mz_workflows.sdk.loops import Continue, Iteration, Loop, Stop
 from mz_workflows.sdk.policy import Measured, Observable, ObservationFailed, Place, Retryable
 from mz_workflows.sdk.rules import Counter, Pool, require, wait_for
-from mz_workflows.sdk.worker import Ctx, EffectHandle, Proposal, ReadCtx, Review
+from mz_workflows.sdk.worker import Ctx, EffectHandle, Proposal, ReadCtx, Review, Rows
 
 __all__ = [
     "Action",
@@ -138,6 +138,7 @@ __all__ = [
     "ReadCtx",
     "Retryable",
     "Review",
+    "Rows",
     "Saga",
     "Stop",
     "Succeeded",

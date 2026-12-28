@@ -33,7 +33,7 @@ ran = []
 
 @app.loop(uses=[cells])
 async def climb(ctx: Ctx, i: int, state: int, inputs: str) -> Iteration[int]:
-    cell = ctx.read(cells, str(i))
+    cell = ctx.rows(cells).get(str(i))
     ran.append((i, state, cell and cell.price))
     if cell is None:
         return Stop(state)

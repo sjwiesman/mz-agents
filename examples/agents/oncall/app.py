@@ -77,7 +77,7 @@ async def page(target: Page) -> str:
 @app.tool(uses=[deploys])
 def latest_deploy(ctx: ReadCtx, case: Alert) -> Deploy | None:
     """Look up what was last deployed to this host, and when."""
-    return ctx.read(deploys, case.host)
+    return ctx.rows(deploys).get(case.host)
 
 
 @app.tool(maintain=[permit, drain])

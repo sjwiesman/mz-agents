@@ -71,6 +71,10 @@ def extend(app: App, provider: Provider, build: int):
             from . import copies
 
             copies.register(app)
+        case "needs":
+            from . import needs
+
+            needs.register(app, provider)
         case "supplies":
             from . import supplies
 
@@ -167,13 +171,13 @@ def baskets(app: App, provider: Provider, build: int):
 
     @app.compute(uses=[prices])
     async def initial(ctx: Ctx, sku: str) -> int:
-        row = ctx.read(prices, sku)
+        row = ctx.rows(prices).get(sku)
         return row.cents if row else 0
 
     @app.workflow(over=carts, uses=[add, weight, initial, prices])
     async def basket(ctx: Ctx, cart: Cart) -> str:
         frozen = await ctx.freeze(initial, cart.items[0])
-        amounts = [row.cents if (row := ctx.read(prices, sku)) else 0 for sku in cart.items]
+        amounts = [row.cents if (row := ctx.rows(prices).get(sku)) else 0 for sku in cart.items]
         total = await ctx.loop(add, init=0, inputs=amounts)
         group = [ctx.call(weight, sku) for sku in cart.items]
         weights = await ctx.all(*group)
@@ -181,7 +185,7 @@ def baskets(app: App, provider: Provider, build: int):
 
     @app.workflow(over=carts, uses=[basket])
     async def report(ctx: Ctx, cart: Cart) -> str:
-        value = ctx.read(basket, cart.id)
+        value = ctx.rows(basket).get(cart.id)
         assert value is not None
         return value
 

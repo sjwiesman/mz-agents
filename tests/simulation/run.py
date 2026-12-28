@@ -18,6 +18,7 @@ always
   connected      a process that reads keeps its connection, however slow that is
   admitted       a worker gets a slot exactly if its build is deployed, its digest fits and there is room
   waits          a request that waits names what it lacks, and passes only once that is there
+  needs          whoever needs a missing row waits, lets go of nothing, freezes nothing and names it
   explained      the balances, grants and refusals follow from the proposals that the runtime accepted
   published      each commit has exactly the keys, amounts and operations of the ledger at its epoch
 once the faults stop
@@ -129,6 +130,8 @@ SOMETIMES = frozenset(
         "a refusal by a person met a repeat",
         "a refusal by a person stood",
         "a request passed once its number was there",
+        *(f"a missing row arrived for {how}" for how in ("plain", "call", "freeze", "loop", "hold", "keep")),
+        "a holder waited for a missing row",
         "refused a worker with another digest",
         "a matching worker followed a refused one",
         "a build with a worker became active again",
@@ -203,6 +206,8 @@ class World:
         self.seals: dict[tuple[str, str], str] = {}
         # When each ambiguity in mw.failures began, by its public key.
         self.since: dict[tuple[str, str], int] = {}
+        # The revisions that waited for a row, in the workload with rows that somebody needs.
+        self.lacked: set[tuple[str, int]] = set()
         for fault in schedule.faults:
             self.reach(f"scheduled {fault.action} at {fault.event}")
         self.engine: Engine
@@ -283,6 +288,10 @@ class World:
     def judge(self):
         """Compare each new answer with the rows and the build at its epoch."""
         new, self.judged = self.db.versions[self.judged :], len(self.db.versions)
+        if new and self.schedule.workload == "needs":
+            from . import needs
+
+            needs.follow(self, max(row[3] for row in self.db.heads.values()))
         for row in new:
             kind, workflow, key, epoch, encoded, *rest = row
             _, tables, active = self.at(epoch)
@@ -302,6 +311,10 @@ class World:
             if self.proposals.bound(row) if kind == "bindings" else self.proposals.changed((workflow, key), epoch):
                 continue
             codes, value = self.builds.codes[active], json.loads(encoded)
+            if kind == "live" and workflow == "need":
+                from . import needs
+
+                needs.judge(self, key, epoch, value, tables)
             if kind == "live" and workflow == "wake":
                 from . import timers
 

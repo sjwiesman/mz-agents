@@ -51,7 +51,7 @@ def test_a_hold_changes_while_the_answer_stays(mz):
         @app.compute(uses=[rates], maintain=[hold])
         async def desk(ctx: Ctx, zone: str) -> bool:
             runs.append("desk")
-            rate = ctx.read(rates, zone)
+            rate = ctx.rows(rates).get(zone)
             assert rate
             await ctx.maintain(hold, f"{zone}/{rate.price}")
             return True
@@ -99,7 +99,7 @@ async def inner(ctx: Ctx, target: str) -> str:
 
 @nested.compute(uses=[nested_rates, inner], commit=[nested_book])
 async def outer(ctx: Ctx, zone: str) -> str:
-    rate = ctx.read(nested_rates, zone)
+    rate = ctx.rows(nested_rates).get(zone)
     return await ctx.call(inner, "full" if rate and rate.price > 5 else zone)
 
 
@@ -132,7 +132,7 @@ def test_sleep_inside_a_compute(mz):
         @app.compute(uses=[rates], maintain=[hold])
         async def grace(ctx: Ctx, zone: str) -> int:
             ctx.maintain(hold, zone)
-            rate = ctx.read(rates, zone)
+            rate = ctx.rows(rates).get(zone)
             assert rate
             if rate.price == 4:
                 await ctx.sleep_until(datetime.fromtimestamp(ctx.read_at / 1000 + 3600, UTC))
@@ -162,13 +162,13 @@ def test_freeze_inside_a_compute_and_of_one_that_sleeps(mz):
             if not due:
                 due.append(ctx.read_at + 300)
             await ctx.sleep_until(datetime.fromtimestamp(due[0] / 1000, UTC))
-            rate = ctx.read(rates, zone)
+            rate = ctx.rows(rates).get(zone)
             assert rate
             return rate.price
 
         @app.compute(uses=[rates, later])
         async def quote(ctx: Ctx, zone: str) -> int:
-            rate = ctx.read(rates, zone)
+            rate = ctx.rows(rates).get(zone)
             assert rate
             return rate.price * 10 + await ctx.freeze(later, zone)
 
@@ -252,7 +252,7 @@ def test_a_compute_calls_itself(mz, batch_size):
         async def climb(ctx: Ctx, n: int) -> int:
             runs.append(n)
             if n == 0:
-                rate = ctx.read(rates, "West")
+                rate = ctx.rows(rates).get("West")
                 assert rate
                 return rate.price
             return n + await ctx.call(climbing, n - 1)

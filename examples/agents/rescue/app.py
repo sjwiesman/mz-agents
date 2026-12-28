@@ -81,7 +81,7 @@ async def send(email: Email) -> str:
 @app.tool(uses=[scans])
 def latest_scan(ctx: ReadCtx, case: Order) -> str | None:
     """Look up the carrier's latest note about this parcel. Null means it was never scanned."""
-    scan = ctx.read(scans, case.tracking)
+    scan = ctx.rows(scans).get(case.tracking)
     return scan.note if scan else None
 
 

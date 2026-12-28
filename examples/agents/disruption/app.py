@@ -151,21 +151,21 @@ def assign(a: Assignment):
 @app.tool(uses=[affected])
 def read_orders(ctx: ReadCtx, case: Disruption) -> list[Order]:
     """Read the customer orders that need this part, with what each contract says."""
-    found = ctx.read(affected, case.id)
+    found = ctx.rows(affected).get(case.id)
     return found.orders if found else []
 
 
 @app.tool(uses=[notes])
 def read_engineering_notes(ctx: ReadCtx, case: Disruption) -> str:
     """Read what our engineers know about this part and its alternative."""
-    note = ctx.read(notes, case.part)
+    note = ctx.rows(notes).get(case.part)
     return note.text if note else "There are no notes."
 
 
 @app.tool(uses=[brokers])
 def read_broker_offer(ctx: ReadCtx, case: Disruption) -> dict[str, int | str]:
     """Look up the original part at a broker: units in stock, cents for each unit, arrival, and our budget in cents."""
-    offer = ctx.read(brokers, case.id)
+    offer = ctx.rows(brokers).get(case.id)
     if offer is None:
         raise ToolError("No broker has this part.")
     return {
@@ -186,7 +186,7 @@ async def email_supplier(ctx: Ctx, case: Disruption, reply_to: str, text: str) -
     none yet, do what you can without it and end your run as waiting. You go on from here once it arrives.
     """
     # A run that starts over can word its email differently. An answered email is not sent again.
-    answer = ctx.read(mail, f"{case.id}/{reply_to}")
+    answer = ctx.rows(mail).get(f"{case.id}/{reply_to}")
     if answer is None:
         await ctx.commit(send, Email(case=case.id, reply_to=reply_to, text=text))
         return {"status": "Sent. No answer yet."}
@@ -207,7 +207,7 @@ def best_combination(
     available is the most units each source can give. acceptable lists the sources that suit each order. The answer
     has the source of each order that can be filled, and how many units to get from each source.
     """
-    found = ctx.read(affected, case.id)
+    found = ctx.rows(affected).get(case.id)
     units = {order.id: order.units for order in found.orders} if found else {}
     if unknown := set(acceptable) - set(units):
         raise ToolError(f"There are no orders {sorted(unknown)}.")
@@ -238,7 +238,7 @@ async def assign_order(ctx: Ctx, case: Disruption, order: str, source: Source) -
 
     You cannot change it later in this run, so decide on all the orders first.
     """
-    found = ctx.read(affected, case.id)
+    found = ctx.rows(affected).get(case.id)
     units = next((o.units for o in found.orders if o.id == order), None) if found else None
     if units is None:
         raise ToolError(f"There is no order {order}.")

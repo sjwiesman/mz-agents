@@ -27,7 +27,7 @@ legs = app.view("app.legs", "id", Leg)
 
 @app.loop(uses=[legs])
 async def fare(ctx: Ctx, position: int, total: int, trip: str) -> Iteration[int]:
-    leg = ctx.read(legs, f"{trip}/{position}")
+    leg = ctx.rows(legs).get(f"{trip}/{position}")
     return Stop(total) if leg is None else Continue(total + leg.fare)
 
 

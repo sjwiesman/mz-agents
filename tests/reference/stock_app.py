@@ -53,7 +53,7 @@ blocks = app.view("app.blocks", "id", Cart)
 
 @app.workflow(over=orders, uses=[blocks], maintain=[stock], commit=[stock])
 async def fulfill(ctx: Ctx, order: Order) -> str:
-    if ctx.read(blocks, order.cart.id):
+    if ctx.rows(blocks).get(order.cart.id):
         return "blocked"
     try:
         if order.paid:

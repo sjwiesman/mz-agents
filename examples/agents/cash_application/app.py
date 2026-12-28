@@ -126,7 +126,7 @@ async def reconcile(ctx: Ctx, cash: Receipt) -> WorkItem | Submitted:
 
     lines = []
     for document in sorted(ids):
-        item = ctx.read(balances, document)
+        item = ctx.rows(balances).get(document)
         if item is None:
             return await ctx.maintain(review, WorkItem(payment=cash.payment, reason="missing_document"))
         if item.account != cash.account or item.currency != cash.currency:
@@ -146,7 +146,7 @@ async def reconcile(ctx: Ctx, cash: Receipt) -> WorkItem | Submitted:
     )
     # A net-zero correction can change the split across invoices. Approval binds every line and revision.
     fingerprint = hashlib.sha256(allocation.model_dump_json().encode()).hexdigest()
-    approval = ctx.read(approvals, cash.payment)
+    approval = ctx.rows(approvals).get(cash.payment)
     if not approval or approval.reviewer == cash.prepared_by or approval.fingerprint != fingerprint:
         return await ctx.maintain(
             review, WorkItem(payment=cash.payment, reason="approval", proposal=allocation, fingerprint=fingerprint)

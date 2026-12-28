@@ -49,7 +49,7 @@ def test_single_program_interleaved_reads():
 
     @app.workflow(over=orders, uses=[rates])
     async def work(ctx: Ctx, order: Order) -> int:
-        rate = ctx.read(rates, order.zone)
+        rate = ctx.rows(rates).get(order.zone)
         assert rate
         return rate.price
 
@@ -326,7 +326,7 @@ def test_step_and_reactive_call_at_stalled_pin(warm):
 
     @app.compute(uses=[rates])
     async def rate(ctx: Ctx, zone: str) -> int:
-        found = ctx.read(rates, zone)
+        found = ctx.rows(rates).get(zone)
         assert found
         return found.price
 

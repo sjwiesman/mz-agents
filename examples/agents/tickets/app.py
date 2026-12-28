@@ -89,7 +89,7 @@ async def discount(ctx: ActionCtx, target: Discount) -> str:
 
 
 def find(ctx: ReadCtx, ticket: Ticket) -> Order:
-    order = ctx.read(orders, ticket.order)
+    order = ctx.rows(orders).get(ticket.order)
     if order is None:
         raise ToolError(f"There is no order {ticket.order}.")
     return order

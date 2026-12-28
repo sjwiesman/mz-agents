@@ -379,6 +379,7 @@ FAMILIES = (
     "settlements",
     "copies",
     "replacements",
+    "needs",
 )
 
 
@@ -800,6 +801,13 @@ def explore(seed: int, family: str | None = None) -> Schedule:
             from . import copies
 
             edits.extend(copies.edits(rng))
+        case "needs":
+            from . import needs
+
+            edits.extend(needs.edits(rng))
+            if rng.randrange(4) == 0:
+                field = f"batch.facts.end.missing {rng.choice(['cleared', 'replaced 0'])}"
+                faults.append(Fault(rng.randrange(len(workers)), "send", rng.randint(1, 3), "corrupt", field=field))
         case "timers":
             from . import timers
 

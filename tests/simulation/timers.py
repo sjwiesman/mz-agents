@@ -46,7 +46,7 @@ def register(app: App, provider: Provider):
 
     @app.workflow(over=app.view("app.alarms", "id", Alarm), uses=[signals])
     async def wake(ctx: Ctx, row: Alarm) -> str:
-        signal = ctx.read(signals, "bell")
+        signal = ctx.rows(signals).get("bell")
         if ctx.read_at < START + row.due:
             provider.reached("a timer waited")
         await ctx.sleep_until(datetime.fromtimestamp((START + row.due) / 1000, UTC))

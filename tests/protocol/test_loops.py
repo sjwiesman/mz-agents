@@ -22,8 +22,8 @@ calls = []
 @app.loop(uses=[driver])
 async def page(ctx: Ctx, i: int, state: int, length: int) -> Iteration[int]:
     calls.append(i)
-    ctx.read(driver, str(i))
-    ctx.read(driver, str(i + 1))
+    ctx.rows(driver).get(str(i))
+    ctx.rows(driver).get(str(i + 1))
     return Stop(state + 1) if i + 1 == length else Continue(state + 1)
 
 
@@ -273,7 +273,7 @@ def test_pin_loss_unwinds_a_parked_call():
     @local.workflow(over=rows, uses=[rows])
     async def read(ctx: Ctx, row: Row) -> bool:
         try:
-            return ctx.read(rows, "i") is None
+            return ctx.rows(rows).get("i") is None
         finally:
             finished.append(True)
 

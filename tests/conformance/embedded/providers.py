@@ -120,7 +120,7 @@ async def price(ctx: Ctx, request: Request) -> int:
 
 @app.workflow(over=requests, uses=[price], maintain=[book])
 async def invoice(ctx: Ctx, request: Request) -> str:
-    cents = ctx.read(price, request.id)
+    cents = ctx.rows(price).get(request.id)
     if cents is None:
         return "unpriced"
     try:

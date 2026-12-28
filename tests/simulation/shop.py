@@ -230,7 +230,7 @@ def shop(provider: Provider, code: int = 1, number: int = 0, build: int = 1) -> 
 
     @app.compute(uses=[prices])
     async def total(ctx: Ctx, sku: str, units: int) -> int:
-        price = ctx.read(prices, sku)
+        price = ctx.rows(prices).get(sku)
         if price and price.cents < 0:
             # A bug that depends on the data. A new price avoids it.
             if price.cents < -1:

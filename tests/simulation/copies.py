@@ -131,23 +131,23 @@ def register(app: App):
 
     @app.compute(uses=[prices])
     async def cents(ctx: Ctx, sku: str) -> int:
-        row = ctx.read(prices, sku)
+        row = ctx.rows(prices).get(sku)
         return row.cents if row else 0
 
     # The first price decides whether anybody needs the second. If it is even, a helper reads that one.
     @app.workflow(over=pairs, uses=[prices, cents])
     async def pair(ctx: Ctx, row: Pair) -> str:
-        first = ctx.read(prices, row.first)
+        first = ctx.rows(prices).get(row.first)
         if first is None or first.cents > ENOUGH:
             return str(first and first.cents)
         if first.cents % 2 == 0:
             return f"{first.cents}+{await ctx.call(cents, row.second)}"
-        second = ctx.read(prices, row.second)
+        second = ctx.rows(prices).get(row.second)
         return f"{first.cents}+{second.cents if second else 0}"
 
     @app.workflow(over=app.view("app.relays", "id", Item), uses=[pair])
     async def relay(ctx: Ctx, row: Item) -> str:
-        return f"heard {ctx.read(pair, row.id)}"
+        return f"heard {ctx.rows(pair).get(row.id)}"
 
     @app.decision(over=app.view("app.lots", "id", Lot), page=Page(items="items", key="id", limit=4))
     def lot(ctx: ReadCtx, page: Lot) -> list[str]:
@@ -181,6 +181,10 @@ def owed(world: "World") -> dict[Owner, Row]:
     db, tables, answers = world.db, world.db.tables, world.db.outputs()
     if not tables.get(COPIES):
         return {}
+    if world.schedule.workload == "needs":
+        from . import needs
+
+        return needs.doubled(world)
     found: dict[Owner, Row] = {}
     bound = {key[1:]: row for key, row in db.heads.items() if key[0] == "bindings" and row[4] is not None}
     for key, order in tables.get("app.orders", {}).items():

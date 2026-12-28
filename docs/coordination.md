@@ -35,7 +35,7 @@ scans = app.view("app.scans", "scan_id", Scan)
 
 @app.loop(uses=[scans], commit=[deliver])
 async def archive(ctx: Ctx, i: int, acknowledged: int, parcel: str) -> Iteration[int]:
-    scan = ctx.read(scans, f"{parcel}/{i + 1}")
+    scan = ctx.rows(scans).get(f"{parcel}/{i + 1}")
     if scan is None:
         return Stop(acknowledged)
     receipt = await ctx.commit(deliver, scan)

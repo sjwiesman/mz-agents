@@ -16,8 +16,18 @@ import pytest
 
 from mz_workflows.sdk.process import Process
 from mz_workflows_contracts import ContractError, rules
-from mz_workflows_runtime import connections, engine, listener
-from mz_workflows_runtime.inputs import DONE, NOTHING, OBSERVE, REFUSED, SAMPLE, Greeting, ProviderReply, Slot
+from mz_workflows_runtime import connections, engine, listener, stream
+from mz_workflows_runtime.inputs import (
+    DONE,
+    NOTHING,
+    OBSERVE,
+    REFUSED,
+    SAMPLE,
+    Greeting,
+    NodeInput,
+    ProviderReply,
+    Slot,
+)
 from mz_workflows_runtime.providers import request, settle, silence
 from mz_workflows_runtime.registration import registration
 
@@ -159,6 +169,11 @@ def renamed(change: Callable[[str], str]):
         return [(*row[:2], change(row[2]), *row[3:]) for row in MIRROR(epoch, changes)]
 
     return patch.object(engine, "mirror_rows", broken)
+
+
+def answered(result, deadline, gap, failure, missing):
+    """Read a call that stopped for a missing row as one that returned null."""
+    return NodeInput("null" if missing else result, deadline, gap, failure, 0)
 
 
 def another(old: str, new: str):
@@ -372,6 +387,23 @@ RETURN = replace(
 )
 
 # A hold without the limit of its pool, which comes later. Another one has all that it needs.
+# A call and a hold need a row that comes late and goes away. The call then asks for another one.
+LACKING = Schedule(
+    (
+        Edit(0, "app.coverage", "gate", {"ready": True}),
+        Edit(0, "app.needs", "n0", {"how": "call", "keys": ["a"], "units": 1, "revision": 1}),
+        Edit(0, "app.needs", "n1", {"how": "hold", "keys": ["b"], "units": 1, "revision": 2}),
+        Edit(300, "app.terms", "b", {"value": 3}),
+        Edit(600, "app.needs", "n0", {"how": "call", "keys": ["c"], "units": 1, "revision": 3}),
+        # This one commits while n0 still has the call of its previous row.
+        Edit(600, "app.needs", "n1", {"how": "hold", "keys": ["b"], "units": 2, "revision": 4}),
+        Edit(700, "app.terms", "b"),
+        Edit(900, "app.terms", "c", {"value": 5}),
+        Edit(1000, "app.terms", "b", {"value": 4}),
+    ),
+    calm=2000,
+    workload="needs",
+)
 BARE = Schedule((order("x", "hold"), order("y", "hold", sku="b"), stock(3, "b"), stock(3, at=500)))
 UNKNOWN = "output unknown = (unquoted | map((_, i) -> (i, ()))) + blocked | distinct;"
 
@@ -651,6 +683,31 @@ MUTANTS = {
         replace(BARE, edits=BARE.edits[:-1]),
         "waits",
     ),
+    "take waiting for an answer": Mutant(patch.object(stream, "NodeInput", answered), LACKING, "needs"),
+    "sleep through the arrival of a row": Mutant(
+        program(
+            (
+                "result = Missing() })\n    * !occupied_keys((source, key), _) |-",
+                "result = Missing() }) |-",
+            )
+        ),
+        LACKING,
+        "progress",
+    ),
+    "name no row that a call needs": Mutant(
+        program(
+            (
+                "let needs_row = graph | filter((_, node : Node) -> (node.missing, 0) gt)",
+                "let needs_row = graph | filter((_, node : Node) -> (node.missing, 0) lt)",
+            )
+        ),
+        # Both still wait at the end.
+        replace(LACKING, edits=LACKING.edits[:-2]),
+        "needs",
+    ),
+    "name a row that nobody asks for any more": Mutant(
+        program(("* actionable(n, _) |- (n, row);", "* !invalid(n, _) |- (n, row);")), LACKING, "needs"
+    ),
     "leave failures alone after an activation": Mutant(
         program(("let activation = activated + (", "let activation = activated | filter((_, _) -> (0, 1) eq) + (")),
         upgrade("price", 15_000, moods=(Mood("fulfil", "x", "crash", code=1),), clerk=0, calm=16_000),
@@ -846,6 +903,7 @@ def test_publication_checks(family):
                     "desks",
                     "shelves",
                     "granted",
+                    "berths",
                 )
             ):
                 changed = (*row[:14], (row[14] or 0) + 1)

@@ -472,7 +472,7 @@ def test_a_tool_has_no_grant_of_another_tool(use, message):
             case "promote":
                 await ctx.maintain(refund, target, promote_after=timedelta(days=1))
             case "read":
-                ctx.read(desk.tickets, "1")
+                ctx.rows(desk.tickets).get("1")
             case "call":
                 await ctx.call(desk.settle, "1")
             case "ask":
