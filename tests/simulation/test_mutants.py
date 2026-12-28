@@ -404,6 +404,26 @@ LACKING = Schedule(
     calm=2000,
     workload="needs",
 )
+# One call holds what a row says, and the next one sleeps while that row goes away.
+NAPPING = replace(
+    LACKING,
+    edits=(
+        Edit(0, "app.coverage", "gate", {"ready": True}),
+        Edit(0, "app.terms", "a", {"value": 3}),
+        Edit(0, "app.needs", "n0", {"how": "nap", "keys": ["a"], "units": 1, "revision": 1, "until": 1800}),
+        Edit(600, "app.terms", "a"),
+        Edit(1400, "app.terms", "a", {"value": 4}),
+    ),
+)
+# One decision waits for another, whose row comes late.
+DECIDING = replace(
+    LACKING,
+    edits=(
+        Edit(0, "app.coverage", "gate", {"ready": True}),
+        Edit(0, "app.asks", "q0", {"key": "a"}),
+        Edit(600, "app.terms", "a", {"value": 3}),
+    ),
+)
 BARE = Schedule((order("x", "hold"), order("y", "hold", sku="b"), stock(3, "b"), stock(3, at=500)))
 UNKNOWN = "output unknown = (unquoted | map((_, i) -> (i, ()))) + blocked | distinct;"
 
@@ -706,7 +726,33 @@ MUTANTS = {
         "needs",
     ),
     "name a row that nobody asks for any more": Mutant(
-        program(("* actionable(n, _) |- (n, row);", "* !invalid(n, _) |- (n, row);")), LACKING, "needs"
+        program(("* actionable(n, _) |- (row, n);", "* !invalid(n, _) |- (row, n);")), LACKING, "needs"
+    ),
+    "let a later sleep release a hold": Mutant(
+        program(
+            (
+                "let safe_sleep = asleep(n, _) * actionable(n, _) |- (n, ());",
+                "let safe_sleep = asleep - (asleep(n, ()) * invalid(n, _) |- (n, ()));",
+            )
+        ),
+        NAPPING,
+        "needs",
+    ),
+    "wait for the rows of a frozen answer": Mutant(
+        program(("let relied_on = current_links - had_seal;", "let relied_on = current_links;")),
+        # The row goes away between the seal and the next run of its caller.
+        explore(135, "needs"),
+        "progress",
+    ),
+    "wait for a decision that readers see": Mutant(
+        program(
+            (
+                "let still_missing = unmet - (unmet(row, n) * decided_now(row, _) |- (row, n));",
+                "let still_missing = unmet;",
+            )
+        ),
+        DECIDING,
+        "needs",
     ),
     "leave failures alone after an activation": Mutant(
         program(("let activation = activated + (", "let activation = activated | filter((_, _) -> (0, 1) eq) + (")),

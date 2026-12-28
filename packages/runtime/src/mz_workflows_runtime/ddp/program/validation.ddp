@@ -131,11 +131,11 @@ let unknown_read = read_again((t, h), (_, p)) * !pinned_reads((t, h), (p, _, _, 
 
 -- 6. A saga can undo actions it obtained before a failure. Intake
 -- records those acquisitions only if the whole reply passes validation. A
--- pause on an unknown outcome, a failure and a missing row explain an unfinished
--- unwind like a wait does.
+-- pause on an unknown outcome and a failure explain an unfinished unwind like
+-- a wait does. A saga reads no rows, so a missing one explains nothing here.
 let saga_check = call check_saga {
     terminals = terminals, sagas = sagas, effects_at = effects_at, uses_at = uses_at,
-    reversals = reversals, inverses = inverses, awaits = awaits + pauses + raises + missed
+    reversals = reversals, inverses = inverses, awaits = awaits + pauses + raises
 };
 let saga_earned = saga_check::saga_earned;
 

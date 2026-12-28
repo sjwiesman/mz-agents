@@ -115,7 +115,23 @@ let mismatches = positions - same_value - same_absence;
 -- it cannot prove agreement. If the helper still stores $4,
 -- the caller's comparison can pass even though West has changed. We need a
 -- separate test of the helper's own evidence.
-let by_child = current_links
+--
+--   sealed      (owner, child) -> the answer that ctx.freeze has settled
+--   had_seal    (caller, edge) for a caller that stopped to freeze that child
+--   relied_on   the other edges, whose children still have to agree
+--
+-- A seal needs no evidence any more. Suppose A17 froze price(West), and West
+-- goes away before A17 runs again. Repairing the helper would wait for West,
+-- and A17 would never see the $4 that it has. So the edge that asked for the
+-- seal stops counting. Another call of price(West) without ctx.freeze has an
+-- edge of its own, which stays. sealed has the seals of earlier cuts, and
+-- section 7 adds the new ones.
+var sealed : (NodeKey, Json);
+let requests = current_links | filter((_, edge : Edge) -> (edge.seal, 1) eq);
+let had_seal = requests | map(((o, q), edge : Edge) -> ((o, edge.child), ((o, q), edge)))
+    | join(sealed, (_, (use, _)) -> use);
+let relied_on = current_links - had_seal;
+let by_child = relied_on
     | map(((o, q), (p, child, expected, _)) -> ((o, child), (((o, q), p), expected)));
 let node_values = graph | filter((_, v : Node) -> (v.result, () inject Suspended) ne)
     | map((n, v : Node) -> (n, v.result));
@@ -231,11 +247,9 @@ output "standing" = standing;
 -- the child's inputs change. The permanent record of that answer is a
 -- seal. The caller waits for the seal before it continues.
 --
--- requests are the edges that asked for a seal. A safe caller can propose
+-- requests of section 3 are the edges that asked for a seal. A safe caller can propose
 -- only a completed child value. An invalid caller cannot freeze an answer
 -- even if the child still has one in storage.
-var sealed : (NodeKey, Json);
-let requests = current_links | filter((_, edge : Edge) -> (edge.seal, 1) eq);
 let safe = requests - (requests(n, r) * invalid(n, _) |- (n, r));
 
 --   proposals   (owner, child question) -> expected JSON

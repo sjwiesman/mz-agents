@@ -6,12 +6,14 @@ meantime, and missing_rows names exactly that row. The tables say who has to wai
 
 import json
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from random import Random
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
 
 from mz_workflows import App, Continue, Ctx, Iteration, ReadCtx, Stop, View
+from mz_workflows_runtime.server import Server
 
 from .clock import START
 from .copies import COPIES, twice
@@ -23,8 +25,13 @@ if TYPE_CHECKING:
     from .run import World
 
 KEYS = "abc"
-# How a row of app.needs uses its terms. The last two hold a berth, taken after or before the read.
-WAYS = ("plain", "call", "freeze", "loop", "hold", "keep")
+# How a row of app.needs uses its terms. The last three hold a berth. The first two of them take it after the read,
+# and nap does so in a call and then sleeps in the next one. keep takes it before the read.
+WAYS = ("plain", "call", "freeze", "loop", "hold", "nap", "keep")
+# Every answer that the engine has frozen, from the cut that accepts it. The answer of the caller comes later.
+PROBE = """
+output "needs_seals" = seals | map(((o : Owner, q : Question), v) -> ((o.key, q.fn, q.args), v));
+"""
 MISSING, UNREADABLE = "missing", "unreadable"
 
 
@@ -39,6 +46,8 @@ class Need(BaseModel):
     keys: list[str]
     units: int
     revision: int
+    # When nap wakes up.
+    until: int = 0
 
 
 class Ask(BaseModel):
@@ -85,12 +94,20 @@ def edits(rng: Random):
             revision += 1
             keys = rng.choices(KEYS, k=rng.randint(1, 3) if how == "loop" else 1)
             row = {"how": how, "keys": keys, "units": rng.randint(1, 9), "revision": revision}
+            if how == "nap":
+                row["until"] = at + rng.randint(200, 2500)
             yield Edit(at, "app.needs", f"n{i}", row)
             at += rng.randint(100, 900)
         if rng.randrange(4) == 0:
             yield Edit(at, "app.needs", f"n{i}")
     # In every schedule at least one row comes while somebody waits for it.
-    row = {"how": rng.choice(WAYS), "keys": ["late"], "units": rng.randint(1, 9), "revision": revision + 1}
+    row = {
+        "how": rng.choice(WAYS),
+        "keys": ["late"],
+        "units": rng.randint(1, 9),
+        "revision": revision + 1,
+        "until": 1500,
+    }
     yield Edit(rng.randrange(900), "app.needs", "late", row)
     yield Edit(rng.randrange(1600, 2500), "app.terms", "late", {"value": rng.randint(1, 9)})
     for i in range(rng.randint(1, 3)):
@@ -116,7 +133,20 @@ def register(app: App, provider: Provider):
 
     add = app.loop(uses=[terms])(Add(terms))
 
-    @app.workflow(over=app.view("app.needs", "id", Need), uses=[terms, term, sample, add], maintain=[berth])
+    @app.compute(uses=[terms], maintain=[berth])
+    async def lodge(ctx: Ctx, id: str, key: str) -> int:
+        value = ctx.rows(terms)[key].value
+        await ctx.maintain(berth, Berth(id=id, units=value))
+        return value
+
+    @app.compute()
+    async def rest(ctx: Ctx, until: int) -> bool:
+        await ctx.sleep_until(datetime.fromtimestamp((START + until) / 1000, UTC))
+        return True
+
+    calls = [terms, term, sample, add, lodge, rest]
+
+    @app.workflow(over=app.view("app.needs", "id", Need), uses=calls, maintain=[berth])
     async def need(ctx: Ctx, row: Need) -> str:
         key = row.keys[0]
         match row.how:
@@ -134,6 +164,9 @@ def register(app: App, provider: Provider):
             case "hold":
                 value = ctx.rows(terms)[key].value
                 await ctx.maintain(berth, Berth(id=row.id, units=value))
+            case "nap":
+                value = await ctx.call(lodge, row.id, key)
+                await ctx.call(rest, row.until)
             case _:
                 await ctx.maintain(berth, Berth(id=row.id, units=row.units))
                 value = ctx.rows(terms)[key].value
@@ -180,7 +213,7 @@ def doubled(world: "World") -> dict[tuple[str, str], tuple[str, str]]:
     needs = {
         ("need", key): row["keys"]
         for key, row in tables.get("app.needs", {}).items()
-        if row["how"] != "freeze" or (key, str(row["revision"])) not in world.seals
+        if row["how"] != "freeze" or (key, row["revision"]) not in world.frozen.kept
     }
     settled = world.db.outputs("bindings")
     asks = {("settle", key): [ask["key"]] for key, ask in tables.get("app.asks", {}).items()}
@@ -203,6 +236,29 @@ def samples(world: "World", key: str, row: dict, epoch: int) -> set[int]:
     return found
 
 
+class Seals:
+    """The answers that ctx.freeze has settled. From then on nobody can wait for their rows."""
+
+    def __init__(self, world: "World"):
+        self.world = world
+        self.kept: dict[tuple[str, int], int] = {}
+
+    async def follow(self, db: Server):
+        self.tail = await db.tail("needs_seals")
+
+    def check(self, epoch: int):
+        for row in self.tail.drain(epoch):
+            assert isinstance(row.key, tuple) and isinstance(row.value, str)
+            key, fn, args = row.key
+            assert isinstance(key, str) and isinstance(args, str)
+            if fn != "sample":
+                continue
+            _, revision = json.loads(args)
+            value = json.loads(row.value)
+            if row.diff < 0 or self.kept.setdefault((key, revision), value) != value:
+                self.world.result.broke("needs", f"the seal of {key} changed at {epoch - START}")
+
+
 def judge(world: "World", key: str, epoch: int, value: str, tables: dict):
     """An answer needs all of its rows at its own moment. A frozen one needed them once, and never changes."""
     row = tables.get("app.needs", {}).get(key)
@@ -211,7 +267,7 @@ def judge(world: "World", key: str, epoch: int, value: str, tables: dict):
         return
     if row["how"] == "freeze":
         right = {f"{row['revision']}/{found}" for found in samples(world, key, row, epoch)}
-        if world.seals.setdefault((key, str(row["revision"])), value) != value:
+        if value != f"{row['revision']}/{world.frozen.kept.get((key, row['revision']))}":
             world.result.broke("needs", f"{key} thawed at {epoch - START}: {value}")
     else:
         right = {f"{row['revision']}/{total(tables, row)[0]}"}
@@ -241,12 +297,18 @@ def listed(world: "World") -> dict[tuple[str, str], set[tuple[str, str]]]:
 
 
 def follow(world: "World", epoch: int):
-    """Everything that a commit lists is missing at that moment."""
+    """Everything that a commit lists is missing at that moment, and every answer that it leaves is right."""
     _, tables, _ = world.at(epoch)
+    for (workflow, key), value in world.db.outputs().items():
+        if workflow == "need":
+            judge(world, key, epoch, value, tables)
+    settled = world.db.outputs("bindings")
     for (workflow, key), rows in listed(world).items():
         if workflow == "need":
             row = tables.get("app.needs", {}).get(key)
             lacks = total(tables, row)[1] if row else None
+            if row and row["how"] == "freeze" and (key, row["revision"]) in world.frozen.kept:
+                lacks = None
             if row and lacks:
                 world.lacked.add((key, row["revision"]))
                 if any(r["subkey"] == key and r["target"] for r in world.db.log if r["action"] == "berth"):
@@ -255,13 +317,30 @@ def follow(world: "World", epoch: int):
             ask = tables.get("app.asks", {}).get(key)
             lacks = ask["key"] if ask and state(tables, ask["key"]) == MISSING else None
         else:
+            if workflow == "follow" and ("settle", key) in settled:
+                world.result.broke("needs", f"follow:{key} waits at {epoch - START} for a decision that exists")
             continue
         if rows != {("app.terms", lacks)}:
             world.result.broke("needs", f"{workflow}:{key} lists {rows} at {epoch - START}, and lacks {lacks}")
 
 
+def wanted(tables: dict, key: str) -> int | None:
+    """What the row holds at this moment, or None if it does not say."""
+    row = tables.get("app.needs", {}).get(key)
+    if row and row["how"] == "keep":
+        return row["units"]
+    return total(tables, row)[0] if row else None
+
+
+def during(world: "World", since: int, until: int) -> list[dict]:
+    """The rows at each moment of this time. Commits can share an epoch, and a cut shows only the last of them."""
+    last = {stamp: tables for stamp, tables, _ in world.past if stamp <= until}
+    begun = max((stamp for stamp in last if stamp <= since), default=0)
+    return [tables for stamp, tables in last.items() if stamp >= begun]
+
+
 def berths(world: "World") -> dict[str, int]:
-    """What each row holds. Only a row that is gone lets go."""
+    """What each row holds. Only a row that is gone lets go, and only one that says so asks for another amount."""
     held: dict[str, int] = {}
     since: dict[str, int] = {}
     for row in world.db.log:
@@ -269,11 +348,13 @@ def berths(world: "World") -> dict[str, int]:
             continue
         key, at = row["subkey"], row["settled_at"]
         if row["target"]:
-            held[key], since[key] = json.loads(row["target"])["units"], at
+            units = json.loads(row["target"])["units"]
+            if all(wanted(tables, key) != units for tables in during(world, since.get(key, 0), at)):
+                world.result.broke("needs", f"{key} took {units} at {at - START}, and no row asked for that")
+            held[key], since[key] = units, at
             continue
         held.pop(key, None)
-        begun = world.at(since[key])[0]
-        if all(key in tables.get("app.needs", {}) for stamp, tables, _ in world.past if begun <= stamp <= at):
+        if all(key in tables.get("app.needs", {}) for tables in during(world, since[key], at)):
             world.result.broke("needs", f"{key} let go of its berth at {at - START}")
     return held
 
@@ -287,17 +368,17 @@ def check(world: "World"):
     for key, row in needs.items():
         amount, lacks = total(db.tables, row)
         answer = answers.get(("need", key))
-        if row["how"] == "freeze" and (key, str(row["revision"])) in world.seals:
-            amount, lacks = int(world.seals[key, str(row["revision"])].split("/")[1]), None
+        if row["how"] == "freeze" and (key, row["revision"]) in world.frozen.kept:
+            amount, lacks = world.frozen.kept[key, row["revision"]], None
         if answer != (None if amount is None else f"{row['revision']}/{amount}"):
             broke("progress", f"need:{key} is {answer!r}, expected {amount} for {row}")
         if lacks:
             want["need", key] = {("app.terms", lacks)}
         if row["how"] == "keep" and held.get(key) != row["units"]:
             broke("needs", f"{key} holds {held.get(key)} and asked for {row['units']} before it waited")
-        if row["how"] == "hold" and amount is not None and held.get(key) != amount:
+        if row["how"] in ("hold", "nap") and amount is not None and held.get(key) != amount:
             broke("needs", f"{key} holds {held.get(key)}, expected {amount}")
-    if gone := held.keys() - {key for key, row in needs.items() if row["how"] in ("hold", "keep")}:
+    if gone := held.keys() - {key for key, row in needs.items() if row["how"] in ("hold", "nap", "keep")}:
         broke("needs", f"{sorted(gone)} still hold a berth")
     for key, ask in db.tables.get("app.asks", {}).items():
         now = state(db.tables, ask["key"])

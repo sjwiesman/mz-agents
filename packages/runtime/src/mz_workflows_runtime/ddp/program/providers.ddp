@@ -22,15 +22,23 @@
 --
 --   complete_owners   owner -> () for a live root
 --   asleep            node -> () while its deadline is in the future
---   safe_sleep        sleeping nodes with valid evidence
+--   actionable        valid nodes on the path to the first issue
+--   safe_sleep        sleeping nodes on that path
 --   decided           returning or safely sleeping owners without collisions
 --
 -- A future sleep deliberately leaves work standing. At the deadline awake
 -- removes that reason to treat the owner as decided.
+--
+-- walk of graph.ddp visits only the path to the first issue. Suppose one call
+-- of A17 holds the seats that West allows, and the next call sleeps. West goes
+-- away, and the first call stops without asking for the seats. The second is
+-- still asleep and nothing in it is out of date. But A17 has not come that far
+-- again, so the sleep says nothing about the seats.
 let complete_owners = live | map((o, _) -> (o, ()));
 let sleeping = timers | map((n, _) -> (n, ()));
 let asleep = sleeping - awake;
-let safe_sleep = asleep - (asleep(n, ()) * invalid(n, _) |- (n, ()));
+let actionable = walk::reached - (walk::reached(n, ()) * invalid(n, _) |- (n, ()));
+let safe_sleep = asleep(n, _) * actionable(n, _) |- (n, ());
 
 -- complete_or_asleep projects both paths to the owner. Multiple sleeping
 -- nodes must authorize the owner just once. A collision removes it even
@@ -50,10 +58,8 @@ let complete_requests = desired | map(((o, r), req) -> (o, (r, req)))
 
 -- 2. What can proceed while the caller waits?
 --
--- walk visits only the path to the first issue. actionable drops invalid
--- nodes on that path. Only an explicit Waiting intent there can start work
--- before a decision. A declared but unawaited shipment has to wait.
-let actionable = walk::reached - (walk::reached(n, ()) * invalid(n, _) |- (n, ()));
+-- Again only an actionable node counts. There, an explicit Waiting intent can
+-- start work before a decision. A declared but unawaited shipment has to wait.
 let waiting_for = attached_uses((owner, q), Intent { resource, request, expectation = Waiting(), .. })
     * actionable((owner, q), _) |- (resource, (owner, request));
 

@@ -49,7 +49,8 @@ Decide ==
     /\ Current(node)
     /\ LET k == node.key
            v == node.value
-       IN /\ held' = IF v # 0 \/ "release" \in Off THEN v ELSE held
+       IN /\ held' = IF v # 0 \/ "release" \in Off THEN v
+                      ELSE IF "resize" \in Off /\ held # 0 THEN 1 ELSE held
           /\ seals' = IF seals[k] = Open /\ (v # 0 \/ "seal" \in Off)
                       THEN [seals EXCEPT ![k] = v] ELSE seals
     /\ UNCHANGED <<rows, want, run, node, edits>>
@@ -66,7 +67,11 @@ Listed == {k \in Keys :
     /\ (k = want \/ "abandoned" \in Off)}
 Named == \A k \in Listed : k = want /\ rows[k] = 0
 Something == \A k \in Keys : seals[k] # 0
-Keeps == [][(held # 0 /\ held' = 0) => want' = 0]_vars
+\* Only a row that is there gives the hold another target, and only a driver
+\* that is gone lets go of it.
+Keeps == [][held' # held =>
+    \/ want' = 0 /\ held' = 0
+    \/ Current(node) /\ node.value # 0 /\ held' = node.value]_vars
 \* Once the inputs rest, the workflow holds what its row says, or says which
 \* row it lacks.
 Drains == <>[](want # 0 =>

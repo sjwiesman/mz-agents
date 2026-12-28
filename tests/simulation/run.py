@@ -52,7 +52,7 @@ from mz_workflows_runtime.inputs import ANSWERED, Completion, Greeting, Lost, Se
 from mz_workflows_runtime.registry import load
 from mz_workflows_runtime.replay import Fingerprint
 
-from . import checks, copies, supplies
+from . import checks, copies, needs, supplies
 from .builds import Builds, Refusal
 from .clock import START, Jitter, direct, execute, now, sleep
 from .line import PROBES, Line
@@ -130,7 +130,7 @@ SOMETIMES = frozenset(
         "a refusal by a person met a repeat",
         "a refusal by a person stood",
         "a request passed once its number was there",
-        *(f"a missing row arrived for {how}" for how in ("plain", "call", "freeze", "loop", "hold", "keep")),
+        *(f"a missing row arrived for {how}" for how in needs.WAYS),
         "a holder waited for a missing row",
         "refused a worker with another digest",
         "a matching worker followed a refused one",
@@ -215,6 +215,7 @@ class World:
         self.line = Line(self.result.broke, self.reach)
         self.publication = Publication(self)
         self.proposals = Proposals(self)
+        self.frozen = needs.Seals(self)
         self.builds = Builds(self)
 
     def reach(self, what: str):
@@ -289,8 +290,6 @@ class World:
         """Compare each new answer with the rows and the build at its epoch."""
         new, self.judged = self.db.versions[self.judged :], len(self.db.versions)
         if new and self.schedule.workload == "needs":
-            from . import needs
-
             needs.follow(self, max(row[3] for row in self.db.heads.values()))
         for row in new:
             kind, workflow, key, epoch, encoded, *rest = row
@@ -312,8 +311,6 @@ class World:
                 continue
             codes, value = self.builds.codes[active], json.loads(encoded)
             if kind == "live" and workflow == "need":
-                from . import needs
-
                 needs.judge(self, key, epoch, value, tables)
             if kind == "live" and workflow == "wake":
                 from . import timers
@@ -583,15 +580,17 @@ class World:
 
         @asynccontextmanager
         async def followed(program: str, *args):
-            async with direct(program + PROBES + PROPOSALS, *args) as db:
+            async with direct(program + PROBES + PROPOSALS + needs.PROBE, *args) as db:
                 await self.line.follow(db)
                 await self.proposals.follow(db)
+                await self.frozen.follow(db)
                 advance = db.advance
 
                 async def advanced(*args) -> int:
                     epoch = await advance(*args)
                     self.line.check(epoch)
                     self.proposals.check(epoch)
+                    self.frozen.check(epoch)
                     return epoch
 
                 with patch.object(db, "advance", advanced):
