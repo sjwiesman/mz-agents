@@ -78,7 +78,7 @@ function boundShipping(): Bindings {
   return shipping
     .bindings()
     .bind(quote, async (ctx, order) => {
-      const rate = await ctx.read(rates, order.zone);
+      const rate = await ctx.rows(rates).get(order.zone);
       if (!rate) throw new Error("the zone has no rate");
       return rate.price * order.boxes;
     })
@@ -351,7 +351,7 @@ test("a function runs with its input and typed requests", async () => {
   const quoting = new ScriptedHost({ value: '{"price":4}' });
   const quoted = await functionOf(app, "quote").run(quoting, `[${ORDER}]`);
   assert.deepEqual(quoted(), { complete: { result: "12" } });
-  assert.deepEqual(quoting.asked, [{ read: { source: "app.rates", key: "north" } }]);
+  assert.deepEqual(quoting.asked, [{ read: { source: "app.rates", key: "north", required: false } }]);
 
   const host = new ScriptedHost({ value: "12" }, { handle: "1" }, { results: ['"truck-1"'] });
   const shipped = await functionOf(app, "ship").run(host, ORDER);
@@ -370,7 +370,7 @@ test("a function cannot use a definition of another application", async () => {
   const lookalike = view("app.rates", { key: "zone", row: Rate });
   const app = application("compute-1", quote)
     .bindings()
-    .bind(quote, async (ctx, order) => (await ctx.read(lookalike, order.zone))?.price ?? 0);
+    .bind(quote, async (ctx, order) => (await ctx.rows(lookalike).get(order.zone))?.price ?? 0);
   const host = new ScriptedHost();
   await assert.rejects(functionOf(app, "quote").run(host, `[${ORDER}]`), /view app\.rates is not a definition/);
   assert.deepEqual(host.asked, []);

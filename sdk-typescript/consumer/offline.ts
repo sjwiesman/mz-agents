@@ -38,7 +38,7 @@ const app = application("fulfillment-1", fulfill)
   .bind(reserve, { rules: (order) => [stock.take(order.sku, 1)] })
   .bind(screen, { handle: (_ctx, batch) => ({ result: batch.orders.map((order) => order.sku !== "") }) })
   .bind(fulfill, async (ctx, order) => {
-    if (!(await ctx.readItem(screen, order.id))) return "declined";
+    if (!(await ctx.items(screen).get(order.id))) return "declined";
     return (await ctx.maintain(reserve, order)).sku;
   });
 

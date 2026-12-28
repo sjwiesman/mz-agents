@@ -118,6 +118,8 @@ message End {
     bool paused = 7;
     // The code raised an error. The text says what and where, and never holds data.
     string failure = 8;
+    // The call needs a row that does not exist. Its last fact is the read that found nothing.
+    bool missing = 9;
   }
 }
 // The current call determines scope. A lookup miss enters the child.

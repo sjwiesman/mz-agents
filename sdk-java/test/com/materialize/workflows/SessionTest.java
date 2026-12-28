@@ -197,6 +197,7 @@ final class SessionTest {
         var app = Application.builder(DEFINITION);
         app.bind(PRICE).handle(price);
         app.bind(TOTAL).handle(total);
+        app.bind(Traces.NEED).handle((_, _) -> 0L);
         return app.build();
     }
 
@@ -234,7 +235,7 @@ final class SessionTest {
         var app = app(
                 (ctx, zone) -> {
                     try {
-                        return ctx.read(RATES, zone).orElseThrow().price();
+                        return ctx.read(RATES, zone).orElseWait().price();
                     } catch (Throwable any) {
                         // No operation reaches the core any more, and the result does not count.
                         try {
@@ -328,7 +329,7 @@ final class SessionTest {
         var app = app(
                 (ctx, zone) -> {
                     cancelled[0] = true;
-                    return ctx.read(RATES, zone).orElseThrow().price();
+                    return ctx.read(RATES, zone).toOptional().orElseThrow().price();
                 },
                 (ctx, order) -> ctx.call(PRICE, order.zone()));
         var script = inside().on(CANCEL, CLOSED);

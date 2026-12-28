@@ -8,6 +8,7 @@ One DDIR installation owns `mw` (application and control), `mw_introspection` (o
 | What was the last answer during repair? | `mw.decision_status` | Owners with a completed value, including invalid ones |
 | What needs a vote? | `mw.pending_decisions` | Distinct admissions for reviews, rows for bound keys |
 | What needs intervention? | `mw.failures`, `mw.unknown_outcomes` | Reported problems and unresolved operations separately |
+| Which row is a workflow waiting for? | `mw.missing_rows` | Calls that need a row that does not exist |
 | Which limit is binding? | `mw.waiting_requests`, `mw.pool_balances`, `mw.counter_values` | Distinct requests by reason, balances by account |
 | Which build can take work? | `mw.builds` | Registered worker slots by fingerprint, including idle slots |
 | How many jobs could another worker start? | `mw_introspection.capacity` | Ordinary and isolated jobs separately |
@@ -113,6 +114,7 @@ On `bindings`, `admission` groups the keys, `admitted_at` fixes the original tim
 * `pool_balances(pool, pool_key, pool_limit, price, used, held, available, undo_used)` joins active pool declarations to represented keys. Used includes held. Available equals limit minus used and can be negative. Undo has a separate allowance. Missing limits and missing or negative required prices hide rows. A fixed pool with no activity may have no key. A [stock sample](../packages/runtime/src/mz_workflows_runtime/ddp/program/samples.ddp) can expire, fail or be hidden during a purchase. Absence does not mean zero.
 * `counter_values(counter, counter_key, n)` reads the used measure for active counters.
 * `waiting_requests(request, workflow, row_key, action, action_key, undo, reason, name, needs, available, place)` exposes one row per named reason. A decision uses a proposal ID across the page and has no action. Calls and allocations use resource plus owner. Empty action fields become NULL. A stock sample can have a synthetic owner with empty workflow. `place` is an ordering value that can include deferral, NULL for zero. It is neither queue depth nor a reliable start time.
+* `missing_rows(workflow, row_key, name, args, source, key, since)` has one row per call that stopped at a required row. `name` and `args` identify the call, and `args` is NULL for the workflow itself. `source` is a view, or `@` and the name of a workflow or decision. `since` is when the engine accepted the answer that found nothing. The row leaves the list as soon as the call is stale, so a row that has just arrived is not listed. Waiting is no failure and does not appear in `failures`.
 * `failures(workflow, row_key, kind, name, args, reason, since)` shows current problems, with parsed arguments or target when present. The dataflow selects one representative per mirror key using `min`. `since` records the failure or strike time, not total time since first demand.
 
 | Wait reason | Interpretation |

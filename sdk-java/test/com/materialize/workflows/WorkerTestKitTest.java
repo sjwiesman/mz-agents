@@ -58,6 +58,9 @@ final class WorkerTestKitTest {
             .build();
     private static final Workflow<Order, Long> AGREE =
             Workflow.builder("agree", ORDERS, Long.class).calls(QUOTE).build();
+    private static final Workflow<Order, String> NEED = Workflow.builder("need", ORDERS, String.class)
+            .reads(RATES, VOTES)
+            .build();
     private static final Workflow<Order, String> REMIND =
             Workflow.builder("remind", ORDERS, String.class).maintains(BOOK).build();
     private static final Loop<Long, Long> STEPS = Loop.builder("steps", Long.class, Long.class).build();
@@ -74,7 +77,7 @@ final class WorkerTestKitTest {
             .instructions("Advise.")
             .build();
     private static final ApplicationDefinition DEFINITION =
-            ApplicationDefinition.of("kit", SHIP, AGREE, REMIND, COUNT, CLAIM, SELL, ADVISE);
+            ApplicationDefinition.of("kit", SHIP, AGREE, NEED, REMIND, COUNT, CLAIM, SELL, ADVISE);
 
     private static final Proposal<String> PROPOSAL = Proposal.of("won")
             .otherwise("lost")
@@ -113,9 +116,15 @@ final class WorkerTestKitTest {
         var app = Application.builder(DEFINITION);
         app.bind(QUOTE)
                 .handle((ctx, order) ->
-                        ctx.read(RATES, order.zone()).orElseThrow().price() * order.boxes());
+                        ctx.read(RATES, order.zone()).toOptional().orElseThrow().price() * order.boxes());
         app.bind(SHIP).handle(WorkerTestKitTest::ship);
         app.bind(AGREE).handle((ctx, order) -> ctx.freeze(QUOTE, order) + 1);
+        app.bind(NEED).handle((ctx, order) -> {
+            var rate = ctx.read(RATES, order.zone());
+            // The wait is for the first of two reads.
+            var vote = ctx.read(VOTES, order.id()).toOptional().map(Vote::outcome);
+            return rate.orElseWait().price() + " " + vote.orElse("open");
+        });
         app.bind(REMIND).handle((ctx, order) -> {
             ctx.maintain(BOOK, order);
             ctx.sleepUntil(NOON);
@@ -253,6 +262,10 @@ final class WorkerTestKitTest {
         equal(List.of(new Request.Read(RATES, "west")), waiting.requests());
         fails(IllegalStateException.class, "did not finish: Waiting", waiting::result);
         equal(new End.Waiting<>(), kit.answering(booking(Reply.pending())).run(SHIP, ORDER).end());
+        var nothing = kit.answering(_ -> Reply.absent()).run(NEED, ORDER);
+        equal(new End.Waiting<>(Optional.of(new Request.Read(RATES, "west"))), nothing.end());
+        equal(List.of(new Request.Read(RATES, "west"), new Request.Read(VOTES, "A")), nothing.requests());
+        fails(IllegalStateException.class, "west", nothing::result);
         equal(new End.Paused<>(), kit.answering(booking(Reply.unknown("lost"))).run(SHIP, ORDER).end());
 
         // The hold is asked for although nothing waits for it.

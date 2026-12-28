@@ -183,10 +183,10 @@ app.bind(DISPATCHER)
 
 [Dispatch](example/shipping/Dispatch.java) is a complete version with a scripted model.
 
-Another workflow lists the agent in `reads` and switches over how its [run](api/com/materialize/workflows/AgentRun.java) ended. The compiler checks that both outcomes are covered. `ctx.read` is empty if there is no such row.
+Another workflow lists the agent in `reads` and switches over how its [run](api/com/materialize/workflows/AgentRun.java) ended. The compiler checks that both outcomes are covered. `ctx.read` returns a [Lookup](api/com/materialize/workflows/Lookup.java). `orElseWait` suspends the function until there is such a row, and `toOptional` is empty without one.
 
 ```java
-return switch (ctx.read(DISPATCHER, load.id()).orElseThrow()) {
+return switch (ctx.read(DISPATCHER, load.id()).orElseWait()) {
     case AgentRun.Answered<Booking> answered -> answered.output().dock();
     case AgentRun.Stopped<Booking>(var reason, var detail) -> "needs a person: " + reason + " " + detail;
 };
@@ -236,7 +236,7 @@ A [WorkerProcess](api/com/materialize/workflows/WorkerProcess.java) is what the 
 
 `run` returns when the runtime closes an idle connection normally, and throws if the connection is lost. It does not reconnect. A worker that fails is replaced, and `run` throws if they keep failing. `stop` lets the current jobs finish and then ends `run`, while `close` ends them at once. `runUntilStopped` calls `stop` on SIGTERM or Ctrl+C, as the command does.
 
-From this checkout, [run.sh](run.sh) connects the [price and total functions](worker/traces/Traces.java) to a runtime. [ship.sh](ship.sh) does the same for the [shipping example](example/shipping/ShippingWorker.java). Its scripted carrier accepts every order and appends the operation ID of each booking to a log. Both need the release build of `sdk-core`.
+From this checkout, [run.sh](run.sh) connects the [price, total and need functions](worker/traces/Traces.java) to a runtime. [ship.sh](ship.sh) does the same for the [shipping example](example/shipping/ShippingWorker.java). Its scripted carrier accepts every order and appends the operation ID of each booking to a log. Both need the release build of `sdk-core`.
 
 ```sh
 sdk-java/run.sh <artifact-path> ws://127.0.0.1:8888/connect

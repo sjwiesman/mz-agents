@@ -219,6 +219,16 @@ fn read(token: i64, source: &str, key: &str) -> Operation {
         token,
         source: source.into(),
         key: key.into(),
+        required: false,
+    })
+}
+
+fn require(token: i64, source: &str, key: &str) -> Operation {
+    Operation::Read(Read {
+        token,
+        source: source.into(),
+        key: key.into(),
+        required: true,
     })
 }
 
@@ -274,7 +284,7 @@ impl Host {
         };
         assert_eq!(
             (frames.len(), hello.version, hello.manifest.len()),
-            (1, 7, 64)
+            (1, 8, 64)
         );
         assert!(matches!(transfer, Transfer::Idle(_)));
         Self(session.unwrap())
@@ -461,6 +471,61 @@ fn a_blocked_row_unwinds_every_call() {
     host.rejects(complete(1, "1"), 1, rejected::Code::Stopped);
     let ends = vec![end(Outcome::Suspended(true)), end(Outcome::Suspended(true))];
     host.idle(unwound(1), vec![batch(3, ends), finish(4)]);
+}
+
+#[test]
+fn a_required_row_that_exists_is_an_ordinary_read() {
+    let mut host = Host::start();
+    let asked = fetch("root", "a.rows", "k");
+    assert_eq!(host.ask(require(1, "a.rows", "k")), asked);
+    // A row with the value null is there.
+    let null = Some("null");
+    host.expect(receive(&values(1, null)), vec![], resume(1, null));
+    host.expect(require(1, "a.rows", "k"), vec![], resume(1, null));
+    let last = vec![Site::Reread(1), result("1")];
+    host.idle(complete(1, "1"), vec![batch(2, last), finish(3)]);
+}
+
+#[test]
+fn a_required_row_that_is_missing_unwinds_every_call() {
+    // The callback can know from an earlier read that there is none. It asks nothing then.
+    for known in [false, true] {
+        let mut host = Host::start();
+        host.ask(call(1, "child", "[1]"));
+        host.step(receive(&found(0, None)));
+        if known {
+            host.ask(read(2, "a.rows", "k"));
+            host.expect(receive(&values(1, None)), vec![], resume(2, None));
+            host.expect(require(2, "a.rows", "k"), vec![], unwind(2));
+        } else {
+            host.ask(require(2, "a.rows", "k"));
+            host.expect(receive(&values(1, None)), vec![], unwind(2));
+        }
+        // User code that catches the unwinding can do nothing else.
+        for operation in [
+            read(2, "a.rows", "k"),
+            require(2, "a.rows", "other"),
+            complete(2, "1"),
+        ] {
+            host.rejects(operation, 2, rejected::Code::Stopped);
+        }
+        host.expect(unwound(2), vec![], unwind(1));
+        let mut ends = vec![end(Outcome::Missing(true)), end(Outcome::Suspended(true))];
+        if known {
+            ends.insert(0, Site::Reread(1));
+        }
+        let count = 2 + ends.len() as u64;
+        host.idle(unwound(1), vec![batch(3, ends), finish(count)]);
+    }
+}
+
+#[test]
+fn a_required_row_that_is_blocked_suspends_like_any_other() {
+    let mut host = Host::start();
+    host.ask(require(1, "a.rows", "k"));
+    host.expect(receive(&blocked()), vec![], unwind(1));
+    let last = vec![end(Outcome::Suspended(true))];
+    host.idle(unwound(1), vec![batch(2, last), finish(2)]);
 }
 
 #[test]
@@ -848,7 +913,7 @@ fn a_worker_can_say_which_code_it_runs_before_the_first_frame() {
             (hello.language.as_str(), hello.code.as_str()),
             ("rust", code)
         );
-        assert_eq!((hello.version, hello.manifest.len()), (7, 64));
+        assert_eq!((hello.version, hello.manifest.len()), (8, 64));
         assert!(matches!(transfer, Transfer::Idle(_)));
     }
     host.expect(receive(&invoke("root", "{}")), vec![], run(1, "root", "{}"));

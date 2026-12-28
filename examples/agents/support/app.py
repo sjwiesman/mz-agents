@@ -105,7 +105,7 @@ async def close(case: Case) -> None:
 
 
 def payment(ctx: ReadCtx, case: Ticket, cents: int) -> Payment:
-    order = ctx.read(orders, case.order_id)
+    order = ctx.rows(orders).get(case.order_id)
     if order is None:
         raise ToolError("The ticket names no known order.")
     if not 0 < cents <= order.cents:

@@ -60,7 +60,6 @@ INPUTS = (
     "sample_sources",
     "settlements",
     "slots",
-    "step_requests",
     "stock",
     "tracked",
 )

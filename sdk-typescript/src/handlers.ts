@@ -20,32 +20,46 @@ type Awaitable<T> = T | Promise<T>;
 
 // What a function can ask for
 
-/** What `ctx.read` returns if there is a row or a result. */
+/** A row of a view, or the result of another function. */
 export type ReadResult<Source> = Source extends AnyView
   ? Infer<Source["row"]>
   : Source extends AnyWorkflow | AnyDecision
     ? Infer<Source["output"]>
     : AdvancedOutput<Source>;
 
-/** What `ctx.readItem` returns if the page has a result for the key. */
+/** The result that a decision with a page has for one item. */
 export type ReadItem<Source extends AnyPageDecision> =
   Infer<Source["output"]> extends readonly (infer Item)[] ? Item : never;
+
+/**
+ * The rows of a view, or the results of a function, by key. The function runs again when a row that it looked
+ * up changes, and also when a missing one appears. All rows of one run are from the same time.
+ */
+export interface Rows<T> {
+  /** The row with this key, or undefined if there is none. */
+  get(key: string): Promise<T | undefined>;
+  /**
+   * The row with this key. Without one the function stops here, and runs again once there is one.
+   *
+   * Waiting is no decision. What the workflow holds stays as it is, nothing is published or frozen, and
+   * `mw.missing_rows` lists the key. To let go of something when a row is missing, use `get` and return.
+   *
+   * A result that is null exists, so this returns it.
+   */
+  getOrWait(key: string): Promise<T>;
+}
 
 /** What a decision can ask for. It accepts only what the definition lists in `reads`. */
 export interface ReadContext<G extends Grants = Grants> {
   /**
-   * The row of a view with this key, or the result that another function has for it. It is undefined if there
-   * is none. All reads of one run see the same time.
+   * The rows of a view, or the results that another function has for its rows.
+   *
+   *     const terms = await ctx.rows(customers).getOrWait(order.customer);
+   *     const discount = await ctx.rows(discounts).get(order.customer); // undefined if there is none
    */
-  read<S extends Exclude<G["reads"][number], AnyPageDecision>>(
-    source: S,
-    key: string,
-  ): Promise<ReadResult<S> | undefined>;
-  /** The result of one item of a decision with a page, or undefined. */
-  readItem<S extends Extract<G["reads"][number], AnyPageDecision>>(
-    decision: S,
-    key: string,
-  ): Promise<ReadItem<S> | undefined>;
+  rows<S extends Exclude<G["reads"][number], AnyPageDecision>>(source: S): Rows<ReadResult<S>>;
+  /** The results of a decision with a page, by the key of the item. */
+  items<S extends Extract<G["reads"][number], AnyPageDecision>>(decision: S): Rows<ReadItem<S>>;
 }
 
 /** An action that a function lists in both `commits` and `maintains`. */

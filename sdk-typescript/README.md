@@ -42,13 +42,13 @@ Building the artifact needs no provider or connection. Change the build ID when 
 | --- | --- | --- |
 | Follow changing rows, read another view, reuse a computation or recover an unknown booking | `view`, `workflow`, `compute`, `action` with `lookup` | [Shipping](examples/shipping.ts) |
 | Decide once, fall back when refused or set a timer | `decision`, `ctx.sleepUntil`, `ctx.readAt` | [Reminders](examples/reminders.ts) |
-| Decide a page of rows or sample available stock | `page`, `ctx.readItem`, `pool` with `sampledBy` | [Offline consumer](consumer/offline.ts) |
+| Decide a page of rows or sample available stock | `page`, `ctx.items`, `pool` with `sampledBy` | [Offline consumer](consumer/offline.ts) |
 | Quote a price, charge for actual usage, reserve a budget or promote a hold | `observable`, `measured`, `allocation`, `counter`, `Rule` | [Providers](examples/providers.ts) |
 | Repeat a step or reverse earlier commits if a later one fails | `loop`, `saga`, `compensate` | [Returns](examples/returns.ts) |
 | Ask a model to suggest a change | `model`, `agent`, `tool` with `proposes` | [Advice](examples/advice.ts) |
 | Let a tool hold a resource and account for model usage | `scripted`, `maintains`, `rules` | [Dispatch](examples/dispatch.ts) |
 
-The [feature map](../docs/sdk-parity.md) lists the corresponding Python and Java APIs. The [type declarations](src/schema.ts) describe wire types. Use `Infer<typeof Order>` for the TypeScript type of an order, `t.bigint` for integers beyond the safe range, and `t.optional` for a nullable field. A missing row reads as `undefined`.
+The [feature map](../docs/sdk-parity.md) lists the corresponding Python and Java APIs. The [type declarations](src/schema.ts) describe wire types. Use `Infer<typeof Order>` for the TypeScript type of an order, `t.bigint` for integers beyond the safe range, and `t.optional` for a nullable field. A missing row reads as `undefined`, and `getOrWait` suspends the function until the row exists.
 
 ## Wait for effects
 

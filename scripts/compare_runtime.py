@@ -59,7 +59,7 @@ async def main():
     @app.workflow(over=orders, uses=[rates])
     async def quote(ctx: Ctx, order: Order) -> int:
         stats["calls"] += 1
-        rate = ctx.read(rates, order.zone)
+        rate = ctx.rows(rates).get(order.zone)
         assert rate
         return rate.price
 
@@ -181,7 +181,7 @@ calls = Counter()
 @app.loop(uses=[rates])
 async def add(ctx: Ctx, i: int, state: int, size: int) -> Iteration[int]:
     calls[size] += 1
-    rate = ctx.read(rates, f"{size}/{i}")
+    rate = ctx.rows(rates).get(f"{size}/{i}")
     assert rate
     total = state + rate.price
     return Stop(total) if i + 1 == size else Continue(total)

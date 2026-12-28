@@ -56,17 +56,28 @@ function contextOf<G extends Grants>(
 test("a read returns the typed row or result, or undefined", async () => {
   const host = new ScriptedHost({ value: '{"price": 4}' }, {}, { value: '"boxed"' }, { value: '"yes"' }, { value: "7" });
   const ctx = contextOf(ship, host);
-  assert.deepEqual(await ctx.read(rates, "West"), { price: 4 });
-  assert.equal(await ctx.read(rates, "East"), undefined);
-  assert.equal(await ctx.read(pack, "A"), "boxed");
-  assert.equal(await ctx.read(claim, "A"), "yes");
-  assert.equal(await ctx.readItem(rank, "A"), 7);
+  assert.deepEqual(await ctx.rows(rates).get("West"), { price: 4 });
+  assert.equal(await ctx.rows(rates).get("East"), undefined);
+  assert.equal(await ctx.rows(pack).get("A"), "boxed");
+  assert.equal(await ctx.rows(claim).get("A"), "yes");
+  assert.equal(await ctx.items(rank).get("A"), 7);
   assert.deepEqual(host.asked, [
-    { read: { source: "app.rates", key: "West" } },
-    { read: { source: "app.rates", key: "East" } },
-    { read: { source: "@pack", key: "A" } },
-    { read: { source: "@claim", key: "A" } },
-    { read: { source: "@rank", key: "A" } },
+    { read: { source: "app.rates", key: "West", required: false } },
+    { read: { source: "app.rates", key: "East", required: false } },
+    { read: { source: "@pack", key: "A", required: false } },
+    { read: { source: "@claim", key: "A", required: false } },
+    { read: { source: "@rank", key: "A", required: false } },
+  ]);
+});
+
+test("a row that a function waits for is a required read", async () => {
+  const host = new ScriptedHost({ value: '{"price":4}' }, { value: "7" });
+  const ctx = contextOf(ship, host);
+  assert.deepEqual(await ctx.rows(rates).getOrWait("West"), { price: 4 });
+  assert.equal(await ctx.items(rank).getOrWait("A"), 7);
+  assert.deepEqual(host.asked, [
+    { read: { source: "app.rates", key: "West", required: true } },
+    { read: { source: "@rank", key: "A", required: true } },
   ]);
 });
 
@@ -74,11 +85,11 @@ test("a read that cannot work asks nothing", async () => {
   const host = new ScriptedHost();
   const ctx = contextOf(ship, host);
   // The core would replace half of a surrogate pair and read another key.
-  await assert.rejects(ctx.read(rates, "\ud800"), /valid Unicode/);
+  await assert.rejects(ctx.rows(rates).get("\ud800"), /valid Unicode/);
   // @ts-expect-error a decision with a page has a result for each item
-  await assert.rejects(ctx.read(rank, "A"), /use readItem/);
+  assert.throws(() => ctx.rows(rank), /use items/);
   // @ts-expect-error a decision without a page has one result
-  await assert.rejects(ctx.readItem(claim, "A"), /use read/);
+  assert.throws(() => ctx.items(claim), /use rows/);
   assert.deepEqual(host.asked, []);
 });
 
@@ -194,8 +205,8 @@ test("every method refuses a definition that is not known", async () => {
   const ctx = contextOf(ship, host, ({ name }) => {
     throw new TypeError(`${name} is foreign`);
   });
-  await assert.rejects(ctx.read(rates, "West"), /app\.rates is foreign/);
-  await assert.rejects(ctx.readItem(rank, "A"), /rank is foreign/);
+  assert.throws(() => ctx.rows(rates), /app\.rates is foreign/);
+  assert.throws(() => ctx.items(rank), /rank is foreign/);
   await assert.rejects(ctx.call(quote, order), /quote is foreign/);
   await assert.rejects(ctx.freeze(quote, order), /quote is foreign/);
   await assert.rejects(ctx.commit(book, order), /book is foreign/);
@@ -208,8 +219,8 @@ test("every method refuses a definition that is not known", async () => {
 test("a decision can only read, even without the compiler", async () => {
   const host = new ScriptedHost({ value: '{"price":4}' });
   const context = createReadContext(host, anyKnown);
-  assert.deepEqual(Object.keys(context).sort(), ["read", "readItem"]);
+  assert.deepEqual(Object.keys(context).sort(), ["items", "rows"]);
   assert.ok(Object.isFrozen(context));
   const ctx = context as ReadContext<(typeof claim)["grants"]>;
-  assert.deepEqual(await ctx.read(rates, "West"), { price: 4 });
+  assert.deepEqual(await ctx.rows(rates).get("West"), { price: 4 });
 });

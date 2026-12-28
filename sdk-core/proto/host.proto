@@ -119,6 +119,9 @@ message Read {
   // The name of a view, or "@" and the name of a workflow or decision for its result.
   string source = 2;
   string key = 3;
+  // Whether the callback cannot go on without the row. If there is none, it has to unwind, and the
+  // function runs again once the row exists. A row with the value null exists.
+  bool required = 4;
 }
 
 // Ask a compute.

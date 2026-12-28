@@ -9,7 +9,7 @@ Here is an invoice that waits for its goods:
 ```python
 @app.compute(uses=[receipts])
 async def fully_received(ctx: Ctx, po: str, qty: int) -> bool:
-    receipt = ctx.read(receipts, po)
+    receipt = ctx.rows(receipts).get(po)
     return receipt is not None and receipt.qty >= qty
 
 
@@ -19,7 +19,7 @@ async def review(ctx: Ctx, invoice: Invoice) -> str:
         return "matched"
     ctx.maintain(hold, invoice.id)
     await ctx.sleep_until(invoice.remind_at)
-    permission = ctx.read(terms, invoice.id)
+    permission = ctx.rows(terms).get(invoice.id)
     if permission and permission.allowed:
         return await ctx.commit(remind, invoice.id)
     return "short"
@@ -153,7 +153,8 @@ Read the [usage contracts](docs/coordination.md) before choosing a pattern. Clai
 
 | Use | Meaning | Available in |
 | --- | --- | --- |
-| `ctx.read(source, key)` | A row of a view, or another workflow's result, at the current pin. `None` if absent. | Everything |
+| `ctx.rows(source)[key]` | A row of a view, or another workflow's result, at the current pin. [Waits](#wait-for-a-row) if there is none. | Everything |
+| `ctx.rows(source).get(key)` | The same, but `None` if there is none | Everything |
 | `await ctx.call(fn, *args)` | The current answer of a compute, observable or agent | Workflows, computes, loops |
 | `await ctx.loop(fn, init=, inputs=)` | The final state of a loop | Workflows, computes, loops |
 | `await ctx.all(...)` | Several answers or receipts at once | Workflows, computes, loops |
@@ -166,6 +167,41 @@ Read the [usage contracts](docs/coordination.md) before choosing a pattern. Clai
 
 **`uses=` lists everything a function reads**, including views, computes, observables, loops, agents and other workflows. A compute brings what it uses itself. `maintain=` and `commit=` list actions. Whoever uses a compute, loop or agent that acts lists its actions too, so the header of a workflow names everything it can change. Registration checks this.
 
+### Wait for a row
+
+Use `rows[key]` when the code makes no sense without the row, and `rows.get(key)` when absence is an answer. Both are followed. A change to the row runs the function again.
+
+```python
+terms = ctx.rows(customers)[order.customer]  # waits until there is one
+discount = ctx.rows(discounts).get(order.customer)  # None if there is none
+```
+
+**Waiting is no decision.** Without the row the function stops there and runs again once there is one. Until then nothing is published or frozen, and everything that the workflow holds stays as it is. That is so even if the row was there before and somebody deleted it. To let go of a hold when a row is missing, use `get` and return.
+
+A mistyped key waits forever, and that is not a failure. To see who waits for what, query `mw.missing_rows`.
+
+```sql
+SELECT workflow, row_key, source, key FROM mw.missing_rows;
+```
+
+### Follow one view and only consult another
+
+Suppose a shipment holds a dock for the contact on file. A change to the shipment should update the hold, and a change to the contact alone should not. Freeze the contact for each revision of the shipment.
+
+```python
+@app.compute(uses=[contacts])
+async def contact_for(ctx: Ctx, customer: str, revision: int) -> Contact:
+    return ctx.rows(contacts)[customer]
+
+
+@app.workflow(over=shipments, uses=[contact_for], maintain=[dock])
+async def reserve(ctx: Ctx, shipment: Shipment) -> None:
+    contact = await ctx.freeze(contact_for, shipment.customer, shipment.revision)
+    await ctx.maintain(dock, Booking(id=shipment.id, units=shipment.units, phone=contact.phone))
+```
+
+`contact_for` does not use the revision. It only makes each revision a new question, so the contact is looked up again. The revision has to change with every edit and never return to an earlier value. If the contact is missing, nothing is frozen until it exists, and the hold keeps its last target until then.
+
 ## Reuse a loop across changes
 
 Suppose `jobs` drives one workflow per import and `pages` maps each page key to a row with a count. A loop body gets the position, incoming state and explicit inputs. Each call to it is one step.
@@ -176,7 +212,7 @@ from mz_workflows import Continue, Ctx, Iteration, ReadCtx, Stop
 
 @app.loop(uses=[pages])
 async def count_page(ctx: Ctx, i: int, total: int, job_id: str) -> Iteration[int]:
-    page = ctx.read(pages, f"{job_id}/{i}")
+    page = ctx.rows(pages).get(f"{job_id}/{i}")
     if page is None:
         return Stop(total)
     return Continue(total + page.count)
@@ -237,13 +273,13 @@ Use a workflow when a change should revise the result. Use a decision when the f
 ```python
 @app.decision(over=requests, uses=[rates])
 def quote(ctx: ReadCtx, request: Request) -> int | None:
-    rate = ctx.read(rates, request.region)
+    rate = ctx.rows(rates).get(request.region)
     return rate.cents * request.units if rate else None
 ```
 
 The driver key identifies the decision within `quote`. Give a new request a new key. A list, a rejection and JSON null are all legitimate single results. A decision has nothing to wait for, so it is a plain function. Publication happens later, when DDIR validates the driver, fetched keys and source readiness together. A withdrawal before that cutoff cancels the attempt. A changed rate causes another attempt if the request is still eligible.
 
-Another workflow lists `quote` in `uses=` and calls `ctx.read(quote, request_id)`. This also works inside another decision or a workflow that uses allocations. Missing and pending results both appear absent. A downstream decision can permanently publish a fallback on that absence. To require a published result, join the driver to `mw.final_outputs` in SQL before running the workflow. SQL readers use the indexed materialized view directly.
+Another workflow lists `quote` in `uses=` and calls `ctx.rows(quote).get(request_id)`. This also works inside another decision or a workflow that uses allocations. With `get`, missing and pending results both appear absent, and a downstream decision can permanently publish a fallback on that absence. To wait for the published result, use `ctx.rows(quote)[request_id]`. SQL readers use the indexed materialized view directly.
 
 ```sql
 SELECT row_key, value, epoch, ticket
@@ -261,11 +297,11 @@ batch = Page(items="orders", key="id", limit=32)
 
 @app.decision(over=pages, uses=[rules], page=batch)
 def screen(ctx: ReadCtx, orders: OrderPage) -> list[bool]:
-    rule = ctx.read(rules, orders.region)
+    rule = ctx.rows(rules).get(orders.region)
     return [rule is not None and order.qty <= rule.maximum for order in orders.orders]
 ```
 
-Here `ctx.read(screen, order_id)` returns one boolean. A region can drive many pages. Exclude completed keys in SQL **before** applying the ordered limit. The engine waits while any member has already been published. The page view can find the completed keys in `mw.final_outputs`. Call `prepare(db)` to create the `mw` schema, then create the view, then call `install(db, app.build_artifact())`. Both functions are in `mz_workflows_runtime.deployment`.
+Here `ctx.rows(screen).get(order_id)` returns one boolean. A region can drive many pages. Exclude completed keys in SQL **before** applying the ordered limit. The engine waits while any member has already been published. The page view can find the completed keys in `mw.final_outputs`. Call `prepare(db)` to create the `mw` schema, then create the view, then call `install(db, app.build_artifact())`. Both functions are in `mz_workflows_runtime.deployment`.
 
 Keep decisions pure. They can use the driver, direct view reads, other final results and ordinary deterministic Python. Put timers, computes, incremental loops, observations and actions in other workflows. A plain decision uses nothing shared. Give it [rules](#decide-against-shared-balances) when the decision and what it takes must win together.
 
@@ -518,7 +554,7 @@ FROM mw.pending_decisions
 WHERE workflow = 'book';
 ```
 
-The view in `Review` must be listed in `uses=`, keyed by the admission ID, and expose a text field named `outcome`. Include any other fields you want to preserve with the winning row. A unique, ready row with the acceptance label publishes the proposed result. A release label publishes the associated alternative. Missing, ambiguous or unrecognized rows leave the decision pending. Only the terminal result appears in `mw.final_outputs` and `ctx.read(book, key)`.
+The view in `Review` must be listed in `uses=`, keyed by the admission ID, and expose a text field named `outcome`. Include any other fields you want to preserve with the winning row. A unique, ready row with the acceptance label publishes the proposed result. A release label publishes the associated alternative. Missing, ambiguous or unrecognized rows leave the decision pending. Only the terminal result appears in `mw.final_outputs` and `ctx.rows(book).get(key)`.
 
 The first eligible row in Materialize time wins permanently, even if it disappears before the subscription catches up. [Trading SQL](examples/workflows/trading/inputs.sql) selects authorized votes before the deadline and emits an `expired` row at the deadline. The review service writes to its own database. A vote that reaches Materialize late cannot win on the strength of an earlier timestamp supplied by the reviewer. Without a matching row the hold can remain indefinitely.
 
@@ -823,7 +859,7 @@ Workers never connect to Materialize. The installer, runtime and any trusted app
 SELECT workflow, row_key, value FROM mw.workflow_outputs;
 ```
 
-Invalidation immediately retracts the current return. For reporting during repair, query `mw.decision_status(workflow, row_key, last_value, valid)`. Workflow code reads a producer with `ctx.read(producer, key)` and inherits its validity dependency. A successful null reads like an absent row. Return a value that says so if the difference matters. An authoritative driver removal withdraws the output.
+Invalidation immediately retracts the current return. For reporting during repair, query `mw.decision_status(workflow, row_key, last_value, valid)`. Workflow code reads a producer with `ctx.rows(producer).get(key)` and inherits its validity dependency. With `get`, a successful null reads like an absent row. `ctx.rows(producer)[key]` returns it, and waits only for a result that does not exist. An authoritative driver removal withdraws the output.
 
 A key with several rows has no value, even if the rows are equal. Whatever needs it [fails](#when-code-or-a-worker-fails) as `ambiguous` in `mw.failures` until one row is left. Other keys go on. A null key blocks the projection, and `mw.failures` does not show that. Supply `readiness="schema.coverage"` when empty data could indicate a backfill or outage. That view must contain exactly one row with `ready = true` before the engine can rely on presence or absence. Without this optional check the projection is assumed complete.
 

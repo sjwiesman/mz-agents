@@ -18,7 +18,7 @@ def test_cutoff_and_output_read(mz):
         @app.compute(uses=[rates])
         async def low(ctx: Ctx, zone: str) -> bool:
             calls.append("low")
-            rate = ctx.read(rates, zone)
+            rate = ctx.rows(rates).get(zone)
             assert rate
             return rate.price <= 5
 
@@ -29,7 +29,7 @@ def test_cutoff_and_output_read(mz):
 
         @app.workflow(over=orders, uses=[quote])
         async def report(ctx: Ctx, order: Order) -> int:
-            value = ctx.read(quote, "A17")
+            value = ctx.rows(quote).get("A17")
             assert value
             calls.append("report")
             return value * 10
@@ -58,7 +58,7 @@ def test_step_and_live_use(mz):
 
         @app.compute(uses=[rates])
         async def rate(ctx: Ctx, zone: str) -> int:
-            found = ctx.read(rates, zone)
+            found = ctx.rows(rates).get(zone)
             assert found
             return found.price
 
@@ -89,7 +89,7 @@ turns = []
 @forest.loop(uses=[cells])
 async def weigh(ctx: Ctx, i: int, state: int, limit: int) -> Iteration[int]:
     turns.append(i)
-    cell = ctx.read(cells, str(i))
+    cell = ctx.rows(cells).get(str(i))
     assert cell
     total = state + int(cell.price > 5)
     return Stop(total) if i + 1 == limit else Continue(total)
@@ -135,7 +135,7 @@ def test_blocked_child_and_driver_switch(mz):
         @app.compute(uses=[rates])
         async def price(ctx: Ctx, zone: str) -> int:
             calls.append(zone)
-            found = ctx.read(rates, zone)
+            found = ctx.rows(rates).get(zone)
             assert found
             return found.price
 

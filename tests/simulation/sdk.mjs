@@ -11,9 +11,14 @@ const steps = ["pick", "pack", "send"].map(name =>
 const sell = saga("sell", { over: orders, output: t.text, commits: steps });
 const alarms = view("app.alarms", { key: "id", row: t.record({ id: t.text, due: t.integer }) });
 const wake = workflow("wake", { over: orders, output: t.text, reads: [alarms] });
-const app = application("campaign", sell, wake).bindings().bind(wake, async (ctx, row) => {
-  const alarm = await ctx.read(alarms, row.id);
+const need = workflow("need", { over: orders, output: t.text, reads: [alarms] });
+const app = application("campaign", sell, wake, need).bindings().bind(wake, async (ctx, row) => {
+  const alarm = await ctx.rows(alarms).get(row.id);
   if (!alarm) return "absent";
+  await ctx.sleepUntil(new Date(alarm.due));
+  return "awake/" + (await ctx.readAt()).getTime();
+}).bind(need, async (ctx, row) => {
+  const alarm = await ctx.rows(alarms).getOrWait(row.id);
   await ctx.sleepUntil(new Date(alarm.due));
   return "awake/" + (await ctx.readAt()).getTime();
 }).bind(sell, async (ctx, row) => {
@@ -25,18 +30,21 @@ for (const step of steps) app.bind(step, { apply: () => "", compensate: () => {}
 const kit = WorkerTestKit.of(app);
 
 for await (const line of createInterface({ input: process.stdin })) {
-  const [id, replies, due] = line.split(" ");
+  const [id, replies, due, how] = line.split(" ");
   if (due !== undefined) {
     const alarm = await kit.at(new Date(Number(replies))).answering(() => {
       if (due === "pending") return Reply.pending();
       if (due === "absent") return Reply.absent();
       return Reply.value({ id, due: Number(due) });
-    }).run(wake, { id });
+    }).run(how === "need" ? need : wake, { id });
     const [read] = alarm.requests;
     if (alarm.requests.length !== 1 || read.kind !== "read" || read.source !== alarms || read.key !== id) {
       throw new Error("unexpected read for " + line);
     }
     let status = alarm.end.kind;
+    if (status === "waiting" && alarm.end.missing) {
+      status = "missing/" + alarm.end.missing.source.name + "/" + alarm.end.missing.key;
+    }
     if (status === "sleeping") status += "/" + alarm.end.until.getTime();
     if (status === "finished") status = alarm.result();
     console.log("read/" + id + " " + status);

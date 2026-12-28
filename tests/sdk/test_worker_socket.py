@@ -42,7 +42,7 @@ def pricing(log: list[str], before: Callable[[], None] = lambda: None) -> App:
     async def total(ctx: Ctx, order: Order) -> int:
         try:
             before()
-            rate = ctx.read(rates, order.zone)
+            rate = ctx.rows(rates).get(order.zone)
             assert rate
             log.append(f"price {rate.price}")
             return rate.price

@@ -120,12 +120,12 @@ public final class Providers {
     }
 
     private static String invoice(WorkflowContext ctx, Request request) throws EffectUnknownException {
-        var cents = ctx.read(PRICE, request.id());
+        var cents = ctx.read(PRICE, request.id()).toOptional();
         if (cents.isEmpty()) {
             return "unpriced";
         }
         try {
-            return ctx.maintain(BOOK, request).await() + "=" + cents.get();
+            return ctx.maintain(BOOK, request).await() + "=" + cents.orElseThrow();
         } catch (EffectRefusedException refused) {
             return "refused";
         }

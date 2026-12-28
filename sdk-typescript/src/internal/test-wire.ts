@@ -53,7 +53,7 @@ export type End =
   | { readonly outcome: "final"; readonly final: Final }
   | { readonly outcome: "deadlineMs"; readonly deadlineMs: Int64 }
   | { readonly outcome: "failure"; readonly failure: string }
-  | { readonly outcome: "suspended" | "paused" | "step" | "gap" };
+  | { readonly outcome: "suspended" | "missing" | "paused" | "step" | "gap" };
 
 export type Fact =
   | { readonly site: "declare"; readonly declare: Declaration }
@@ -61,8 +61,9 @@ export type Fact =
   | { readonly site: "fetch"; readonly fetch: Fetch }
   | { readonly site: "lookup"; readonly lookup: Lookup }
   | { readonly site: "end"; readonly end: End }
-  // Both repeat something that the core has the answer to.
-  | { readonly site: "repeat" | "reread" };
+  // Both repeat something that the core has the answer to. A read has the ID that the runtime gave it.
+  | { readonly site: "reread"; readonly reread: number }
+  | { readonly site: "repeat" };
 
 export interface Batch {
   /** The ordinal of the first fact. The first one of a job is 1. */

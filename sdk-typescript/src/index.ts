@@ -62,6 +62,7 @@ export type {
   ReadItem,
   ReadResult,
   Review,
+  Rows,
 } from "./handlers.js";
 export {
   type ClaudeEffort,

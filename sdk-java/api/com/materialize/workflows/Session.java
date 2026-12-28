@@ -729,12 +729,12 @@ final class Session {
         }
 
         @Override
-        public <R> Optional<R> read(View<R> view, String key) {
+        public <R> Lookup<R> read(View<R> view, String key) {
             return read(view, view.name(), key, view.row());
         }
 
         @Override
-        public <R> Optional<R> read(Decision<?, R> decision, String key) {
+        public <R> Lookup<R> read(Decision<?, R> decision, String key) {
             if (decision.page() != null) {
                 throw new IllegalArgumentException(decision + ": it settles a page, so use readItem");
             }
@@ -743,7 +743,7 @@ final class Session {
 
         @Override
         @SuppressWarnings("unchecked") // The components of an R[] have the class of R.
-        public <R> Optional<R> readItem(Decision<?, R[]> decision, String key) {
+        public <R> Lookup<R> readItem(Decision<?, R[]> decision, String key) {
             if (decision.page() == null) {
                 throw new IllegalArgumentException(decision + ": it settles no page, so use read");
             }
@@ -756,21 +756,32 @@ final class Session {
             return "@" + function.name();
         }
 
-        /** Reads a row or a result. One that is null looks like one that is not there. */
-        final <R> Optional<R> read(Definition from, String source, String key, Class<R> type) {
-            return fetch(from, source, key).map(json -> Json.read(json, type));
+        final <R> Lookup<R> read(Definition from, String source, String key, Class<R> type) {
+            return lookup(from, source, key, json -> Json.read(json, type));
         }
 
-        /** The JSON of a row or a result, if there is one. */
-        final Optional<String> fetch(Definition from, String source, String key) {
+        /** Reads a row or a result now, and asks again if the handler turns out to need a missing one. */
+        final <R> Lookup<R> lookup(Definition from, String source, String key, Function<String, R> decode) {
             usable();
             declared(from);
             if (!Checks.unicode(key)) {
                 throw new IllegalArgumentException(from + ": a key is valid Unicode");
             }
-            var read = Read.newBuilder().setToken(token).setSource(source).setKey(key);
-            Resume answer = request(this, Input.newBuilder().setRead(read).build());
-            return answer.hasValue() ? Optional.of(answer.getValue()) : Optional.empty();
+            Resume answer = fetch(source, key, false);
+            return answer.hasValue()
+                    ? Lookup.found(decode.apply(answer.getValue()))
+                    // The core remembers that there is none and unwinds the handler.
+                    : Lookup.missing(() -> decode.apply(fetch(source, key, true).getValue()));
+        }
+
+        private Resume fetch(String source, String key, boolean required) {
+            usable();
+            var read = Read.newBuilder()
+                    .setToken(token)
+                    .setSource(source)
+                    .setKey(key)
+                    .setRequired(required);
+            return request(this, Input.newBuilder().setRead(read).build());
         }
     }
 
@@ -781,21 +792,21 @@ final class Session {
         }
 
         @Override
-        public <R> Optional<R> read(Workflow<?, R> workflow, String key) {
+        public <R> Lookup<R> read(Workflow<?, R> workflow, String key) {
             return read(workflow, output(workflow), key, workflow.output());
         }
 
         @Override
-        public <R> Optional<SagaResult<R>> read(Saga<?, R> saga, String key) {
-            return fetch(saga, output(saga), key).map(json -> SagaResults.read(json, saga.output()));
+        public <R> Lookup<SagaResult<R>> read(Saga<?, R> saga, String key) {
+            return lookup(saga, output(saga), key, json -> SagaResults.read(json, saga.output()));
         }
 
         @Override
-        public <R> Optional<AgentRun<R>> read(Agent<?, R> agent, String key) {
+        public <R> Lookup<AgentRun<R>> read(Agent<?, R> agent, String key) {
             if (agent.over().isEmpty()) {
                 throw new IllegalArgumentException(agent + ": it works on a case, so run it");
             }
-            return fetch(agent, output(agent), key).map(json -> AgentRuns.read(json, agent.output()));
+            return lookup(agent, output(agent), key, json -> AgentRuns.read(json, agent.output()));
         }
 
         @Override

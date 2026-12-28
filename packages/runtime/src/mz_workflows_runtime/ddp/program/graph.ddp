@@ -115,7 +115,27 @@ let mismatches = positions - same_value - same_absence;
 -- it cannot prove agreement. If the helper still stores $4,
 -- the caller's comparison can pass even though West has changed. We need a
 -- separate test of the helper's own evidence.
-let by_child = current_links
+--
+--   sealed      (owner, child) -> the answer that ctx.freeze has settled
+--   requests    (caller, edge) for a caller that stopped to freeze that child
+--   had_seal    those of them whose child has a seal
+--   relied_on   the other edges, whose children still have to agree
+--
+-- A seal needs no evidence any more. Suppose A17 froze price(West), and West
+-- goes away before A17 runs again. Repairing the helper would wait for West,
+-- and A17 would never see the $4 that it has. So the edge that asked for the
+-- seal stops counting. Another call of price(West) without ctx.freeze has an
+-- edge of its own, which stays. sealed has the seals of earlier cuts, and
+-- section 8 adds the new ones.
+--
+-- requests also has edges whose child stopped without an answer. Another call
+-- of A17 can freeze that child first, and then this caller has its seal.
+var sealed : (NodeKey, Json);
+let requests = current_links | filter((_, edge : Edge) -> (edge.seal, 1) eq);
+let had_seal = requests | map(((o, q), edge : Edge) -> ((o, edge.child), ((o, q), edge)))
+    | join(sealed, (_, (use, _)) -> use);
+let relied_on = current_links - had_seal;
+let by_child = relied_on
     | map(((o, q), (p, child, expected, _)) -> ((o, child), (((o, q), p), expected)));
 let node_values = graph | filter((_, v : Node) -> (v.result, () inject Suspended) ne)
     | map((n, v : Node) -> (n, v.result));
@@ -225,45 +245,7 @@ set previous = standing;
 output "live" = live;
 output "standing" = standing;
 
--- 7. When can the caller freeze a child's answer?
---
--- A call made with ctx.freeze asks to keep the first safe answer even if
--- the child's inputs change. The permanent record of that answer is a
--- seal. The caller waits for the seal before it continues.
---
--- requests are the edges that asked for a seal. A safe caller can propose
--- only a completed child value. An invalid caller cannot freeze an answer
--- even if the child still has one in storage.
-var sealed : (NodeKey, Json);
-let requests = current_links | filter((_, edge : Edge) -> (edge.seal, 1) eq);
-let safe = requests - (requests(n, r) * invalid(n, _) |- (n, r));
-
---   proposals   (owner, child question) -> expected JSON
---
--- The worker stopped at this use, so no subsequent work influenced the
--- choice. The seal survives withdrawal. An ordinary call of that same
--- question still follows the child's current evidence.
-let proposals = safe((o, _), Edge { child, expected = Completed(value), .. }) |- ((o, child), value);
-
--- additions fills absent seal keys. The key is (owner, child question).
--- Existing seals survive changes to the child and outrank ordinary reuse.
--- The separate reuse index remains reactive for an ordinary call.
-let additions = proposals - (proposals(k, v) * sealed(k, _) |- (k, v));
-let seals = sealed + additions;
-set sealed = seals;
-
---   steps   node -> (sealed bit, JSON)
---
--- A reusable but unsealed answer saves an execution. The caller still has
--- to suspend for a seal. resume marks callers with a step site for another
--- pass so they can read the decision.
-struct StepAnswer = { sealed: int, value: Text };
-let unsealed = reusable(n, v) * !seals(n, _) |- (n, v);
-output "steps" = (seals | map((n, v) -> (n, StepAnswer { sealed = 1, value = v })))
-    + (unsealed | map((n, v) -> (n, StepAnswer { sealed = 0, value = v })));
-let resume = requests | map((n, _) -> (n, ()));
-
--- 8. Which site should run next?
+-- 7. Which site should run next?
 --
 --   issues    (node, position) -> local or propagated failure
 --   first     earliest such site per node
@@ -292,7 +274,9 @@ let descend = callers | join(follow, (child, (np, _)) -> (np, child))
 
 -- A wanted node can run here only when it neither waits on an input nor
 -- needs a child repaired first. A timer or gap can qualify without a bad
--- read at any particular site. So can a retry.
+-- read at any particular site. So can a retry. resume has the callers that
+-- stopped for a seal, which run once more to read it.
+let resume = requests | map((n, _) -> (n, ())) | distinct;
 let wanted = invalid + resume | distinct;
 
 --   wanted      nodes needing repair or resumption
@@ -314,6 +298,51 @@ let starts = attached | join(driving, (_, (n, _)) -> (n, ()));
 -- Follow the selected repair edge within its owner. Crossing into
 -- shipping's producer would assign another owner's work to this worker.
 let walk = call propagate { seeds = starts, edges = descend };
+
+--   actionable   the visited node with nothing wrong, at most one per owner
+--
+-- That is where the workflow stands now. It waits there for something other
+-- than a repair. A node elsewhere can be valid as well, but it belongs to a
+-- path that nobody may take any more. So only this one can make requests, sleep
+-- or freeze an answer on behalf of its owner.
+let actionable = walk::reached - (walk::reached(n, ()) * invalid(n, _) |- (n, ()));
+
+-- 8. When can the caller freeze a child's answer?
+--
+-- A call made with ctx.freeze asks to keep the first safe answer even if
+-- the child's inputs change. The permanent record of that answer is a
+-- seal. The caller waits for the seal before it continues.
+--
+-- requests of section 3 are the edges that asked for a seal. Only an actionable
+-- caller can propose one, and only with a completed child value. It is not
+-- enough that the caller is valid itself. Suppose A17 may ask for a price only
+-- while its account is open, and the call that freezes the price is one level
+-- down. The account closes. Nothing in that call is out of date, but A17 does
+-- not come that far any more.
+let safe = requests(n, r) * actionable(n, _) |- (n, r);
+
+--   proposals   (owner, child question) -> expected JSON
+--
+-- The worker stopped at this use, so no subsequent work influenced the
+-- choice. The seal survives withdrawal. An ordinary call of that same
+-- question still follows the child's current evidence.
+let proposals = safe((o, _), Edge { child, expected = Completed(value), .. }) |- ((o, child), value);
+
+-- additions fills absent seal keys. The key is (owner, child question).
+-- Existing seals survive changes to the child and outrank ordinary reuse.
+-- The separate reuse index remains reactive for an ordinary call.
+let additions = proposals - (proposals(k, v) * sealed(k, _) |- (k, v));
+let seals = sealed + additions;
+set sealed = seals;
+
+--   steps   node -> (sealed bit, JSON)
+--
+-- A reusable but unsealed answer saves an execution. The caller still has
+-- to suspend for a seal.
+struct StepAnswer = { sealed: int, value: Text };
+let unsealed = reusable(n, v) * !seals(n, _) |- (n, v);
+output "steps" = (seals | map((n, v) -> (n, StepAnswer { sealed = 1, value = v })))
+    + (unsealed | map((n, v) -> (n, StepAnswer { sealed = 0, value = v })));
 
 -- 9. What question does the scheduler get?
 --

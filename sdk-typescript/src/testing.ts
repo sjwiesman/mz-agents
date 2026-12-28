@@ -41,7 +41,8 @@ export type HandlerOutcome<Result> =
 /**
  * How a run ended. Except after `finished`, the runtime would run the function again from the top later.
  *
- * - `waiting`: a reply was pending.
+ * - `waiting`: a reply was pending. If the function waits with `getOrWait` for a row that does not exist,
+ *   `missing` names it.
  * - `sleeping`: the function sleeps. Run it again with `kit.at(until)` to see what it does then.
  * - `paused`: an Unknown left the function.
  */
@@ -66,7 +67,9 @@ export class TestRun<Output> {
   result(): Output {
     if (this.end.kind === "finished") return this.end.result;
     const asked = this.requests.map(describe).join(", ") || "no request";
-    throw new Error(`the function did not finish: it is ${this.end.kind} after ${asked}`);
+    const missing = this.end.kind === "waiting" ? this.end.missing : undefined;
+    const why = missing ? `${this.end.kind} for ${missing.source.name} ${missing.key}` : this.end.kind;
+    throw new Error(`the function did not finish: it is ${why} after ${asked}`);
   }
 }
 

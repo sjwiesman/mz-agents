@@ -68,6 +68,17 @@ class Waiting(NamedTuple):
     place: int
 
 
+class MissingRow(NamedTuple):
+    """A call that cannot go on without a row that does not exist. waiting.ddp finds it."""
+
+    owner: tuple[str, str]
+    name: str
+    args: str
+    source: str
+    key: str
+    since: int
+
+
 class Failure(NamedTuple):
     """Something that the engine has given up on. failures.ddp says when that happens."""
 
@@ -80,6 +91,7 @@ class Failure(NamedTuple):
 
 
 FAILURE = (str, (str, str), str, str, str, int)
+MISSING_ROW = ((str, str), str, str, str, str, int)
 WAITING = ((str, str), str, str, str, str, int, int)
 
 
@@ -115,6 +127,8 @@ def mirror_rows(epoch: int, changes: dict[str, list[Update]]) -> list[tuple]:
                 balance = checked(int, row_value)
             elif kind == "waiting":
                 encoded = json.dumps(Waiting(*checked(WAITING, row_value))._asdict())
+            elif kind == "missing_rows":
+                encoded = json.dumps(MissingRow(*checked(MISSING_ROW, row_value))._asdict())
             elif kind == "failures":
                 failure = Failure(*checked(FAILURE, row_value))
                 if failure.kind == "ambiguous":

@@ -82,7 +82,7 @@ def encode(schema: TypeAdapter[Any], value: Any) -> str:
 
 @dataclass(frozen=True)
 class View[M: BaseModel]:
-    """A view that app.view declared. Read a row with ctx.read(view, key)."""
+    """A view that app.view declared. Read a row with ctx.rows(view).get(key)."""
 
     name: str
     key: str
@@ -95,7 +95,7 @@ class View[M: BaseModel]:
 
             yield wait_for(rates.live("EUR").cents <= 120)
 
-        The value can differ from what the function read with ctx.read. While the row is missing, the
+        The value can differ from what the function read with ctx.rows. While the row is missing, the
         request waits.
         """
         return Row(self, key, self.fields)
@@ -301,7 +301,7 @@ class Page:
         def screen(ctx: ReadCtx, page: OrderPage) -> list[bool]: ...
 
     Return one value for each record, in the same order. Read a record's value with its own key, as
-    in ctx.read(screen, order_id). All of them become final together, or none does. Leave records that
+    in ctx.rows(screen).get(order_id). All of them become final together, or none does. Leave records that
     are already decided out of the view. A decision with a page has no rules.
 
         items    the list field of the row
@@ -398,7 +398,7 @@ class Compute[**P, R](Function):
 
 
 class Workflow[R](Function):
-    """What app.workflow returns. Read a result with ctx.read(workflow, key)."""
+    """What app.workflow returns. Read a result with ctx.rows(workflow).get(key)."""
 
     if TYPE_CHECKING:
 
@@ -406,7 +406,11 @@ class Workflow[R](Function):
 
 
 class Decision[R](Function):
-    """What app.decision returns. Read a result with ctx.read(decision, key). None means not made yet."""
+    """What app.decision returns. Read a result with ctx.rows(decision)[key], which waits until it is made.
+
+    ctx.rows(decision).get(key) does not wait. It returns None if the decision is not made yet, and also if
+    its result is None.
+    """
 
     if TYPE_CHECKING:
 
@@ -427,6 +431,15 @@ class Decide[M](Protocol):
     def __call__[R](self, body: Callable[[ReadCtx, M], Proposal[R]]) -> Decision[R]: ...
     @overload
     def __call__[R](self, body: Callable[[ReadCtx, M], R]) -> Decision[R]: ...
+
+
+class DecidePage[M](Protocol):
+    """The function returns the values of a whole page, and a reader gets the one of its key."""
+
+    @overload
+    def __call__[R](self, body: Callable[[ReadCtx, M], Proposal[list[R]]]) -> Decision[R]: ...
+    @overload
+    def __call__[R](self, body: Callable[[ReadCtx, M], list[R]]) -> Decision[R]: ...
 
 
 type Use = View | Function | Observable | Loop
@@ -880,7 +893,7 @@ class App:
         something it read changes, or when somebody adds the row to mw.retries.
 
         It must be async and annotate its result. The name of the function names the workflow. Other
-        functions read the result with ctx.read(fulfill, key). Return a value and not None if readers have
+        functions read the result with ctx.rows(fulfill).get(key). Return a value and not None if readers have
         to tell "nothing" from "no such row".
 
         Args:
@@ -893,6 +906,21 @@ class App:
         maintain, commit = self._actions(maintain, commit)
         return self._register(Workflow, over, uses, maintain, commit)
 
+    @overload
+    def decision[M: BaseModel](
+        self, *, over: View[M], uses: Iterable[View | Decision] = (), page: Page
+    ) -> DecidePage[M]: ...
+    @overload
+    def decision[M: BaseModel](
+        self,
+        *,
+        over: View[M],
+        uses: Iterable[View | Decision] = (),
+        rules: Callable[[M], Iterable[Rule]] | None = None,
+        wait: bool = False,
+        place: Place | None = None,
+        page: None = None,
+    ) -> Decide[M]: ...
     def decision[M: BaseModel](
         self,
         *,
@@ -902,7 +930,7 @@ class App:
         wait: bool = False,
         place: Place | None = None,
         page: Page | None = None,
-    ) -> Decide[M]:
+    ) -> Decide[M] | DecidePage[M]:
         """Register a function that decides each row of a view once. The result never changes.
 
         Use it when the first valid answer must stand, such as a quote or who gets the last seat. Use
@@ -920,7 +948,8 @@ class App:
         result and everything the rules take become final together.
 
         The result stays when the row goes away. To decide again, use a new key. Find results in
-        mw.final_outputs, or read them with ctx.read, where a missing decision reads as None.
+        mw.final_outputs, or read them with ctx.rows. There rows[key] waits for the decision, and
+        rows.get(key) returns None until it is made.
 
         Args:
             over: The view whose rows start it.
@@ -980,7 +1009,7 @@ class App:
 
             @app.compute(uses=[receipts])
             async def received(ctx: Ctx, order: str, units: int) -> bool:
-                receipt = ctx.read(receipts, order)
+                receipt = ctx.rows(receipts).get(order)
                 return receipt is not None and receipt.units >= units
 
         Call it with await ctx.call(received, order.id, order.units). If something it read changes, it
@@ -1010,7 +1039,7 @@ class App:
 
             @app.loop(uses=[pages])
             async def add_page(ctx: Ctx, i: int, total: int, job: str) -> Iteration[int]:
-                page = ctx.read(pages, f"{job}/{i}")
+                page = ctx.rows(pages).get(f"{job}/{i}")
                 if page is None:
                     return Stop(total)
                 return Continue(total + page.count)
@@ -1078,7 +1107,7 @@ class App:
             @app.tool(uses=[docks])                         # looks something up
             async def dock_size(ctx: ReadCtx, dock: str) -> int:
                 \"\"\"How many loads fit at a dock.\"\"\"
-                row = ctx.read(docks, dock)
+                row = ctx.rows(docks).get(dock)
                 if row is None:
                     raise ToolError(f"There is no dock {dock}.")
                 return row.spaces

@@ -35,7 +35,7 @@ rates = app.view("app.rates", "zone", Rate)
 
 @app.compute(uses=[rates])
 async def price(ctx: Ctx, zone: str) -> int:
-    rate = ctx.read(rates, zone)
+    rate = ctx.rows(rates).get(zone)
     return rate.price if rate else 0
 
 
@@ -43,6 +43,13 @@ async def price(ctx: Ctx, zone: str) -> int:
 async def total(ctx: Ctx, order: Order) -> int:
     first = await ctx.call(price, order.zone)
     return first + await ctx.call(price, order.zone)
+
+
+@app.workflow(over=orders, uses=[rates])
+async def need(ctx: Ctx, order: Order) -> int:
+    """Look first and then wait, so that the frames are the same in every language."""
+    found = ctx.rows(rates).get(order.zone)
+    return (found or ctx.rows(rates)[order.zone]).price
 
 
 @app.action(key="self")

@@ -54,7 +54,7 @@ async def remind(op: ActionCtx, target: str) -> str:
 
 @app.compute(uses=[receipts])
 async def fully_received(ctx: Ctx, po: str, qty: int) -> bool:
-    receipt = ctx.read(receipts, po)
+    receipt = ctx.rows(receipts).get(po)
     return receipt is not None and receipt.qty >= qty
 
 
@@ -64,7 +64,7 @@ async def review(ctx: Ctx, invoice: Invoice) -> str:
         return "matched"
     ctx.maintain(hold, invoice.id)
     await ctx.sleep_until(invoice.remind_at)
-    permission = ctx.read(terms, invoice.id)
+    permission = ctx.rows(terms).get(invoice.id)
     if permission and permission.allowed:
         return await ctx.commit(remind, invoice.id)
     return "short"
@@ -72,4 +72,4 @@ async def review(ctx: Ctx, invoice: Invoice) -> str:
 
 @app.workflow(over=invoices, uses=[review])
 async def report(ctx: Ctx, invoice: Invoice) -> str | None:
-    return ctx.read(review, invoice.id)
+    return ctx.rows(review).get(invoice.id)

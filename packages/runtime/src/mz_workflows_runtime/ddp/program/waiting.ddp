@@ -13,6 +13,9 @@
 --   probe     wait until errors/West is 0    balance   errors/West     needs 0
 --
 -- One more reason is never, for a rule that compares constants and fails.
+--
+-- A call can also stop before it asks for anything, because it needs a row that
+-- does not exist. Section 6 lists those calls and their rows.
 
 -- 1. Who was left over?
 --
@@ -120,8 +123,50 @@ output "waiting" = why_waiting | join(request_names, (p, (why, who)) -> (p, (why
     | join(request_places, (_, (((reason, name, n), (id, owner, action, key)), at)) ->
         ((id, ((reason, ":") append, name) append), (owner, action, key, reason, name, n, at)));
 
+-- 6. Which rows does somebody need that do not exist?
+--
+-- A17 needs the terms of acme, and nobody has written them. The call stopped at
+-- its read. nodes.ddp keeps that read like any other, so the row wakes the call.
+-- This only says what it waits for. Without it, a mistyped key would look like
+-- nothing at all.
+--
+--   needs_row      (call, position) -> () for a call that stopped there
+--   missing_rows   (workflow:key, function:arguments) -> (owner, function,
+--                  arguments, source, key, since)
+--
+-- An invalid call is about to run again or waits for something else. It leaves
+-- the list, so a row that has just arrived is never listed as missing.
+--
+-- Suppose A17 changes its customer from acme to apex. The call for the terms of
+-- acme is still on record, and nothing in it is out of date. Nobody asks for it
+-- any more, though. Only the walk of graph.ddp can tell. It starts at the
+-- current drivers and goes no further than the first site that has to change.
+-- actionable has the valid call at its end.
+--
+-- Two pages can share a record by mistake. Once one of them has decided, the
+-- other never runs again, so it waits for nothing. eligible of admission.ddp
+-- drops it in the same cut.
+--
+-- A call can also need a decision. Readers see one in the cut after it becomes
+-- final, but the mirror shows it at once. still_missing drops the calls that wait
+-- for a decision of this very cut, so nobody sees both.
+let needs_row = graph | filter((_, node : Node) -> (node.missing, 0) gt)
+    | map((n, node : Node) -> ((n, (node.missing, 1) sub), ()));
+let absent_rows = current_reads | map((n, read : Read) -> ((n, read.position), (read.source, read.key)));
+let unmet = absent_rows(((o, q), p), row) * needs_row(((o, q), p), _) * actionable((o, q), _) * ?eligible(o, _)
+    |- (row, (o, q));
+let decided_now = bindings_now | filter((_, d : Decision) -> (d.status, () inject Pending) ne)
+    | map(((fn, k), _) -> (fn, k)) | join(names, (_, (k, name)) -> ((name, k), ()));
+let still_missing = unmet - (unmet(row, n) * decided_now(row, _) |- (row, n));
+output "missing_rows" = still_missing | map((row, n) -> (n, row)) | join(recorded, (n, (row, since)) -> (n, (row, since)))
+    | map(((o : Owner, q : Question), ((source, key), since)) ->
+        ((((o.workflow, ":") append, o.key) append, ((q.fn, ":") append, q.args) append),
+            (o, q.fn, q.args, source, key, since)));
+
 -- Place in the program
+--   nodes                           supplies the calls that need a missing row
+--   graph, admission                say which of them somebody still asks for
 --   ledger                          supplies the verdicts, rules and places
 --   admission, allocations, calls   name each request and its owner
 --   pump                            publishes the rows with the balances
---   bridge.sql                      serves them as waiting_requests
+--   bridge.sql                      serves them as waiting_requests and missing_rows

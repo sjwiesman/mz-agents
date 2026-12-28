@@ -4,11 +4,12 @@ import asyncio
 import logging
 from contextlib import suppress
 from datetime import UTC, datetime
+from typing import assert_type
 
 import pytest
 from pydantic import BaseModel
 
-from mz_workflows import App, Ctx, ReadCtx
+from mz_workflows import App, Ctx, Page, ReadCtx, Rows
 from mz_workflows.sdk.worker import evaluate
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import MAX_BATCH, ProtocolError
@@ -59,7 +60,7 @@ def test_an_object_of_another_app_has_no_authority(use, message):
     async def root(ctx: Ctx, row: Row) -> bool:
         match use:
             case "read":
-                ctx.read(other_rows, "a")
+                ctx.rows(other_rows).get("a")
             case "commit":
                 ctx.commit(other_pay, "a")
             case "ask":
@@ -121,7 +122,7 @@ def test_the_first_error_stands_and_nothing_is_sent_after_it(cleanup, error, cap
     @app.workflow(over=rows, uses=[rows], commit=[pay])
     async def root(ctx: Ctx, row: Row) -> bool:
         try:
-            ctx.read(rows, "a")
+            ctx.rows(rows).get("a")
         except BaseException:
             unwound.append(True)
             if cleanup == "commit":
@@ -221,7 +222,7 @@ def test_code_that_swallows_a_suspension_cannot_replace_it(stop, sites, end, aft
     @app.compute(uses=[rows])
     async def child(ctx: Ctx, key: str) -> str:
         with suppress(BaseException):
-            ctx.read(rows, key)
+            ctx.rows(rows).get(key)
         return key
 
     @app.workflow(over=rows, uses=[rows, ask, helper, child], commit=[pay])
@@ -229,7 +230,7 @@ def test_code_that_swallows_a_suspension_cannot_replace_it(stop, sites, end, aft
         with suppress(BaseException):
             match stop:
                 case "read":
-                    ctx.read(rows, "a")
+                    ctx.rows(rows).get("a")
                 case "gap":
                     await ctx.call(helper, "a")
                 case "child":
@@ -269,6 +270,85 @@ def test_code_that_swallows_a_suspension_cannot_replace_it(stop, sites, end, aft
     assert ("Cleanup in root failed" in caplog.text) == (after == "raise")
 
 
+@pytest.mark.parametrize("known", [False, True])
+@pytest.mark.parametrize("kind", ["workflow", "decision", "compute"])
+def test_a_missing_row_stops_the_function_that_needs_it(kind, known):
+    """Code that has already seen that there is none asks nothing again."""
+    app, rows, _, _, _ = shop()
+    facts, after = [], []
+
+    def need(ctx: ReadCtx) -> str:
+        found = ctx.rows(rows)
+        assert not known or found.get("a") is None
+        with suppress(Exception):
+            after.append(found["a"])
+        return "yes"
+
+    @app.compute(uses=[rows])
+    async def child(ctx: Ctx, key: str) -> str:
+        return need(ctx)
+
+    if kind == "decision":
+
+        @app.decision(over=rows, uses=[rows])
+        def root(ctx: ReadCtx, row: Row) -> str:
+            return need(ctx)
+    else:
+
+        @app.workflow(over=rows, uses=[rows, child])
+        async def root(ctx: Ctx, row: Row) -> str:
+            return await ctx.call(child, "a") if kind == "compute" else need(ctx)
+
+    async def exchange(batch):
+        facts.extend(batch.facts)
+        if batch.facts[-1].HasField("lookup"):
+            return pb.Frame(found=pb.Found(reference=pb.Reference(position=0, occurrence="1")))
+        if batch.facts[-1].HasField("fetch"):
+            return pb.Frame(values=pb.Values(read_id=1))
+
+    finish = asyncio.run(evaluate(app, job("root"), exchange))
+    sites = ["fetch", *(["reread"] if known else []), "end"]
+    if kind == "compute":
+        sites = ["lookup", *sites, "end"]
+        assert facts.pop().end == pb.End(suspended=True)
+        sites.pop()
+    assert [fact.WhichOneof("site") for fact in facts] == sites
+    assert facts[-1].end == pb.End(missing=True) and not after
+    assert finish.count == len(facts) + (kind == "compute")
+
+
+def test_rows_look_up_one_key_and_a_null_result_exists():
+    app, rows, _, _, _ = shop()
+    seen = []
+
+    @app.decision(over=rows)
+    def choose(ctx: ReadCtx, row: Row) -> str | None:
+        return None
+
+    @app.workflow(over=rows, uses=[rows, choose])
+    async def root(ctx: Ctx, row: Row) -> bool:
+        # Only ctx.rows checks that the source belongs to this application.
+        with pytest.raises(TypeError, match="Protocols cannot be instantiated"):
+            Rows(ctx, rows)  # ty: ignore
+        seen.extend([ctx.rows(rows)["a"], ctx.rows(choose)["a"], ctx.rows(choose).get("a")])
+        with pytest.raises(TypeError, match="keys must be text"):
+            ctx.rows(rows)[0]  # ty: ignore[invalid-argument-type]
+        with pytest.raises(TypeError, match="is not None"):
+            assert "a" in ctx.rows(rows)
+        with pytest.raises(TypeError, match="by key"):
+            list(ctx.rows(rows))
+        return True
+
+    async def exchange(batch):
+        last = batch.facts[-1]
+        if last.HasField("fetch"):
+            view = last.fetch.source == "app.rows"
+            return pb.Frame(values=pb.Values(read_id=1 if view else 2, payload='{"id":"a"}' if view else "null"))
+
+    asyncio.run(evaluate(app, job("root"), exchange))
+    assert seen == [Row(id="a"), None, None]
+
+
 def test_a_decision_that_swallows_a_suspension_proposes_nothing():
     app, rows, _, _, _ = shop()
     facts = []
@@ -276,7 +356,7 @@ def test_a_decision_that_swallows_a_suspension_proposes_nothing():
     @app.decision(over=rows, uses=[rows])
     def choose(ctx: ReadCtx, row: Row) -> str:
         with suppress(BaseException):
-            ctx.read(rows, "a")
+            ctx.rows(rows).get("a")
         return "yes"
 
     async def exchange(batch):
@@ -307,3 +387,28 @@ def test_code_that_waits_outside_the_sdk_is_unwound():
     with pytest.raises(ProtocolError, match="only through the SDK"):
         asyncio.run(evaluate(app, job("root"), exchange))
     assert unwound == [True]
+
+
+def test_the_reader_of_a_page_gets_the_value_of_one_record():
+    class Item(BaseModel):
+        id: str
+
+    class Sheet(BaseModel):
+        id: str
+        items: list[Item]
+
+    app = App("pages")
+    sheets = app.view("app.sheets", "id", Sheet)
+
+    @app.decision(over=sheets, page=Page(items="items", key="id", limit=4))
+    def screen(ctx: ReadCtx, sheet: Sheet) -> list[bool]:
+        return [True for _ in sheet.items]
+
+    @app.workflow(over=app.view("app.items", "id", Item), uses=[screen, sheets])
+    async def passed(ctx: Ctx, item: Item) -> bool:
+        # The type checker looks at these lines too.
+        assert_type(ctx.rows(sheets), Rows[Sheet])
+        assert_type(ctx.rows(screen).get(item.id), bool | None)
+        return assert_type(ctx.rows(screen)[item.id], bool)
+
+    assert screen.element and screen.element.validate_json("true") is True

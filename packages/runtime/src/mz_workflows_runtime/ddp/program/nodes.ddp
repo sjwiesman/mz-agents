@@ -18,20 +18,22 @@
 -- 1. What kind of answer can a child give?
 --
 -- A call finishes with a value or stops without one. It stops at a read
--- that cannot proceed, a pending wait, a timer, a child that stopped, a gap or
+-- that cannot proceed, a required row that does not exist, a pending wait, a timer, a child that stopped, a gap or
 -- an error in its code. A gap means that the worker reached its work limit
 -- before this call. The next worker starts there. An error has a text in
 -- failure, and its reads explain it like they explain a result. For reads, confirmed absence is a usable
--- answer while a block prevents progress.
+-- answer while a block prevents progress. missing says where a call stopped
+-- because it could not use that answer, as one more than the position of the
+-- read. The read itself is an ordinary Missing, so the row wakes the call.
 enum Invocation = Root | Call;
 enum NodeResult = Completed Json | Suspended;
 enum ReadResult = Present Json | Missing | Blocked;
 
 -- NodeKey -> Node records one result. A node may have many Read and Edge
 -- rows. Each edge saves what the parent relied on at a particular position,
--- including whether that use is a step. A step asks the engine to freeze
--- the child's answer. The permanent record of that value is a seal.
-struct Node = { invocation: Invocation, result: NodeResult, deadline: Millis, gap: int, failure: Text };
+-- including whether that use asks the engine to freeze the child's answer. The
+-- permanent record of that value is a seal.
+struct Node = { invocation: Invocation, result: NodeResult, deadline: Millis, gap: int, failure: Text, missing: int };
 struct Read = { position: int, source: Text, key: Text, result: ReadResult };
 struct Edge = { position: int, child: Question, expected: NodeResult, seal: int };
 
@@ -41,10 +43,10 @@ struct Edge = { position: int, child: Question, expected: NodeResult, seal: int 
 -- JSON value from missing bytes. Even null has bytes. A blocked flag takes
 -- precedence over either interpretation of the read payload.
 struct ReadInput = { position: int, source: Text, key: Text, value: Text, blocked: int };
-struct EdgeInput = { position: int, handle: Text };
+struct EdgeInput = { position: int, handle: Text, freeze: int };
 let returns = wire_returns
-    | map((t, (q : Question, (v, deadline, gap, failure))) ->
-        (t, (q, Node { invocation = (q.args len, () inject Call, () inject Root) select, result = (v len, v inject Completed, () inject Suspended) select, deadline, gap, failure })));
+    | map((t, (q : Question, (v, deadline, gap, failure, missing))) ->
+        (t, (q, Node { invocation = (q.args len, () inject Call, () inject Root) select, result = (v len, v inject Completed, () inject Suspended) select, deadline, gap, failure, missing })));
 let evidence = wire_evidence
     | map((t, (q, (position, source, key, v, blocked))) ->
         let available = (v len, v inject Present, () inject Missing) select in
@@ -64,36 +66,18 @@ let fresh_values = returns | map((t, (q, v : Node)) -> ((t, q), v.result))
     | join(local_handles, ((t, q), (v, h)) -> ((t, h), (q, v)));
 let cited = cached_values + fresh_values;
 
---   positions_in   (ticket, question) -> (position, child handle)
---   last_site      same key -> largest child position
---
--- If price occurs at 1 and 4, minimum of -1 and -4 picks 4. Only that last
--- site can be frozen by a step request. The use at 1 stays reactive.
-let positions_in = wire_calls
-    | map((t, (q, (position, handle))) -> ((t, q), (position, handle)));
-let last_site = positions_in | map((k, (p, _)) -> (k, (0, p) sub)) | min
-    | map((k, neg) -> (k, (0, neg) sub));
-let step_requests = wire_step_requests;
-
---   step_requests  (ticket, caller) -> ()
---   freeze         ((ticket, caller), last position) -> ()
-let freeze = last_site(k, p) * step_requests(k, _) |- ((k, p), ());
-
 -- 3. Resolve every call site, including the repeats.
 --
---   sites   ((ticket, parent), position) -> (child, expected answer)
---   calls   ticket -> (parent, Edge)
+--   positions_in   (ticket, handle) -> ((parent, position), whether to freeze)
+--   calls          ticket -> (parent, Edge)
 --
--- A use at position 1 and a step at 4 can expect the very same value while
--- disagreeing on whether a later change to that value matters.
-let sites = positions_in | map(((t, q), (p, h)) -> ((t, h), ((t, q), p)))
-    | join(cited, (_, (k, v)) -> (k, v));
-
---   open_calls   ((ticket, parent), site) -> ((child, answer), 0)
---   steps        ((ticket, parent), site) -> ((child, answer), 1)
-let open_calls = sites(k, v) * !freeze(k, _) |- (k, (v, 0));
-let steps = sites(k, v) * freeze(k, _) |- (k, (v, 1));
-let calls = open_calls + steps | map((((t, q), position), ((child, expected), seal)) ->
+-- A use at position 1 and a freeze at 4 can expect the very same value while
+-- disagreeing on whether a later change to that value matters. So the flag
+-- belongs to the use. It is there even if the child stopped without an answer.
+-- Someone else can freeze the same child later, and this caller has to notice.
+let positions_in = wire_calls
+    | map((t, (q, (position, handle, freeze))) -> ((t, handle), (q, position, freeze)));
+let calls = positions_in | join(cited, ((t, _), ((q, position, seal), (child, expected))) ->
     (t, (q, Edge { position, child, expected, seal })));
 
 -- 4. Which old rows does a winning repair replace?

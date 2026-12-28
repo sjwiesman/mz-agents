@@ -34,7 +34,7 @@ def test_aba_before_binding(mz, monkeypatch, edit):
 
         @app.decision(over=orders, uses=[rates])
         def issue(ctx: ReadCtx, order: Order) -> Proposal[int]:
-            rate = ctx.read(rates, order.zone)
+            rate = ctx.rows(rates).get(order.zone)
             assert rate
             calls.append(rate.price)
             return Proposal(rate.price)
@@ -348,7 +348,7 @@ def test_a_drain_waits_for_readers_of_a_decision(mz):
 
     @app.workflow(over=steps, uses=[first])
     async def second(ctx: Ctx, step: Step) -> int:
-        return (ctx.read(first, step.id) or 0) + 1
+        return (ctx.rows(first).get(step.id) or 0) + 1
 
     def setup(db):
         db.execute("CREATE TABLE app.steps(id text)")

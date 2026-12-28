@@ -215,6 +215,20 @@ FROM (
 LEFT JOIN pool_balances ON name = pool || '/' || pool_key AND reason = 'balance';
 CREATE INDEX waiting_idx ON waiting_requests (workflow, row_key);
 
+-- The rows that a workflow needs and nobody has written. It goes on by itself
+-- once the row exists. Until then its holds stay as they are.
+--
+-- name is the function that needs the row, and args is what it was asked, which
+-- is null for the workflow itself. source is a view, or @ and the name of a
+-- workflow or decision whose result is missing.
+CREATE VIEW missing_rows AS
+SELECT encoded::jsonb->'owner'->>0 AS workflow, encoded::jsonb->'owner'->>1 AS row_key,
+       encoded::jsonb->>'name' AS name, nullif(encoded::jsonb->>'args', '')::jsonb AS args,
+       encoded::jsonb->>'source' AS source, encoded::jsonb->>'key' AS key,
+       (encoded::jsonb->>'since')::bigint AS since
+FROM mirror_heads WHERE kind = 'missing_rows' AND encoded IS NOT NULL;
+CREATE INDEX missing_rows_idx ON missing_rows (workflow, row_key);
+
 -- Everything that stands still because something failed. The other rows go on.
 --
 --   raised       the code raised an error. reason says where, and the log of

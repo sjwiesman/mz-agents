@@ -14,7 +14,7 @@ use crate::proto::mz_workflows_contracts::protocol::{Finish, Frame, Hello, Leave
 use crate::provider::Handler;
 use crate::{Error, protocol_error, unexpected};
 
-const PROTOCOL_VERSION: u32 = 7;
+const PROTOCOL_VERSION: u32 = 8;
 /// The runtime and its workers accept no larger message.
 pub(crate) const MAX_FRAME: usize = 8 << 20;
 

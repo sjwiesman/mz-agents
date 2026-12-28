@@ -203,6 +203,7 @@ final class WorkerProcessTest {
         var app = Application.builder(Traces.DEFINITION);
         app.bind(Traces.PRICE).handle((_, _) -> 0L);
         app.bind(Traces.TOTAL).handle(total::apply);
+        app.bind(Traces.NEED).handle((_, _) -> 0L);
         return WorkerProcess.create(app.build(), Traces.DEFINITION.buildArtifact(), address, workers);
     }
 

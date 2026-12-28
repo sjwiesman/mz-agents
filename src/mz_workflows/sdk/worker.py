@@ -15,7 +15,7 @@ from copy import copy
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
-from typing import Any, ClassVar, Protocol, cast, overload
+from typing import Any, ClassVar, NoReturn, Protocol, cast, overload
 
 from greenlet import getcurrent, greenlet
 from pydantic import BaseModel, TypeAdapter
@@ -183,37 +183,83 @@ class ReadCtx:
         return self._resumed(self._advance(operation, denied))
 
     @overload
-    def read[M: BaseModel](self, source: View[M], key: str) -> M | None: ...
+    def rows[M: BaseModel](self, source: View[M]) -> "Rows[M]": ...
     @overload
-    def read[R](self, source: Workflow[R] | Decision[R], key: str) -> R | None: ...
-    def read(self, source: Any, key: str) -> Any:
-        """Get the row of a view, or the result of a workflow or decision, at this key.
+    def rows[R](self, source: Workflow[R] | Decision[R]) -> "Rows[R]": ...
+    def rows(self, source: Any) -> "Rows[Any]":
+        """Look up the rows of a view, or the results of a workflow or decision, by key.
 
-        It returns None if there is none. List the source in uses=. The function runs again when the
-        answer changes, and also when a missing row appears.
+        List the source in uses=. The function runs again when a row that it looked up changes, and also
+        when a missing one appears.
 
-            terms = ctx.read(customers, order.customer)
-
-        A workflow that has the row but no result yet makes this wait. A decision that is not made yet
-        reads as None, and so does a result that is itself None.
+            customer = ctx.rows(customers)[order.customer]       # waits until there is one
+            customer = ctx.rows(customers).get(order.customer)   # None if there is none
         """
+        # The core knows a source only by its name, and another application can use the same one.
+        known = self.driver.app.views if isinstance(source, View) else self.driver.app.functions
+        owned(known, source, _undeclared(source))
+        return Lookups(self, source)
+
+    def _read(self, source: Any, key: str, *, required: bool) -> Any:
         if not isinstance(key, str):
             raise TypeError("keys must be text")
-        app = self.driver.app
-        known = app.views if isinstance(source, View) else app.functions
-        undeclared = f"undeclared view: add {getattr(source, 'name', source)!r} to uses="
-        owned(known, source, undeclared)
         name = source.name if isinstance(source, View) else source.source
         # Filling the message in place is cheaper than passing one in, which protobuf copies.
         operation = pb.Input()
         request = operation.read
-        request.token, request.source, request.key = self.id, name, key
-        found = self._ask(operation, undeclared)
+        request.token, request.source, request.key, request.required = self.id, name, key, required
+        found = self._ask(operation, _undeclared(source))
         if not found.HasField("value"):
             return None
         if isinstance(source, View):
             return source.model.model_validate_json(found.value, strict=True)
         return (source.element or source.result).validate_json(found.value, strict=True)
+
+
+def _undeclared(source: Any) -> str:
+    return f"undeclared view: add {getattr(source, 'name', source)!r} to uses="
+
+
+class Rows[R](Protocol):
+    """What ctx.rows returns, which is the only way to get one.
+
+    It looks up one key at a time, as of the moment that the run reads.
+
+        rows[key]       the row. Without one the function stops here, and runs again once there is one
+        rows.get(key)   the row, or None if there is none
+
+    Waiting is no decision. What the workflow holds stays as it is, and mw.missing_rows lists the key.
+    To let go of something when a row is missing, use get and return.
+
+    A workflow that has the row but no result yet makes both of them wait. A decision that is not made yet
+    counts as missing. A result that is itself None exists, so rows[key] returns it.
+    """
+
+    def __getitem__(self, key: str) -> R: ...
+
+    def get(self, key: str) -> R | None:
+        """Get the row at this key, or None if there is none. The function runs again when that changes."""
+        ...
+
+    # Without these two Python would try rows[0], rows[1] and so on.
+    def __contains__(self, key: object) -> NoReturn:
+        raise TypeError("use rows.get(key) is not None. It runs again when the row changes, not only when it appears")
+
+    def __iter__(self) -> NoReturn:
+        raise TypeError("rows are looked up by key. List the keys in a view to go through them")
+
+
+class Lookups(Rows[Any]):
+    """The rows of a source that ctx.rows has checked."""
+
+    def __init__(self, ctx: ReadCtx, source: View | Workflow | Decision):
+        self._ctx, self._source = ctx, source
+
+    def __getitem__(self, key: str) -> Any:
+        return self._ctx._read(self._source, key, required=True)
+
+    def get(self, key: str) -> Any:
+        return self._ctx._read(self._source, key, required=False)
 
 
 class Ctx(ReadCtx):

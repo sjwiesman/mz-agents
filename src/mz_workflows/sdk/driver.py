@@ -58,7 +58,7 @@ def blame(error: Exception) -> str:
 class Driver:
     """One session, which runs one job at a time. code identifies what the worker runs.
 
-    User code runs in a greenlet, so that a plain ctx.read can wait. `switch` hands frames to the worker
+    User code runs in a greenlet, so that a plain ctx.rows(view)[key] can wait. `switch` hands frames to the worker
     and says whether the core waits for a reply, which it then returns.
 
     An error of the user's code goes to the engine as a failure of that call. With rethrow it ends the

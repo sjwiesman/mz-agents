@@ -36,10 +36,8 @@ def shipping(log: Path) -> App:
 
     @app.compute(uses=[rates])
     async def quote(ctx: Ctx, order: Order) -> int:
-        rate = ctx.read(rates, order.zone)
-        if rate is None:
-            raise LookupError(f"no rate for zone {order.zone}")
-        return rate.price * order.boxes
+        # An order in a zone without a rate waits until there is one.
+        return ctx.rows(rates)[order.zone].price * order.boxes
 
     def room(order: Order):
         yield trucks.take("all", order.boxes)

@@ -22,15 +22,22 @@
 --
 --   complete_owners   owner -> () for a live root
 --   asleep            node -> () while its deadline is in the future
---   safe_sleep        sleeping nodes with valid evidence
+--   safe_sleep        the same if it is also where graph.ddp says that its owner stands
 --   decided           returning or safely sleeping owners without collisions
 --
 -- A future sleep deliberately leaves work standing. At the deadline awake
 -- removes that reason to treat the owner as decided.
+--
+-- walk of graph.ddp visits only the path to the first issue, and actionable has
+-- the valid call at its end. Suppose one call
+-- of A17 holds the seats that West allows, and the next call sleeps. West goes
+-- away, and the first call stops without asking for the seats. The second is
+-- still asleep and nothing in it is out of date. But A17 has not come that far
+-- again, so the sleep says nothing about the seats.
 let complete_owners = live | map((o, _) -> (o, ()));
 let sleeping = timers | map((n, _) -> (n, ()));
 let asleep = sleeping - awake;
-let safe_sleep = asleep - (asleep(n, ()) * invalid(n, _) |- (n, ()));
+let safe_sleep = asleep(n, _) * actionable(n, _) |- (n, ());
 
 -- complete_or_asleep projects both paths to the owner. Multiple sleeping
 -- nodes must authorize the owner just once. A collision removes it even
@@ -38,22 +45,58 @@ let safe_sleep = asleep - (asleep(n, ()) * invalid(n, _) |- (n, ()));
 let complete_or_asleep = complete_owners + (safe_sleep | map(((o, _), _) -> (o, ()))) | distinct;
 let decided = complete_or_asleep(o, ()) * !collisions(o, _) |- (o, ());
 
---   desired             (owner, resource) -> non-observation request
---   complete_requests   resource -> (decided owner, request)
+--   desired   (owner, resource) -> non-observation request
 --
 -- Keep desired even for owners that cannot act yet. It is also the
 -- presence test used later when considering removal.
 let desired = by_resource | filter((_, (_, _, req : Request, _)) -> (req.kind, () inject Observe) ne)
     | map((r, ((o, _), _, req, _)) -> ((o, r), req));
-let complete_requests = desired | map(((o, r), req) -> (o, (r, req)))
+
+-- A complete owner asks for everything that it declared. One that sleeps asks
+-- only for what it declared before it went to sleep. Suppose A17 asks a call
+-- whether it may ship, declares the shipment at site 1 and needs a missing row
+-- at 2. Now the answer to its question changes, and that call sleeps. A17 has
+-- not run again, so the shipment is still on record. But this time A17 has
+-- not come to site 1.
+--
+--   sleepers       owner -> () for an owner that sleeps
+--   stopped_at     (call, site) for the calls above the sleeping one
+--   called_before  calls that returned before one of these sites
+--   finished       those and everything that they called, and the sleeping call
+--
+-- A finished call has asked for all that it declared. A call above the sleeping
+-- one has asked for what comes before its site. A hold that comes later stays as
+-- it is, because desired still has it. Whether A17 wants it is not decided yet.
+-- receipts.ddp dates an action from its first use, if it has one. It is done by
+-- then, so leaving it out here changes nothing.
+let sleepers = safe_sleep | map(((o, _), _) -> (o, ()));
+let stopped_at = (first((n, p), _) * walk::reached(n, _) |- (n, p) | map(((o, q), p) -> (o, (q, p))))
+    | join(sleepers, (o, ((q, p), _)) -> ((o, q), p));
+let called_before = (current_links | join(stopped_at, ((o, _), (edge : Edge, p)) -> ((o, edge.child), (edge.position, p)))
+        | filter((_, (at, p)) -> (at, p) lt) | map((n, _) -> (n, ())))
+    + (current_links | join(safe_sleep, ((o, _), (edge : Edge, _)) -> ((o, edge.child), ()))) | distinct;
+let below = call propagate {
+    seeds = called_before, edges = current_links | map(((o, q), edge : Edge) -> ((o, q), (o, edge.child)))
+};
+let finished_calls = below::reached + safe_sleep | distinct;
+
+--   declared            call -> (site, resource, request)
+--   asked_by_now        (owner, resource) -> request, for owners that sleep
+--   complete_requests   resource -> (decided owner, request)
+let declared = by_resource | filter((_, (_, _, req : Request, _)) -> (req.kind, () inject Observe) ne)
+    | map((r, (n, at, req, _)) -> (n, (at, r, req)));
+let asked_by_now = (declared | join(finished_calls, ((o, _), ((_, r, req), _)) -> ((o, r), req)))
+    + (declared | join(stopped_at, ((o, _), ((at, r, req), p)) -> ((o, r), (req, at, p)))
+        | filter((_, (_, at, p)) -> (at, p) lt) | map((key, (req, _, _)) -> (key, req)));
+let complete_requests = (desired | map(((o, r), req) -> (o, (r, req)))
+        | join(complete_owners, (o, ((r, req), _)) -> (o, (r, req))))
+    + (asked_by_now | map(((o, r), req) -> (o, (r, req))))
     | join(decided, (o, ((r, req), _)) -> (r, (o, req)));
 
 -- 2. What can proceed while the caller waits?
 --
--- walk visits only the path to the first issue. actionable drops invalid
--- nodes on that path. Only an explicit Waiting intent there can start work
--- before a decision. A declared but unawaited shipment has to wait.
-let actionable = walk::reached - (walk::reached(n, ()) * invalid(n, _) |- (n, ()));
+-- Again only an actionable node counts. There, an explicit Waiting intent can
+-- start work before a decision. A declared but unawaited shipment has to wait.
 let waiting_for = attached_uses((owner, q), Intent { resource, request, expectation = Waiting(), .. })
     * actionable((owner, q), _) |- (resource, (owner, request));
 

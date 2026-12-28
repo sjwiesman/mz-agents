@@ -118,8 +118,8 @@ def test_unknown_absent_and_present_null() -> None:
 
     @app.workflow(over=v, uses=[v])
     async def root(ctx: Ctx, row: Row) -> bool:
-        assert ctx.read(v, "missing") is None
-        present = ctx.read(v, "present")
+        assert ctx.rows(v).get("missing") is None
+        present = ctx.rows(v).get("present")
         return present is not None and present.qty is None
 
     invoke = pb.Invoke(owner="root:1", fn="root", args='{"qty":1}')

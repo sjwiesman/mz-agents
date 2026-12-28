@@ -90,7 +90,7 @@ intake = app.agent(
 @app.tool(uses=[lab])
 def lab_evidence(ctx: ReadCtx, case: Case) -> str | None:
     """Look up the signed root cause findings for the affected lot. Null means there are none yet."""
-    return ctx.read(lab, case.lot)
+    return ctx.rows(lab).get(case.lot)
 
 
 dispatcher = app.agent(
@@ -126,7 +126,7 @@ async def close(job: Job) -> None:
 async def investigate(ctx: Ctx, case: Case) -> Route:
     defect = (await ctx.call(intake, case, case.report)).output
     route = (await ctx.call(dispatcher, case, defect.model_dump_json())).output
-    if route.team != "inspection" and not ctx.read(lab, case.lot):
+    if route.team != "inspection" and not ctx.rows(lab).get(case.lot):
         # The model can be wrong about this, so the workflow decides.
         route = Route(team="inspection", rationale="A specialist needs signed evidence.")
     await ctx.maintain(assign, Job(case_id=case.case_id, team=route.team))

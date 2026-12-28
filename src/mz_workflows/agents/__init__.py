@@ -19,7 +19,7 @@
     @app.tool(uses=[docks], maintain=[reserve])
     async def hold_dock(ctx: Ctx, case: Load, dock: str) -> str:
         \"\"\"Hold a dock for this load. If it is full, try another.\"\"\"
-        if ctx.read(docks, dock) is None:
+        if ctx.rows(docks).get(dock) is None:
             raise ToolError(f"There is no dock {dock}.")
         await ctx.maintain(reserve, Slot(load=case.id, dock=dock))
         return "Held."

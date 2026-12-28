@@ -104,7 +104,7 @@ async def ask_traveller(ctx: Ctx, case: Trip, name: str, question: str) -> dict[
     """
     if name not in {who.name for who in case.travellers}:
         raise ToolError(f"There is no traveller {name}.")
-    answer = ctx.read(answers, f"{case.id}/{name}")
+    answer = ctx.rows(answers).get(f"{case.id}/{name}")
     if answer is None:
         await ctx.commit(ask, Question(trip=case.id, name=name, text=question))
         return {"status": "Asked. No answer yet."}
@@ -208,7 +208,7 @@ async def rebook(ctx: Ctx, trip: Trip) -> Rebooked:
         plans = run.proposed(hold)
         if not plans:
             # A model can forget to propose, or say it waits for somebody who has answered.
-            if waiting := [name for name in run.output.waiting_for if not ctx.read(answers, f"{trip.id}/{name}")]:
+            if waiting := [name for name in run.output.waiting_for if not ctx.rows(answers).get(f"{trip.id}/{name}")]:
                 return Rebooked(seats=None, note=f"waiting for {', '.join(waiting)}")
             problems.append("You ended without a plan, and nobody owes you an answer. Call propose_plan.")
             continue

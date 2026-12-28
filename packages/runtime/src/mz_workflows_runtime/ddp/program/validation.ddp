@@ -26,7 +26,7 @@ let assignments = stream_check::assignments;
 
 -- 2. A citation is a parent's reference to a child. Check the first
 -- use and each repeat. Intake keeps one handle for each executed child.
-let citations = linked_sites | map(((t, h), (p, c, first)) -> ((t, c), (h, p, first)));
+let citations = linked_sites | map(((t, h), (p, c, first, _)) -> ((t, c), (h, p, first)));
 let call_check = call check_calls {
     citations = citations, hit_sites = hit_sites, terminals = terminals
 };
@@ -66,7 +66,7 @@ let future_use = consumed_sites | filter((_, u : UseSite) -> (u.position, u.decl
 -- at a deadline. A gap means the worker reached its work limit. A step
 -- waits for the engine to freeze a child's answer permanently. A pause waits
 -- for somebody to settle an unknown outcome that the call read. A failure is
--- an error that the code raised.
+-- an error that the code raised. A missing row is one that the call needs.
 --
 --   awaits          call -> () once per pending group
 --   child_stops     call -> () for an empty result
@@ -74,6 +74,11 @@ let future_use = consumed_sites | filter((_, u : UseSite) -> (u.position, u.decl
 --
 -- If a read blocks at site 3, the call size must be 4. Continuing would let
 -- the caller make decisions beyond an unavailable input.
+--
+--   absences   call -> its size, if it stopped at a required row
+--
+-- The relay fills in the size. A required read at site 3 gives 4, and
+-- wrong_missing below looks for a read at 3 that found nothing.
 let child_stops = terminals | filter((_, (_, e : EndSite)) -> (e.node.result len, 0) eq)
     | map((k, _) -> (k, ()));
 let blocked_sites = (read_sites(k, (p, _, _, _, 1)) |- (k, p))
@@ -81,8 +86,8 @@ let blocked_sites = (read_sites(k, (p, _, _, _, 1)) |- (k, p))
 let continued = blocked_sites | join(terminals, (k, (p, (_, e : EndSite))) -> (k, (p, e.size)))
     | filter((_, (p, n)) -> ((p, 1) add, n) ne) | map(((t, _), _) -> (t, ()));
 
--- Account for each empty result exactly once. A timer, gap, step or failure can
--- also explain it. A call with a value must have no suspension reason.
+-- Account for each empty result exactly once. A timer, gap, step, failure or
+-- missing row can also explain it. A call with a value must have no suspension reason.
 -- Two missing members of the same wait count once through check_waits.
 --
 --   continued           blocked site followed by more work
@@ -92,36 +97,45 @@ let continued = blocked_sites | join(terminals, (k, (p, (_, e : EndSite))) -> (k
 --   unexpected_result   value returned despite a suspension
 let pauses = terminals(k, (_, (_, _, _, 2))) |- (k, ());
 let raises = terminals | filter((_, (_, e : EndSite)) -> (e.node.failure len, 0) gt) | map((k, _) -> (k, ()));
-let suspensions = awaits + raises + (blocked_sites | map((k, _) -> (k, ())))
+let absences = terminals | filter((_, (_, e : EndSite)) -> (e.node.missing, 0) gt)
+    | map((k, (_, e : EndSite)) -> (k, e.node.missing));
+let missed = absences | map((k, _) -> (k, ()));
+let suspensions = awaits + raises + missed + (blocked_sites | map((k, _) -> (k, ())))
     + (terminals | filter((_, (_, e : EndSite)) -> (e.node.deadline, 0) gt) | map((k, _) -> (k, ())))
-    + (terminals(k, (_, (_, (_, _, 1, _), _, _))) |- (k, ()))
+    + (terminals(k, (_, (_, (_, _, 1, _, _), _, _))) |- (k, ()))
     + (terminals(k, (_, (_, _, _, 1))) |- (k, ())) + pauses;
 let suspend_counts = suspensions | count;
 let short_stream_result = child_stops((t, h), _) * !suspend_counts((t, h), 1) |- (t, ());
 let unexpected_result = suspensions((t, h), _) * !child_stops((t, h), _) |- (t, ());
 
--- A step can freeze only the last child call. A missing effect cannot
+-- A call that freezes stops there, whether the child has an answer or not, so
+-- that is its last site. A step says that the child has one. A missing effect cannot
 -- suspend twice on the same declaration. A repeated read needs a pinned
 -- original even if its missing join contributed no evidence.
 --
---   last_calls       calls ending exactly at their final child
---   wrong_step       step flag without such a child
+--   freezing         call -> (position it freezes, its size)
+--   wrong_step       step flag in a call that freezes nothing
+--   late_step        a call that went on after it asked to freeze
 --   duplicate_wait   several pending uses of the same declaration
 --   unknown_read     reread with no direct read at the cited site
 --   wrong_pause      pause in a call that read no unknown outcome
-let last_calls = linked_sites | join(terminals, (k, (l : LinkSite, (_, e : EndSite))) -> (k, (l.position, e.size)))
-    | filter((_, (p, n)) -> ((p, 1) add, n) eq) | map((k, _) -> (k, ()));
-let wrong_step = terminals((t, h), (_, (_, _, _, 1))) * !last_calls((t, h), _) |- (t, ());
+--   wrong_missing    missing row without a last read that found nothing
+let freezing = linked_sites | filter((_, l : LinkSite) -> (l.freeze, 1) eq)
+    | join(terminals, (k, (l : LinkSite, (_, e : EndSite))) -> (k, (l.position, e.size)));
+let wrong_step = terminals((t, h), (_, (_, _, _, 1))) * !freezing((t, h), _) |- (t, ());
+let late_step = freezing | filter((_, (p, n)) -> ((p, 1) add, n) ne) | map(((t, _), _) -> (t, ()));
 let duplicate_wait = consumed_sites(k, (_, p, _, 0, _)) |- ((k, p), ()) | count
     | filter((_, n) -> (n, 1) gt) | map((((t, _), _), _) -> (t, ()));
 let doubted = consumed_sites(k, (_, _, _, 4, _)) |- (k, ()) | distinct;
 let wrong_pause = pauses((t, h), _) * !doubted((t, h), _) |- (t, ());
+let empty_reads = read_sites(k, (p, _, _, "", 0)) |- ((k, (p, 1) add), ());
+let wrong_missing = absences((t, h), end) * !empty_reads(((t, h), end), _) |- (t, ());
 let unknown_read = read_again((t, h), (_, p)) * !pinned_reads((t, h), (p, _, _, _, _)) |- (t, ());
 
 -- 6. A saga can undo actions it obtained before a failure. Intake
 -- records those acquisitions only if the whole reply passes validation. A
 -- pause on an unknown outcome and a failure explain an unfinished unwind like
--- a wait does.
+-- a wait does. A saga reads no rows, so a missing one explains nothing here.
 let saga_check = call check_saga {
     terminals = terminals, sagas = sagas, effects_at = effects_at, uses_at = uses_at,
     reversals = reversals, inverses = inverses, awaits = awaits + pauses + raises
@@ -139,7 +153,7 @@ let saga_earned = saga_check::saga_earned;
 let invalid_stream = stream_check::errors + call_check::errors + wait_check::errors
     + saga_check::errors + duplicated_resource + unknown_use
     + future_use + continued + short_stream_result + unexpected_result
-    + wrong_step + wrong_pause + duplicate_wait + unknown_read | distinct;
+    + wrong_step + late_step + wrong_pause + wrong_missing + duplicate_wait + unknown_read | distinct;
 
 output "invalid" = invalid_stream;
 let accepted_stream = assignments(t, job) * !invalid_stream(t, _) |- (t, job);

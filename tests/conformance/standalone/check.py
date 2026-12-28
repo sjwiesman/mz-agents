@@ -34,7 +34,7 @@ URL = os.environ.get("MZ_URL", "postgresql://materialize@localhost:16875/materia
 RUNTIME = [sys.executable, "-I", "-m", "mz_workflows_runtime.cli"]
 ABSENT = ["mz_workflows", "mz_workflows_host", "greenlet", "pydantic", "examples", "tests"]
 CHECKOUT = Path(__file__).resolve().parents[3]
-VERSION = 7
+VERSION = 8
 
 TEXT = schema.Type(text=schema.Text())
 INTEGER = schema.Type(integer=schema.Integer())

@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from .run import World
 
 # The outputs of the dataflow that become versions of a public key.
-KINDS = ("live", "standing", "bindings", "balances", "releases", "waiting", "failures")
+KINDS = ("live", "standing", "bindings", "balances", "releases", "waiting", "missing_rows", "failures")
 # The kinds whose value is published as it is, and the column that has it.
 PLAIN = {"live": 4, "standing": 4, "releases": 4, "balances": 14}
 

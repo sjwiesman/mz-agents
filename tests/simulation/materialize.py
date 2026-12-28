@@ -83,10 +83,10 @@ class Materialize:
 
     def events(self):
         """The view source_events of inputs.sql."""
-        if self.schedule.workload == "timers":
+        if gated := {"timers": "app.signals", "needs": "app.terms"}.get(self.schedule.workload):
             readiness = list(self.tables.get("app.coverage", {}).values())
             if len(readiness) != 1 or readiness[0]["ready"] is not True:
-                yield "rows", "app.signals", None, "blocked", None, None, None
+                yield "rows", gated, None, "blocked", None, None, None
         # A loading source can temporarily lose all copies of a key. A duplicate
         # makes a key unreadable even when both copies contain the same bytes.
         if self.tables.get("app.coverage", {}).get("orders", {}).get("ready") is False:
@@ -100,8 +100,8 @@ class Materialize:
                 for of, name in self.live:
                     if of == source and isinstance(row.get(name), int):
                         yield "facts", source, key, "", name, row[name], None
-                if source in ("app.pages", "app.lots"):
-                    items, workflow = row["items"], "bundle" if source == "app.pages" else "lot"
+                if workflow := {"app.pages": "bundle", "app.lots": "lot", "app.crews": "crew"}.get(source):
+                    items = row["items"]
                     for position, member in enumerate(items, 1):
                         yield "members", workflow, key, member["id"], None, position, len(items)
                 if isinstance(row.get("outcome"), str):

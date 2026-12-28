@@ -253,7 +253,7 @@ def test_a_key_with_two_rows_is_a_failure():
 
         @app.workflow(over=source, uses=[rates])
         async def quote(ctx: Ctx, order: Order) -> int:
-            rate = ctx.read(rates, order.zone)
+            rate = ctx.rows(rates).get(order.zone)
             return rate.cents if rate else 0
 
         @app.workflow(over=source, maintain=[seat])

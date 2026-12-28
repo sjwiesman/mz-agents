@@ -73,7 +73,7 @@ screen = app.agent(
 
 @app.loop(uses=[queue, screen])
 async def select_load(ctx: Ctx, i: int, state: Selection, lane: str) -> Iteration[Selection]:
-    candidate = ctx.read(queue, f"{lane}/{i + 1}")
+    candidate = ctx.rows(queue).get(f"{lane}/{i + 1}")
     if candidate is None:
         return Stop(state)
 

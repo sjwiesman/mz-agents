@@ -167,7 +167,12 @@ final class NullDecisionTest {
             Optional<O> value;
         };
         app.bind(claim).handle((ctx, order) -> {
-            found.value = ctx.read(source, order.id());
+            var lookup = ctx.read(source, order.id());
+            found.value = lookup.toOptional();
+            if (result != null) {
+                // A result that is null exists, so this asks the core for nothing.
+                equal(found.value, Optional.ofNullable(lookup.orElseWait()));
+            }
             return Proposal.of(null);
         });
         run(app.build(), result);

@@ -207,6 +207,14 @@ final class TestRuntime {
         /** How many answers there were when the function was last assigned. */
         private int known = -1;
 
+        /** The reads of the current job by the ID that the core repeats them under, and the latest of them. */
+        private final Map<Integer, Request.Read> reads = new HashMap<>();
+
+        private Request.Read latest;
+
+        /** The read whose row the function cannot do without. */
+        private Optional<Request.Read> missing = Optional.empty();
+
         private boolean paused;
         private Instant wakes;
 
@@ -267,7 +275,7 @@ final class TestRuntime {
             if (paused) {
                 return new End.Paused<>();
             }
-            return wakes == null ? new End.Waiting<>() : new End.Sleeping<>(wakes);
+            return wakes == null ? new End.Waiting<>(missing) : new End.Sleeping<>(wakes);
         }
 
         private <O> Proposal<O> proposal(Class<O> type, Final last) {
@@ -342,6 +350,7 @@ final class TestRuntime {
             known = answers.size();
             assign = false;
             declared.clear();
+            reads.clear();
             stack.push(root);
             return Invoke.newBuilder().setOwner(OWNER).setFn(root.function()).setArgs(root.arguments());
         }
@@ -358,8 +367,9 @@ final class TestRuntime {
                         position = ordinal;
                     }
                     case END -> end(fact.getEnd());
-                    // Both repeat something that the core has the answer to.
-                    case REPEAT, REREAD -> {}
+                    case REREAD -> latest = reads.get(fact.getReread());
+                    // It repeats a call that the core has the answer to.
+                    case REPEAT -> {}
                     case SITE_NOT_SET -> throw new IllegalStateException("the core sent an unknown fact");
                 }
                 ordinal++;
@@ -400,6 +410,7 @@ final class TestRuntime {
                 case RESULT -> answers.put(call, how.getResult());
                 case DEADLINE_MS -> wakes = Instant.ofEpochMilli(how.getDeadlineMs());
                 case PAUSED -> paused = true;
+                case MISSING -> missing = Optional.of(latest);
                 case STEP, GAP -> assign = true;
                 case SUSPENDED, FINAL -> {}
                 case OUTCOME_NOT_SET -> throw new IllegalStateException("the core ended a call without an outcome");
@@ -430,6 +441,8 @@ final class TestRuntime {
         private Values.Builder values(Fetch fetch) throws Exception {
             if (!fetch.getSource().isEmpty()) {
                 var read = new Request.Read(source(fetch.getSource()), fetch.getKey());
+                latest = read;
+                reads.put(position + 1, read);
                 return row(read, reply(add(List.of("read", fetch.getSource(), fetch.getKey()), read)));
             }
             var values = Values.newBuilder();

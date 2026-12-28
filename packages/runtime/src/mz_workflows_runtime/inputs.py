@@ -194,6 +194,8 @@ class NodeInput(NamedTuple):
     deadline: int
     gap: int
     failure: str = ""
+    # One more than the position of the required read that found no row, or 0.
+    missing: int = 0
 
 
 class StepAnswer(NamedTuple):

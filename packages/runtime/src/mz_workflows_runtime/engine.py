@@ -140,6 +140,7 @@ TAILS = (
     "releases",
     "history",
     "waiting",
+    "missing_rows",
     "failures",
     *SCHEDULER_TAILS,
     "invalid",

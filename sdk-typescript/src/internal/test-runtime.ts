@@ -2,7 +2,9 @@
 // the real ones.
 import type { Bindings } from "../application.js";
 import type { ModelReply } from "../models.js";
-import { type Type, argumentsSchema, detailsOf, fromArguments, schemaOf, t } from "../schema.js";
+import { type Type, argumentsSchema, fromArguments, schemaOf, t } from "../schema.js";
+import { itemOf } from "../context.js";
+import type { AnyDecision } from "../definitions.js";
 import { runWorker } from "../worker.js";
 import { read, sharedCore, write } from "./codec.js";
 import { readRequest, writeReply } from "./model-wire.js";
@@ -108,9 +110,15 @@ export function runHandler(subject: Subject, job: object): Promise<Outcome> {
   return new HandlerJob(job).run(subject);
 }
 
+/** A row that a function waits for with `getOrWait`, and that does not exist. */
+export interface MissingRow {
+  readonly source: ReadSource;
+  readonly key: string;
+}
+
 /** Why a function did not finish. */
 export type Stopped =
-  | { readonly kind: "waiting" }
+  | { readonly kind: "waiting"; readonly missing?: MissingRow }
   | { readonly kind: "sleeping"; readonly until: Date }
   | { readonly kind: "paused" };
 
@@ -132,6 +140,9 @@ export class FunctionJob extends Peer {
   readonly #answers = new Map<string, string>();
   /** The requests of the declarations of the current job, by ordinal. */
   readonly #declared = new Map<number, string>();
+  /** The reads of the current job by their ID, and the latest of them. */
+  readonly #reads = new Map<number, MissingRow>();
+  #latest: MissingRow | undefined;
   /** The running calls of the current job. */
   readonly #stack: string[] = [];
   /** The fact that waits for a reply. */
@@ -176,7 +187,7 @@ export class FunctionJob extends Peer {
     if (question) {
       const { fact, ordinal } = question;
       if (fact.site === "lookup") return { found: this.#found(fact.lookup, ordinal) };
-      return { values: { readId: ordinal, ...(await this.#values(fact.fetch)) } };
+      return { values: { readId: ordinal, ...(await this.#values(fact.fetch, ordinal)) } };
     }
     if (!this.#assign) return undefined;
     const { fn, args } = this.#root;
@@ -187,6 +198,7 @@ export class FunctionJob extends Peer {
     this.#known = this.#answers.size;
     this.#assign = false;
     this.#declared.clear();
+    this.#reads.clear();
     this.#stack.push(idOf(fn, args));
     return { invoke: { owner: OWNER, fn, args } };
   }
@@ -204,6 +216,9 @@ export class FunctionJob extends Peer {
         case "fetch":
         case "lookup":
           this.#question = { fact, ordinal };
+          break;
+        case "reread":
+          this.#latest = this.#reads.get(fact.reread);
           break;
         case "end":
           this.#finish(fact.end);
@@ -240,6 +255,9 @@ export class FunctionJob extends Peer {
       case "deadlineMs":
         this.#stopped = { kind: "sleeping", until: new Date(Number(end.deadlineMs)) };
         break;
+      case "missing":
+        this.#stopped = { kind: "waiting", missing: present(this.#latest) };
+        break;
       case "paused":
         this.#stopped = { kind: "paused" };
         break;
@@ -263,9 +281,12 @@ export class FunctionJob extends Peer {
     return { reference };
   }
 
-  async #values({ source, key = "", effects, observations }: Fetch): Promise<object> {
+  async #values({ source, key = "", effects, observations }: Fetch, ordinal: number): Promise<object> {
     if (source !== undefined) {
-      const request: TestRequest = { kind: "read", source: this.#catalog.source(source), key };
+      const row: MissingRow = { source: this.#catalog.source(source), key };
+      this.#latest = row;
+      this.#reads.set(ordinal, row);
+      const request: TestRequest = { kind: "read", ...row };
       return rowFor(request, await this.#reply(this.#add(idOf("read", source, key), request)));
     }
     const answers: object[] = [];
@@ -381,11 +402,9 @@ function rowType(source: ReadSource): Type<unknown> {
     case "saga":
     case "agent":
       throw new TypeError("use Reply.json for the result of a saga or an agent");
-    default: {
-      const isPage = "page" in source && source.page !== undefined;
+    default:
       // A page publishes a list, and a reader gets one item of it.
-      return isPage ? present(detailsOf(source.output).parts[0]) : source.output;
-    }
+      return "page" in source && source.page !== undefined ? itemOf(source as AnyDecision) : source.output;
   }
 }
 
