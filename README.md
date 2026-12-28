@@ -1,6 +1,6 @@
 # Materialized workflows
 
-> **DDIR research branch.** Keep `ddir-runtime` separate from [`main`](https://github.com/sjwiesman/mz-agents/tree/main). Never merge this branch into `main`. DDIR is the only engine here. Materialize supplies indexed inputs and serves the public output views.
+DDIR is the only engine here. Materialize supplies indexed inputs and serves the public output views. The earlier SQL engine is on the [`sql-runtime`](https://github.com/sjwiesman/mz-agents/tree/sql-runtime) branch.
 
 Build the [vendored DDIR server](vendor/README.md) with Rust and Cargo. Run `scripts/build_ddir.sh --release` for an optimized build or `scripts/build_ddir.sh` for a debug build, then paste the printed export into your shell. The server builds from this checkout.
 

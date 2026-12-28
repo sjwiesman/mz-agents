@@ -1,6 +1,6 @@
 # Pinned function evaluation
 
-This branch uses version 7 of the [worker protocol](../proto/mz_workflows_contracts/protocol/runtime.proto). Upgrade the runtime and workers together. The [SQL reference](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/docs/protocol.md) documents the earlier protocol.
+The runtime uses version 7 of the [worker protocol](../proto/mz_workflows_contracts/protocol/runtime.proto). Upgrade the runtime and workers together. The [SQL reference](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/docs/protocol.md) documents the earlier protocol.
 
 Use a trusted local worker. Application code must be deterministic. The protocol can verify granted access and the structure of the supplied evidence. It cannot prove that arbitrary code computed its answer correctly.
 

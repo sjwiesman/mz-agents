@@ -1,4 +1,4 @@
-# Simulation findings on ddir-runtime
+# Simulation findings
 
 The [coverage audit](../plans/2026-12-27-simulation-coverage.md) used `6e518620` as its baseline. The campaigns below run the extended simulator against the unchanged framework. The JSON files here preserve diagnostic evidence outside test discovery. The [simulation guide](../simulation.md) describes the generated coverage.
 

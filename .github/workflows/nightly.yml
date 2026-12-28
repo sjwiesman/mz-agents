@@ -1,7 +1,7 @@
 # Search for longer than a push can wait, with seeds that no earlier run had.
 #
-# GitHub starts the schedule only from the default branch. This file has to be there too, where it checks out
-# ddir-runtime. A push that changes this file runs it on the pushed branch.
+# GitHub starts the schedule only from the default branch and tests that branch. A push that changes this file
+# runs it on the pushed branch.
 name: Nightly search
 on:
   schedule:
@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@v4
         id: source
         with:
-          ref: ${{ github.event_name == 'schedule' && 'ddir-runtime' || github.sha }}
+          ref: ${{ github.sha }}
       - uses: ./.github/actions/build-ddir
 
   search:

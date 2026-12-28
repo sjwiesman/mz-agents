@@ -1,6 +1,6 @@
 # Add a DDIR runtime for materialized workflows
 
-**Status** · Original implementation plan, 2026-12-15. The [native source time rules](../../formal/MODEL.md#native-source-time) supersede the separate clocks and Python timer scheduling described below.
+**Status** · Original implementation plan, 2026-12-15. The [native source time rules](../../formal/MODEL.md#native-source-time) supersede the separate clocks and Python timer scheduling described below. Since 2026-12-28 this engine is on `main` and the SQL engine is on `sql-runtime`. The branch rules below are historical.
 
 Build DDIR as the sole workflow engine on `ddir-runtime`. Never merge this branch into `main`. Keep the Python SDK and WebSocket protocol. Use a separate checkout of the [SQL baseline](https://github.com/sjwiesman/mz-agents/tree/a63416b7f4b2678349b2f11915764d234c78bd30) for comparisons.
 

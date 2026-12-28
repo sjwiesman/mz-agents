@@ -126,7 +126,7 @@ The simulator trusts its [model of Materialize](../tests/simulation/materialize.
 
 ## Where it runs
 
-- **Every push to a pull request**, unless a newer one cancels it, and every push to `main`, `ddir-runtime` or `sdk`. The saved schedules, the short ones around each fault, the mutants and ten minutes of random search. The check with real processes runs in all three languages.
+- **Every push to a pull request**, unless a newer one cancels it, and every push to `main` or `sdk`. The saved schedules, the short ones around each fault, the mutants and ten minutes of random search. The check with real processes runs in all three languages.
 - **Every night.** [nightly.yml](../.github/workflows/nightly.yml) strikes at every event, switches builds throughout every path, and searches at random for 90 minutes on each of three machines. GitHub starts it only if the file is also on the default branch.
 - **Before a new DDIR server.** Set `MZ_WORKFLOWS_DDIR_SERVER` to the new binary and run the same commands.
 
@@ -136,7 +136,7 @@ The seeds come from the number of the CI run, so no two searches try the same sc
 
 Search jobs keep read-only permissions. Upload the search directory on failure as `schedules-ATTEMPT-SHARD-COMMIT` using the run attempt, a numeric shard or `ci`, and the full SHA of the tested checkout. Each minimized JSON has a matching `.finding` file. Call [simulation-issues.yml](../.github/workflows/simulation-issues.yml) once after the search jobs finish, as in the nightly workflow. Its job serializes issue updates across workflows and creates the label on first use.
 
-For scheduled searches, the default branch needs the nightly workflow, the reporting workflow and `scripts/report_simulation.py`. The nightly workflow tests the checkout of `ddir-runtime`. Fork and Dependabot pull requests also need the reporting workflow and script on the default branch. Their read-only CI runs upload artifacts and the reporting workflow reads them after completion, without running pull request code.
+For scheduled searches, the default branch needs the nightly workflow, the reporting workflow and `scripts/report_simulation.py`. The nightly workflow tests `main`. Fork and Dependabot pull requests also need the reporting workflow and script on the default branch. Their read-only CI runs upload artifacts and the reporting workflow reads them after completion, without running pull request code.
 
 ## Deployment histories
 

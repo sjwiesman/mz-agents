@@ -1,8 +1,8 @@
 # Materialized workflow implementation
 
-## DDIR branch
+## DDIR runtime
 
-Follow the [DDIR runtime plan](docs/plans/2026-12-15-ddir-runtime.md) on `ddir-runtime` only. Never merge this branch into `main`. Use a separate checkout of [`a63416b`](https://github.com/sjwiesman/mz-agents/tree/a63416b7f4b2678349b2f11915764d234c78bd30) for SQL comparisons. Keep Materialize for application inputs and public outputs.
+Follow the [DDIR runtime plan](docs/plans/2026-12-15-ddir-runtime.md). The earlier SQL engine is on [`sql-runtime`](https://github.com/sjwiesman/mz-agents/tree/sql-runtime). Never merge that branch into `main`. Use a separate checkout of [`a63416b`](https://github.com/sjwiesman/mz-agents/tree/a63416b7f4b2678349b2f11915764d234c78bd30) for SQL comparisons. Keep Materialize for application inputs and public outputs.
 
 ### Testing and reliability
 
