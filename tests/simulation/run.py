@@ -118,6 +118,7 @@ SOMETIMES = frozenset(
         "a review was expired",
         "a grouped observation reached a reader",
         "a hold was promoted",
+        "a refused replacement left what was there",
         "a key with NUL was refused",
         "similar keys had accounts of their own",
         "a changed proposal took something else",
@@ -853,13 +854,32 @@ class World:
                 rooms[row["subkey"]] = json.loads(row["target"]) if row["target"] else {}
         return rooms
 
+    def stays(self, key: str, shelf: tuple[str, int], room: dict[str, Any] | None) -> bool:
+        """Whether a reservation may differ from the local grant, because the provider refused what the grant is for.
+
+        A refusal of a target stands until another change succeeds, so the provider is not asked again. Whatever it
+        refused, it has what it had before. Without a grant it has to have refused the undo.
+        """
+        kept, refused = None, []
+        for row in self.db.log:
+            if (row["action"], row["subkey"]) == ("reserve", key):
+                target = json.loads(row["target"]) if row["target"] else None
+                if row["status"] == "result":
+                    kept, refused = target, []
+                elif row["status"] == "refusal":
+                    refused.append(target)
+        if kept is None or (kept["sku"], kept["units"]) != shelf or (room or None) not in refused:
+            return False
+        if room:
+            self.reach("a refused replacement left what was there")
+        return True
+
     def holds(self, blocked: set[str]):
         """An unknown provider transition only obscures that particular reservation."""
         rooms = self.rooms()
         orders = self.db.tables.get("app.orders", {})
         answers = self.db.outputs()
         failed = {tuple(f["owner"]) for f in self.db.failures()}
-        refused = {tuple(f["owner"]) for f in self.db.failures() if f["kind"] == "refused"}
         shelves = {}
         for call in self.acted():
             if call.action == "reserve":
@@ -874,8 +894,7 @@ class World:
             order = orders.get(key)
             shelf = shelves.get(key)
             room = rooms.get(key)
-            # A refused replacement or undo may leave a previous reservation in place.
-            if shelf and owner not in refused and (not room or shelf != (room["sku"], room["units"])):
+            if shelf and (not room or shelf != (room["sku"], room["units"])) and not self.stays(key, shelf, room):
                 self.result.broke("balanced", f"{key} has reservation {shelf} but grant {room}")
             if order and order["kind"] == "hold":
                 target = (order["sku"], order["units"])

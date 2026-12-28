@@ -377,6 +377,7 @@ FAMILIES = (
     "builds",
     "supplies",
     "settlements",
+    "replacements",
 )
 
 
@@ -631,6 +632,54 @@ def settlements(seed: int) -> Schedule:
     )
 
 
+def replacements(seed: int) -> Schedule:
+    """Change what orders hold while the provider refuses, loses or delays the change. Most of the orders stay."""
+    rng = Random(f"replacements {seed}")
+    edits = [price(3), order("quote", "price", at=rng.randint(100, 300)), stock(rng.randint(3, 8))]
+    moods: list[Mood] = []
+    for i in range(rng.randint(2, 3)):
+        key, at, units = f"h{i}", rng.randrange(200), rng.randint(1, 3)
+        edits.append(order(key, "hold", units, at=at))
+        for left in reversed(range(rng.randint(1, 3))):
+            # The last change of the first order comes when the provider has something to replace.
+            late = not i and not left
+            at += rng.randint(1200, 2500) if late else rng.choice([rng.randint(5, 80), rng.randint(200, 900)])
+            units = rng.choice([n for n in range(1, 5) if n != units])
+            edits.append(order(key, "hold", units, at=at))
+        # The first order never gets its change, and stays. The others take any course.
+        how = "refuse" if not i else rng.choice(["refuse", "refuse", "raise", "late", None])
+        if how:
+            moods.append(Mood("update reserve", key, how, rng.choice([0, 1, 1, 2]) if i else 0))
+        # The end of a hold can be refused too, and the order can come back for it.
+        if i and rng.random() < 0.4:
+            at += rng.randint(200, 900)
+            edits.append(Edit(at, "app.orders", key))
+            if rng.random() < 0.5:
+                moods.append(Mood("undo reserve", key, rng.choice(["refuse", "late"]), rng.choice([0, 1])))
+            if rng.random() < 0.5:
+                edits.append(order(key, "hold", rng.randint(1, 4), at=at + rng.randint(100, 900)))
+    workers = tuple(Worker(process=rng.randint(1, 2)) for _ in range(rng.randint(1, 3)))
+    faults = []
+    if rng.random() < 0.4:
+        event, action = rng.choice(["act", "acted", "recv"]), rng.choice(["cut", "kill"])
+        faults.append(Fault(rng.randrange(len(workers)), event, rng.randint(1, 5), action, 50))
+    return Schedule(
+        tuple(sorted(edits, key=lambda edit: edit.at)),
+        workers,
+        tuple(faults),
+        tuple(moods),
+        slots=len(workers),
+        jitter=rng.randrange(1, 1 << 30),
+        tick=rng.choice([20, 100]),
+        progress_ms=rng.choice([0, 5, 35]),
+        fence_ms=rng.choice([0, 5, 20]),
+        clerk=rng.choice([100, 300, 1000]),
+        calm=6000,
+        workload="replacements",
+        note=f"replacements {seed}",
+    )
+
+
 def explore(seed: int, family: str | None = None) -> Schedule:
     family = family or FAMILIES[seed % len(FAMILIES)]
     if family == "isolation":
@@ -641,6 +690,8 @@ def explore(seed: int, family: str | None = None) -> Schedule:
         return builds(seed)
     if family == "settlements":
         return settlements(seed)
+    if family == "replacements":
+        return replacements(seed)
     rng = Random(f"{family} {seed}")
     edits = [price(3), order("quote", "price", at=rng.randint(120, 500))]
     moods: list[Mood] = []
