@@ -142,41 +142,16 @@ jobs:
           uv run --locked bash sdk-core/bench/test.sh --jobs 200 --warmup 100 --rounds 1
           uv run --locked python -m tests.conformance.embedded.bench --sessions 1 2 --jobs 20 --replays 4 --repeat 1
 
+  # The same check runs on a Mac in macos.yml.
   sdk-release:
-    name: Packaged SDKs on ${{ matrix.os }}
+    name: Packaged SDKs on Linux
     needs: build-sdk-core
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-15]
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-        with:
-          python-version: '3.13'
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '27'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '9.9.4'
       - uses: ./.github/actions/use-sdk-core
-        if: runner.os == 'Linux'
-      - name: Build the macOS SDK library
-        if: runner.os == 'macOS'
-        run: cargo build --manifest-path sdk-core/Cargo.toml --locked --release -p mz-sdk-ffi
-      - name: Install the wheels and run both Java consumers against them
-        run: |
-          export PYTHON_CONSUMER="$RUNNER_TEMP/consumer"
-          SDK_PYTHONS="3.13 3.14 3.15" bash scripts/check_wheels.sh
-          sh sdk-core/example-c/test.sh
-          bash sdk-java/release.sh
-          for consumer in maven gradle; do
-            JAVA_CONSUMER=$consumer uv run --locked python -m tests.conformance.embedded.paired
-          done
+      - uses: ./.github/actions/check-packages
 
   ddir:
     needs: build-ddir
