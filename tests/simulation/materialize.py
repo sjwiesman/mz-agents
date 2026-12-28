@@ -80,7 +80,13 @@ class Materialize:
 
     def events(self):
         """The view source_events of inputs.sql."""
+        if self.schedule.workload == "timers":
+            readiness = list(self.tables.get("app.coverage", {}).values())
+            if len(readiness) != 1 or readiness[0]["ready"] is not True:
+                yield "rows", "app.signals", None, "blocked", None, None, None
         for source, rows in self.tables.items():
+            if source == "app.coverage":
+                continue
             for key, row in rows.items():
                 payload = json.dumps(row, separators=(",", ":"), sort_keys=True)
                 yield "rows", source, key, payload, None, None, None

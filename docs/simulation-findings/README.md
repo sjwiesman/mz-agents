@@ -112,3 +112,7 @@ All 16 schedules passed. The initial checker misread the correction time as the 
 ### Deployment compatibility
 
 All 32 seeds in `test_upgrades.py` passed (1,280 generated commands). No unsafe switch or catalog mutation on rejection surfaced. The catalog supplies open operations and worker counts directly, so these histories cover the runtime checks independently of SQL execution.
+
+### Timers and readiness (`timers`)
+
+All 16 schedules waited and then woke, with no premature or missing output detected. The initial mutation check re-read a deliberately corrupted old version after it had been restored. Checking each publication once and checking the final head separately resolved this simulator-only failure.

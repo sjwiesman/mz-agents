@@ -184,6 +184,10 @@ def complete(world: "World", blocked: set[str]):
         from . import accounting
 
         accounting.check(world)
+    if world.schedule.workload == "timers":
+        from . import timers
+
+        timers.check(world)
     db, broke = world.db, world.result.broke
     answers = db.outputs()
     for key in db.tables.get("app.bookings", {}):

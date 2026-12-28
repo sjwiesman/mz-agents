@@ -273,6 +273,10 @@ class World:
             if kind not in ("live", "bindings") or encoded is None or (workflow, key) in self.untrusted:
                 continue
             code, value = self.code(active), json.loads(encoded)
+            if kind == "live" and workflow == "wake":
+                from . import timers
+
+                timers.judge(self, key, epoch, value, tables)
             if kind == "bindings" and workflow == "claim":
                 if (workflow, key) not in self.decided and value not in (f"won {code}", f"lost {code}"):
                     self.result.broke("right then", f"{key} is {value!r} under code {code}")
