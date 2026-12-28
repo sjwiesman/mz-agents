@@ -314,6 +314,62 @@ def test_a_pause_needs_an_unknown_outcome(outcome):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("fault", [None, "present", "blocked", "no read", "read before"])
+def test_a_missing_row_needs_a_last_read_that_found_nothing(fault):
+    """The call waits for the row and is listed until the row arrives. Then it runs again."""
+    from mz_workflows_contracts.protocol import runtime_pb2 as pb
+    from tests.protocol.relay import Relay
+
+    app = App("missing")
+    orders = app.view("app.orders", "id", Row)
+    terms = app.view("app.terms", "id", Row)
+
+    @app.workflow(over=orders, uses=[terms])
+    async def price(ctx: Ctx, row: Row) -> int:
+        return 1
+
+    relay = Relay(app, pb.Invoke(fn="price", owner="price:a", args='{"qty":1}'))
+    found = {"present": {"acme": (0, '{"qty":2}')}, "blocked": {"acme": (1, "")}}.get(fault, {"other": (0, "1")})
+    relay.db.peek.side_effect = lambda name, epoch, key: (
+        [Update(key, found[key[1]])] if name == "rows" and key[1] in found else []
+    )
+
+    def fetch(key):
+        return pb.Fact(fetch=pb.Fetch(fn="price", source="app.terms", key=key))
+
+    # The row of other exists, so a read of it after the missing one hides why the call stopped.
+    keys = {"no read": [], "read before": ["acme", "other"]}.get(fault, ["acme"])
+
+    async def run():
+        facts = [*map(fetch, keys), pb.Fact(end=pb.End(missing=True))]
+        for first, fact in enumerate(facts, 1):
+            await relay.exchange(pb.Batch(first=first, facts=[fact]))
+        await relay.stream.finish(pb.Finish(count=len(facts)))
+        if fault:
+            await rejected(relay)
+            return
+        async with server(PROBE, INPUTS) as db:
+            await db.advance(
+                [
+                    *registration(relay.deployed, "test", 30),
+                    ("workers", Update(1, (relay.deployed.fingerprint, 1))),
+                    ("rows", Update(("app.orders", "a"), '{"qty":1}')),
+                ]
+            )
+            await db.stage(relay.rows)
+            await db.advance(pulse("finish", relay.job.id, (1, len(relay.rows)), 2))
+            assert not await db.peek("invalid", 2) and not await db.peek("live", 2)
+            [waits] = await db.peek("missing_rows", 2)
+            assert waits == Update(("price:a", "price:"), (("price", "a"), "price", "", "app.terms", "acme", 2))
+            # Nothing runs while the row is away.
+            assert not await db.peek("evaluate", 2)
+            await db.advance([("rows", Update(("app.terms", "acme"), '{"qty":2}'))])
+            assert not await db.peek("missing_rows", 3)
+            assert await db.peek("evaluate", 3)
+
+    asyncio.run(run())
+
+
 timer = App("timer")
 timed_orders = timer.view("app.orders", "id", Row)
 

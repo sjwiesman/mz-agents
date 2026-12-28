@@ -104,6 +104,15 @@ impl Scope {
         self.stop(Outcome::Suspended(true))
     }
 
+    /// Go on with a row, or with its absence if the callback can do without it. The read that found
+    /// nothing has to be the last fact of a call that ends as missing.
+    fn row(&mut self, payload: Option<String>, required: bool) -> Transfer {
+        if required && payload.is_none() {
+            return self.stop(Outcome::Missing(true));
+        }
+        self.resume(payload)
+    }
+
     /// Go on with a live answer. A frozen one does not count before the engine has sealed it.
     fn answer(&mut self, asked: Asked, reference: Reference, value: String) -> Transfer {
         if asked.freeze {
@@ -117,7 +126,11 @@ impl Scope {
 }
 
 enum Question {
-    Row { source: String, key: String },
+    Row {
+        source: String,
+        key: String,
+        required: bool,
+    },
     Answer(Asked),
     Group(Group),
 }
@@ -184,7 +197,8 @@ impl Invocation {
             return Err(not_granted("the function does not declare this source"));
         }
         if let Some((read_id, payload)) = scope.reads.get(&read.source, &read.key) {
-            let (reread, transfer) = (Site::Reread(*read_id), scope.resume(payload.clone()));
+            let (reread, payload) = (Site::Reread(*read_id), payload.clone());
+            let transfer = top(&mut self.stack).row(payload, read.required);
             self.batches.emit(reread)?;
             return Ok(transfer);
         }
@@ -197,6 +211,7 @@ impl Invocation {
         let question = Question::Row {
             source: read.source,
             key: read.key,
+            required: read.required,
         };
         self.ask(Site::Fetch(fetch), question)
     }
@@ -313,9 +328,14 @@ impl Invocation {
         message: Option<Message>,
     ) -> Result<Transfer, Error> {
         match (self.question.take(), message) {
-            (Some(Question::Row { source, key }), Some(Message::Values(values))) => {
-                Ok(self.row(source, key, values))
-            }
+            (
+                Some(Question::Row {
+                    source,
+                    key,
+                    required,
+                }),
+                Some(Message::Values(values)),
+            ) => Ok(self.row(source, key, required, values)),
             (Some(Question::Answer(asked)), Some(Message::Found(found))) => {
                 self.found(asked, found)
             }
@@ -326,14 +346,14 @@ impl Invocation {
         }
     }
 
-    fn row(&mut self, source: String, key: String, values: Values) -> Transfer {
+    fn row(&mut self, source: String, key: String, required: bool, values: Values) -> Transfer {
         let scope = top(&mut self.stack);
         if values.blocked {
             return scope.suspend();
         }
         let known = (values.read_id, values.payload.clone());
         scope.reads.remember(source, key, known);
-        scope.resume(values.payload)
+        scope.row(values.payload, required)
     }
 
     fn found(&mut self, asked: Asked, found: Found) -> Result<Transfer, Error> {

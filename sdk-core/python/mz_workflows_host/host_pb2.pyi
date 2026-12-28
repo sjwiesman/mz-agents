@@ -134,14 +134,16 @@ class Leave(_message.Message):
     def __init__(self) -> None: ...
 
 class Read(_message.Message):
-    __slots__ = ("token", "source", "key")
+    __slots__ = ("token", "source", "key", "required")
     TOKEN_FIELD_NUMBER: _ClassVar[int]
     SOURCE_FIELD_NUMBER: _ClassVar[int]
     KEY_FIELD_NUMBER: _ClassVar[int]
+    REQUIRED_FIELD_NUMBER: _ClassVar[int]
     token: int
     source: str
     key: str
-    def __init__(self, token: _Optional[int] = ..., source: _Optional[str] = ..., key: _Optional[str] = ...) -> None: ...
+    required: bool
+    def __init__(self, token: _Optional[int] = ..., source: _Optional[str] = ..., key: _Optional[str] = ..., required: _Optional[bool] = ...) -> None: ...
 
 class Call(_message.Message):
     __slots__ = ("token", "fn", "args", "freeze")

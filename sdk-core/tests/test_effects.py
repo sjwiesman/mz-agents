@@ -27,7 +27,7 @@ class Exchange:
         opened = [engine.open(artifact) for engine in engines]
         self.sessions = [session for session, _ in opened]
         assert all(self.sessions)
-        hello = pb.Frame(hello=pb.Hello(version=7, manifest=application_id(artifact)))
+        hello = pb.Frame(hello=pb.Hello(version=8, manifest=application_id(artifact)))
         self.check([data for _, data in opened], "idle", [hello])
         self.token = 0
 

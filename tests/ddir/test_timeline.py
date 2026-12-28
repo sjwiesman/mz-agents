@@ -10,7 +10,7 @@ from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_runtime.bridge import Cut
 from mz_workflows_runtime.codec import Update
 from mz_workflows_runtime.engine import Replies, output_batches
-from mz_workflows_runtime.inputs import Slot
+from mz_workflows_runtime.inputs import NodeInput, Slot
 from mz_workflows_runtime.journal import Idle
 from mz_workflows_runtime.server import Tail, pulse, server
 from tests.ddir.programs import INPUTS, PROGRAM
@@ -112,7 +112,7 @@ def test_deadlines_inside_a_frontier_jump():
                 due = start + (500 if owner[1] == "a" else 900)
                 changes.extend(pulse("done", job.key, (), reply))
                 changes.extend(pulse("replies", ticket, owner, reply))
-                changes.extend(pulse("returns", ticket, (("quote", ""), ("", due, 0, "")), reply))
+                changes.extend(pulse("returns", ticket, (("quote", ""), NodeInput("", due, 0)), reply))
             await db.advance(changes, reply)
             assert not [r for r in assignments.drain(reply) if r.diff > 0]
 

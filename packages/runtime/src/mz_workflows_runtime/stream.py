@@ -305,6 +305,7 @@ class Stream:
             (kind == "step" and not (frame.step and end.step))
             or (kind == "suspended" and not end.suspended)
             or (kind == "paused" and not end.paused)
+            or (kind == "missing" and not end.missing)
         ):
             raise ProtocolError("invalid suspension")
         result = ""
@@ -321,12 +322,13 @@ class Stream:
         elif kind == "result" and not final:
             canonical_result(fn, end.result)
             result = end.result
-        elif kind not in ("step", "suspended", "paused", "deadline_ms"):
+        elif kind not in ("step", "suspended", "paused", "missing", "deadline_ms"):
             raise ProtocolError("invalid terminal fact")
         if frame.step and kind not in ("step", "suspended"):
             raise ProtocolError("missing step suspension")
         q = Question(fn.name, frame.raw if fn.HasField("compute") else "")
-        node = NodeInput(result, end.deadline_ms, int(end.gap), end.failure[:MAX_REASON])
+        missing = frame.position if end.missing else 0
+        node = NodeInput(result, end.deadline_ms, int(end.gap), end.failure[:MAX_REASON], missing)
         await self.emit("end", (q, node, frame.position, 2 if end.paused else int(end.step)))
 
     async def final(self, frame: Grant, final: pb.Final):

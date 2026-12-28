@@ -7,7 +7,7 @@ from google.protobuf.message import DecodeError
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.packet_pb2 import Packet
 
-VERSION = 7
+VERSION = 8
 # The WebSocket subprotocol of a worker process, whose messages are the packets of packet.proto.
 SUBPROTOCOL = "mz-workflows.process.1"
 MAX_BATCH = 64

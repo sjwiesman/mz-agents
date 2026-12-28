@@ -1,6 +1,6 @@
 # Pinned function evaluation
 
-The runtime uses version 7 of the [worker protocol](../proto/mz_workflows_contracts/protocol/runtime.proto). Upgrade the runtime and workers together. The [SQL reference](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/docs/protocol.md) documents the earlier protocol.
+The runtime uses version 8 of the [worker protocol](../proto/mz_workflows_contracts/protocol/runtime.proto). Upgrade the runtime and workers together. The [SQL reference](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/docs/protocol.md) documents the earlier protocol.
 
 Use a trusted local worker. Application code must be deterministic. The protocol can verify granted access and the structure of the supplied evidence. It cannot prove that arbitrary code computed its answer correctly.
 
@@ -157,7 +157,11 @@ The worker's `batch_size` limits how many calls one invocation executes, indepen
 
 ## Suspensions
 
-A blocked row, suspended child, missing wait group, future deadline, step, gap or pause can suspend a call. A pause (`End.paused`) means that the call read an unknown outcome and stops until it is settled. DDIR rejects a pause in a call that read none. A deadline must be later than the assignment pin. A group requested with `ctx.all` consumes its replies together. A definitive refusal is a terminal answer.
+A blocked row, a required row that is missing, suspended child, missing wait group, future deadline, step, gap or pause can suspend a call. A pause (`End.paused`) means that the call read an unknown outcome and stops until it is settled. DDIR rejects a pause in a call that read none.
+
+A call that needs a row and finds none ends with `End.missing`. The core decides this from an ordinary fetch or reread, so the runtime learns of it only at the end. The last fact before the end must be that read, and it must have found nothing. DDIR rejects anything else. The read stays evidence like any other absence, so the call runs again once the row exists. A present JSON `null` is a row. A blocked source ends the call as `suspended` instead. Like every suspension this is no decision: holds stay as they are, and nothing is published or frozen. `mw.missing_rows` lists the rows that calls wait for.
+
+A deadline must be later than the assignment pin. A group requested with `ctx.all` consumes its replies together. A definitive refusal is a terminal answer.
 
 A single member uses direct peeks for the shared and private receipt keys. For two or more members, a [temporary DDIR program](../packages/runtime/src/mz_workflows_runtime/ddp/waits.ddp) joins the requested positions to the receipt index at the assignment pin. If any member is missing, DDIR returns only missing positions. The worker receives an empty answer for every member. Otherwise DDIR returns every answer and the relay checks any compensation grant against the active owner.
 
