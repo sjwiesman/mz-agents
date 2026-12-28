@@ -126,11 +126,7 @@ impl Scope {
 }
 
 enum Question {
-    Row {
-        source: String,
-        key: String,
-        required: bool,
-    },
+    Row(Read),
     Answer(Asked),
     Group(Group),
 }
@@ -208,12 +204,7 @@ impl Invocation {
             key: read.key.clone(),
             ..Default::default()
         };
-        let question = Question::Row {
-            source: read.source,
-            key: read.key,
-            required: read.required,
-        };
-        self.ask(Site::Fetch(fetch), question)
+        self.ask(Site::Fetch(fetch), Question::Row(read))
     }
 
     pub fn call(&mut self, app: &Application, call: Call) -> Result<Transfer, Error> {
@@ -328,14 +319,9 @@ impl Invocation {
         message: Option<Message>,
     ) -> Result<Transfer, Error> {
         match (self.question.take(), message) {
-            (
-                Some(Question::Row {
-                    source,
-                    key,
-                    required,
-                }),
-                Some(Message::Values(values)),
-            ) => Ok(self.row(source, key, required, values)),
+            (Some(Question::Row(read)), Some(Message::Values(values))) => {
+                Ok(self.row(read, values))
+            }
             (Some(Question::Answer(asked)), Some(Message::Found(found))) => {
                 self.found(asked, found)
             }
@@ -346,14 +332,14 @@ impl Invocation {
         }
     }
 
-    fn row(&mut self, source: String, key: String, required: bool, values: Values) -> Transfer {
+    fn row(&mut self, read: Read, values: Values) -> Transfer {
         let scope = top(&mut self.stack);
         if values.blocked {
             return scope.suspend();
         }
         let known = (values.read_id, values.payload.clone());
-        scope.reads.remember(source, key, known);
-        scope.row(values.payload, required)
+        scope.reads.remember(read.source, read.key, known);
+        scope.row(values.payload, read.required)
     }
 
     fn found(&mut self, asked: Asked, found: Found) -> Result<Transfer, Error> {
