@@ -107,3 +107,7 @@ The seeds come from the number of the CI run, so no two searches try the same sc
 ## Deployment histories
 
 Run `uv run pytest -q tests/simulation/test_upgrades.py` to exercise deployment and activation against a simulated catalog. Each seed mixes 40 commands with changes in worker availability and open operations. The independent model checks compatibility against all registered builds, including rollback, forced activation and the catalog state after a refusal. Select an individual history with `-k 'history[7]'`.
+
+## Retention and cleanup
+
+Run `uv run pytest -q tests/simulation/test_maintenance.py`. Each generated run records the actual DDIR trim commands and checks lookup retention against outstanding pins at every cut. The same publication stream then feeds two simulated mirrors. Both run the runtime maintenance code with random page sizes and interleaved writes. One supports blind retraction and the other uses keyed deletion. The simulated mirror implements the obsolete-row selection and write effects in memory.

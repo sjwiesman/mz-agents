@@ -116,3 +116,7 @@ All 32 seeds in `test_upgrades.py` passed (1,280 generated commands). No unsafe 
 ### Timers and readiness (`timers`)
 
 All 16 schedules waited and then woke, with no premature or missing output detected. The initial mutation check re-read a deliberately corrupted old version after it had been restored. Checking each publication once and checking the final head separately resolved this simulator-only failure.
+
+### Retention and cleanup
+
+All eight histories in `test_maintenance.py` passed the pin and trim checks. Both maintenance strategies drained each history while preserving every latest version, including tombstones. This covers the runtime's cleanup commands. Actual database query execution remains out of scope.
