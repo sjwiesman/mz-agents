@@ -50,6 +50,7 @@ A search saves the original schedule and a diagnostic report for every failure i
 | `proposals` | Claims and holds compete while faults change what some of them ask for, and their owners try again. Work out every grant, refusal and balance from the rules that arrived. |
 | `builds` | The first digest of a build is wrong, missing, early or that of a worker that leaves, while builds take turns. Compare every admission with a model of the protocol. |
 | `supplies` | Limits of pools and prices in conditions are absent, late, withdrawn or restored. Each request that waits has to name exactly what it lacks, pass only once that is there, and hold up nobody else. |
+| `settlements` | A person says no to a letter around the moment it goes out again. The repeat takes effect and its answer is lost, or it answers normally, or never happens. A letter in doubt has no answer, and at the end the answer matches the provider. |
 | `links`, `packets` | Shared slow connections, departures, full buffers and large round trips near 64 KiB and 1 MiB alongside a short quote. |
 
 `pairs` runs a first loss, observes the events that follow it and uses those positions to place the next fault. It includes the single-loss controls. It tries both separate processes and workers sharing one connection.

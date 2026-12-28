@@ -410,6 +410,9 @@ MUTANTS = {
     "believe a person while a repeat is out": Mutant(
         program((" * !under_way(op, _) |-", " |-")), HASTY, "no silent call"
     ),
+    "free a letter while its repeat is out": Mutant(
+        program((" * !under_way(op, _) |-", " |-")), explore(1, "settlements"), "right then"
+    ),
     "count an answer that a person took back": Mutant(
         program(
             (

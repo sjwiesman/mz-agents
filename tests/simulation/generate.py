@@ -376,6 +376,7 @@ FAMILIES = (
     "proposals",
     "builds",
     "supplies",
+    "settlements",
 )
 
 
@@ -583,6 +584,53 @@ def builds(seed: int) -> Schedule:
     )
 
 
+def settlements(seed: int) -> Schedule:
+    """Let a person say no to letters just as they go out again, a second after their first failure."""
+    rng = Random(f"settlements {seed}")
+    edits = [price(3), order("quote", "price", at=rng.randint(100, 300))]
+    moods: list[Mood] = []
+    for i in range(3):
+        key, at = f"m{i}", 40 * i + rng.randrange(30)
+        edits.append(order(key, "mail", at=at))
+        # Nothing has happened after the first failure. A price near the repeat closes a cut.
+        moods.append(Mood("mail", key, rng.choice(["hang", "unknown", "unknown"]), 1))
+        edits.append(price(rng.randint(1, 9), at=at + 1000 + rng.randrange(300)))
+        # The repeat takes effect and its answer is lost, unless this letter is a control. Every mood that is asked
+        # counts the call, so the second call is the third count.
+        match rng.randrange(5):
+            case 0:
+                moods.append(Mood("mail", key, rng.choice(["raise", "unknown"]), 3))
+            case 1:
+                pass
+            case _:
+                moods.append(Mood("mail", key, "late", rng.choice([3, 3, 5])))
+    workers = tuple(Worker(process=rng.randint(1, 2)) for _ in range(rng.randint(2, 4)))
+    faults = [
+        # The repeat arrives, and it takes a while until the provider hears of it.
+        Fault(worker, "recv", nth, "stall", rng.choice([60, 150, 300]))
+        for worker in range(len(workers))
+        for nth in range(rng.randint(3, 4), 14)
+    ]
+    if rng.random() < 0.4:
+        faults.append(Fault(rng.randrange(len(workers)), "acted", rng.randint(1, 2), rng.choice(["cut", "kill"]), 50))
+    return Schedule(
+        tuple(sorted(edits, key=lambda edit: edit.at)),
+        workers,
+        tuple(faults),
+        tuple(moods),
+        slots=len(workers),
+        jitter=rng.randrange(1, 1 << 30),
+        tick=rng.choice([20, 20, 100]),
+        progress_ms=rng.choice([0, 5, 35]),
+        fence_ms=rng.choice([0, 5, 20]),
+        # Mostly around the moment of the repeat. Before that the refusal stands.
+        clerk=rng.choice([300, 1000, 1100, 1125, 1150, 1175, 1200, 1250, 1300]),
+        calm=6000,
+        workload="settlements",
+        note=f"settlements {seed}",
+    )
+
+
 def explore(seed: int, family: str | None = None) -> Schedule:
     family = family or FAMILIES[seed % len(FAMILIES)]
     if family == "isolation":
@@ -591,6 +639,8 @@ def explore(seed: int, family: str | None = None) -> Schedule:
         return proposals(seed)
     if family == "builds":
         return builds(seed)
+    if family == "settlements":
+        return settlements(seed)
     rng = Random(f"{family} {seed}")
     edits = [price(3), order("quote", "price", at=rng.randint(120, 500))]
     moods: list[Mood] = []

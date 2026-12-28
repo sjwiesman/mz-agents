@@ -123,6 +123,8 @@ SOMETIMES = frozenset(
         "an unchanged proposal followed a changed one",
         "rejected a changed message",
         "a request waited for a missing number",
+        "a refusal by a person met a repeat",
+        "a refusal by a person stood",
         "a request passed once its number was there",
         "refused a worker with another digest",
         "a matching worker followed a refused one",
@@ -240,6 +242,8 @@ class World:
             sent = calls[row["operation"]]
             if row["kind"] == "promote":
                 self.reach("a hold was promoted")
+            if row["refusal"] == NEVER:
+                self.reach("a refusal by a person stood")
             if row["status"] == "unknown":
                 if row["action"].endswith("$compensate"):
                     self.reach("an inverse became unknown")
@@ -369,6 +373,8 @@ class World:
         # A changed claim can take another number of seats, or other seats. The replay says what it should have.
         if self.asked_alike() and (winners > 2 or self.db.balance("used", "seats/all") != winners):
             self.result.broke("balanced", f"{winners} bindings for {self.db.balance('used', 'seats/all')} of 2 seats")
+        if self.schedule.workload == "settlements":
+            self.unsettled()
         if self.db.unknown():
             if self.db.outputs().get(("fulfil", "quote")):
                 self.reach("an independent quote was visible during doubt")
@@ -390,6 +396,19 @@ class World:
             if self.schedule.clerk and self.retried[cause] < RETRIES:
                 self.retried[cause] += 1
                 self.tasks.append(asyncio.create_task(self.retry(*owner)))
+
+    def unsettled(self):
+        """A letter that may still have gone out has no answer, whatever a person says too early."""
+        answers = self.db.outputs()
+        for operation, row in self.db.unknown().items():
+            workflow, _, key = row["owner"].partition(":")
+            if (workflow, key) in answers:
+                self.result.broke(
+                    "no silent call", f"{key} is {answers[workflow, key]!r} while {operation[:8]} is unknown"
+                )
+        refusals = {operation for operation, receipt, _ in self.db.settlements if receipt is None}
+        if any(self.provider.flying(operation) for operation in refusals & self.db.unknown().keys()):
+            self.reach("a refusal by a person met a repeat")
 
     def asked_alike(self) -> bool:
         """Whether every claim that is bound asked for what the application says."""

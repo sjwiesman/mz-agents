@@ -84,8 +84,8 @@ Use one commit per step. Generate histories and faults for the class of errors. 
 
 ### 5. Exercise settlement withdrawal on every shard
 
-- [ ] Add a rotating generated family for repeated idempotent actions. Vary the first failure, delivery delay, worker loss, progress cadence and manual settlement time around the one-second retry boundary. Include a negative settlement while a repeat is out, an effect with a lost reply, withdrawal of the obsolete answer, and settlement with a receipt. Include controls where refusal stands or the repeat answers normally.
-- [ ] Check that a premature refusal never frees an unresolved resource, a late success is reflected once, and the final answer matches provider history. Require the existing witness in every shard. Measure reachability across multiple seed ranges within the shortest observed window of 2,965 schedules. Keep the random search alongside this rotation.
+- [x] Add a rotating generated family for repeated idempotent actions. Vary the first failure, delivery delay, worker loss, progress cadence and manual settlement time around the one-second retry boundary. Include a negative settlement while a repeat is out, an effect with a lost reply, withdrawal of the obsolete answer, and settlement with a receipt. Include controls where refusal stands or the repeat answers normally.
+- [x] Check that a premature refusal never frees an unresolved resource, a late success is reflected once, and the final answer matches provider history. Require the existing witness in every shard. Measure reachability across multiple seed ranges within the shortest observed window of 2,965 schedules. Keep the random search alongside this rotation.
 
 ## Verification
 
