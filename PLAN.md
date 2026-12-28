@@ -18,6 +18,8 @@ The [simulation coverage plan](docs/plans/2026-12-27-simulation-coverage.md) des
 
 The [process isolation plan](docs/plans/2026-12-27-process-isolation.md) covers the loss of process death history when a build rollback temporarily suspends an evaluation.
 
+The [simulation failure plan](docs/plans/2026-12-27-simulation-failures.md) covers the findings from CI and nightly search on `7fb542c6`, including how to distinguish a bad worker request from a bad admission or publication.
+
 ### DDIR types
 
 The [DDIR type plan](docs/plans/2026-12-24-ddir-types.md) fixes zero quantities in waiting requests and introduces native options, enums and named records inside the runtime. The DDIR codec stays private to the runtime. SDKs in any language use the unchanged [portable contracts](docs/contracts.md) and [worker protocol](docs/protocol.md).
