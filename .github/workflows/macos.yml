@@ -1,0 +1,44 @@
+# Check that the packaged SDKs install and run on a Mac.
+#
+# GitHub often has no Mac to spare. It then cancels the job after about 15 minutes, before any step has run, and
+# that ends the whole run as a failure. In a workflow of its own this says nothing about the rest of CI. The job runs
+# for changes of what goes into the packages, and every night for everything else, such as a new image.
+name: macOS packages
+on:
+  pull_request:
+    paths: &paths
+      - .github/actions/check-packages/**
+      - .github/workflows/macos.yml
+      - packages/contracts/**
+      - packages/*/pyproject.toml
+      - proto/**
+      - pyproject.toml
+      - scripts/check_wheels.sh
+      - sdk-core/**
+      - sdk-java/**
+      - src/**
+      - tests/check_wheel.py
+      - tests/conformance/embedded/**
+      - uv.lock
+  push:
+    branches: [main, sdk]
+    paths: *paths
+  schedule:
+    - cron: '53 4 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+# Macs are scarce, and the newest commit has the changes of those before it.
+concurrency:
+  group: macos-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  sdk-release:
+    name: Packaged SDKs on macOS
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the SDK library
+        run: cargo build --manifest-path sdk-core/Cargo.toml --locked --release -p mz-sdk-ffi
+      - uses: ./.github/actions/check-packages

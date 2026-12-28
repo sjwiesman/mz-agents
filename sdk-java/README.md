@@ -333,7 +333,7 @@ To run the example from the packages, set `JAVA_CONSUMER` to `maven` or `gradle`
 JAVA_CONSUMER=gradle uv run --locked python -m tests.conformance.embedded.paired
 ```
 
-A full release has a platform jar from each platform. Run the script on Linux x86-64 and on macOS arm64, and copy one repository over the other. The Linux library needs a glibc at least as new as that of the machine that built it.
+CI runs the script on Linux for every push, and [on a Mac](../.github/workflows/macos.yml) for changes of the packages and every night. A full release has a platform jar from each platform. Run the script on Linux x86-64 and on macOS arm64, and copy one repository over the other. The Linux library needs a glibc at least as new as that of the machine that built it.
 
 ## Open work
 
