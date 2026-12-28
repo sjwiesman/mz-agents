@@ -9,12 +9,13 @@ import unicodedata
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from random import Random
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 
-from mz_workflows import Decision
+from mz_workflows import Ctx, Decision
 from mz_workflows.sdk.process import Process
 from mz_workflows.sdk.worker import Lookups
 from mz_workflows_contracts import ContractError, rules
@@ -37,6 +38,7 @@ from .clock import execute
 from .copies import COPIES
 from .generate import FAMILIES, PATHS, explore, healthy_control, order, price, request as ask, stock
 from .keys import MARK
+from .programs import sharing, sweep
 from .run import Result, World, run
 from .schedule import Edit, Fault, Mood, Schedule, Switch, Worker
 
@@ -492,6 +494,12 @@ def doubled(*edits: Edit) -> Schedule:
 
 
 MUTANTS = {
+    "skip sleep in a generated program": Mutant(
+        patch.object(Ctx, "sleep_until", return_value=None),
+        healthy_control(explore(22, "programs")),
+        "program",
+        requires=("a generated program slept",),
+    ),
     "report already assigned jobs as waiting": Mutant(
         program(
             ("let unassigned = dated_jobs(job, age) * !matched(job, _) |- (job, age);", "let unassigned = dated_jobs;")
@@ -991,6 +999,21 @@ MUTANTS = {
 }
 
 
+def test_sweeping_a_generated_seal_exposes_lost_evidence():
+    """A successful baseline is insufficient. Withdraw the input just after its observed seal."""
+    base = Schedule(tuple(sharing(Random(2))), workload="programs", calm=2000)
+    control = run(base)
+    assert not control.broken and control.reached["program answered through remember then freeze"]
+    ((at, key),) = control.boundaries
+    after = next(s for s in sweep(base, control.boundaries, 1) if Edit(at + 1, "app.inputs", key) in s.edits)
+    healthy = run(after)
+    assert not healthy.broken and healthy.reached["a generated program used a seal after withdrawal"]
+    for name in ("forget a freeze whose call had no answer yet", "wait for the rows of a frozen answer"):
+        with MUTANTS[name].defect, patch("tests.simulation.run.PATIENCE", 3000):
+            assert not run(base).broken, name
+            assert "progress" in run(after).properties, name
+
+
 @pytest.mark.parametrize("name", MUTANTS)
 def test_a_defect_breaks_a_property(name):
     mutant = MUTANTS[name]
@@ -1046,6 +1069,7 @@ def test_publication_checks(family):
                     "shelves",
                     "granted",
                     "berths",
+                    "seats_for_programs",
                 )
             ):
                 changed = (*row[:14], (row[14] or 0) + 1)

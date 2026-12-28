@@ -47,6 +47,7 @@ A search saves the original schedule and a diagnostic report for every failure i
 | `isolation` | Move process losses across rollback, provider waits, duplicated keys and interrupted driver readiness. Check that a retry has no neighbors and that competing work finishes. |
 | `recovery` | Repair crashing inputs across retry delays with nobody to force retries. Check for early retries and missing wakeups. |
 | `keys` | Accounts, leases and receipts whose keys differ in one control character, separator, prefix or normalization form. Older workers send U+0000. Compare the exact key and amount of every grant with the public balances. |
+| `programs` | Two drivers run generated combinations of reads, guarded calls, sleeps, freezes and holds over shared inputs. A sequential reference checks each seal, sleep, hold and answer at its own cut. |
 | `proposals` | Claims and holds compete while faults change what some of them ask for, and their owners try again. Work out every grant, refusal and balance from the rules that arrived. |
 | `builds` | The first digest of a build is wrong, missing, early or that of a worker that leaves, while builds take turns. Compare every admission with a model of the protocol. |
 | `supplies` | Limits of pools and prices in conditions are absent, late, withdrawn or restored. Each request that waits has to name exactly what it lacks, pass only once that is there, and hold up nobody else. |
@@ -57,6 +58,25 @@ A search saves the original schedule and a diagnostic report for every failure i
 | `links`, `packets` | Shared slow connections, departures, full buffers and large round trips near 64 KiB and 1 MiB alongside a short quote. |
 
 `pairs` runs a first loss, observes the events that follow it and uses those positions to place the next fault. It includes the single-loss controls. It tries both separate processes and workers sharing one connection.
+
+### Generate workflows and sweep their timing
+
+```sh
+uv run python -m tests.simulation.search explore --family programs --start 0 -n 48
+uv run python -m tests.simulation.search explore --family programs --start 22 -n 1 --healthy --sweep 3
+```
+
+Each `app.programs` row stores the [instructions](../tests/simulation/programs.py), revision and deadline. Block 0 is the workflow. It can call a compute, which can call another compute. For example, the following program holds a seat, sleeps in a call and then uses the same frozen answer from two positions if `a` is odd.
+
+```json
+[["hold", "call 1", "freeze c"], ["sleep", "if a 2"], ["freeze c"]]
+```
+
+The two drivers see the same changing inputs. Each can switch programs on a later revision. A third driver sometimes shares one frozen question between a caller and helper. An instruction such as `remember b c` freezes `c` if `b` is odd while leaving the helper's returned value unchanged. This exercises changes of evidence that a caller cannot detect by comparing return values.
+
+The checker expands the path independently, stops at the first missing read, future sleep or unsealed question, and checks the ledger and exact missing rows at drain. Coverage counts adjacent steps on paths that returned a checked answer. Separate events count a hold acquired during sleep, a freeze after sleep and use of a frozen value after withdrawal.
+
+With `--sweep R`, `-n` counts base schedules. For each passing base run, the search withdraws one input at each millisecond from `-R` through `+R` around an observed seal or a recorded sleep deadline. It targets the frozen key or live reads before sleep, falling back to `a` when no live read preceded sleep. It skips absent inputs, overlapping duplicate cases, startup and edits already scheduled for the same key at that time. An edit can change which events happen. Check the observed interactions in `coverage.json` as well as the counts of timing controls and variants. Every variant is an ordinary replayable schedule. Shrinking can remove a single instruction or a whole call by removing its caller's instruction.
 
 ## Faults
 

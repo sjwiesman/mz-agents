@@ -107,6 +107,7 @@ def test_workload_and_replay(family, tmp_path):
         "copies": "a second row stayed",
         "replacements": "a refused replacement left what was there",
         "needs": "a missing row arrived",
+        "programs": "a generated program answered",
         "keys": "similar keys had accounts of their own",
     }[family]
     assert any(event.startswith(witness) for event in result.reached), schedule.note
