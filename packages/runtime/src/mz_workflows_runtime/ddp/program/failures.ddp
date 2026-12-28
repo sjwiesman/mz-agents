@@ -17,6 +17,7 @@
 --   an observation got no answer         asks again, three times
 --   a request can never be granted       shows it and waits for a change
 --   an undo was refused                  keeps the hold, and waits for a person
+--   two rows have the key it needs       shows it and waits for a change
 --
 -- Whoever waits here also tries again as soon as another build is active.
 --
@@ -227,9 +228,8 @@ output "overdue" = leases_now | delay((_, due) -> (due)) | map((id, _) -> (id, (
 -- Only a change to the row or the code helps. A request in doubt is not here,
 -- because the answer to the doubt can still fit it.
 --
---   stuck         (resource, owner) -> (action, target, why)
---   stuck_new     the same with the time, in the cut of that time only
---   stuck_since   the same for as long as it is stuck
+--   stuck            (resource, owner) -> (action, target, why)
+--   stuck_for_good   the same without the requests in doubt
 let refused_commits = failures | filter((_, v : Record) -> (v.request.kind, () inject Commit) eq);
 let done_otherwise = requested | join(permanent, (r, ((o, req : Request), v : Record)) ->
     ((req.target, v.request.target) ne, (r, (o, req.name, req.target, ("it is done for good as ", v.request.target) append))));
@@ -244,16 +244,100 @@ let stuck = done_otherwise + refused_otherwise + held_otherwise
     | filter((other, _) -> other) | map((_, row) -> row) | distinct;
 let stuck_for_good = stuck(r, v) * !open_doubts(r, _) |- (r, v)
     | map((r, (o, name, target, why)) -> ((r, o), (name, target, why)));
-let stuck_at = stuck_for_good | lift;
-let stuck_new = stuck_at - (stuck_at | delay((_, (_, (t))) -> ((t, 1) add)))
-    | reduce((_, rows) -> rows map ((row, n) -> ((n, 0) gt, (row, 1))) filter)
-    | map((k, (v, (t))) -> ((k, v), t));
-var stuck_since : (((Text, Owner), (Text, Text, Text)), Epoch);
-let still_stuck = stuck_for_good | map((k, v) -> ((k, v), ()));
-let stuck_now = stuck_new + (stuck_since(k, t) * still_stuck(k, _) * !stuck_new(k, _) |- (k, t));
-set stuck_since = stuck_now;
 
--- 8. What does everybody else see?
+-- 8. Who needs a row that is there twice?
+--
+-- The key of a view names one row. If app.rates has two rows for West, nobody
+-- can say which one counts. inputs.ddp withholds both, and only a change to
+-- the view helps. These owners cannot go on.
+--
+--   what is there twice          who fails
+--   the row of A17 itself        A17, unless its decision is bound already
+--   the rate that A17 read       A17, if this is the read that stops it
+--   the limit of a pool          every request that needs the number
+--   the vote on a proposal       the owner of the proposal, while it is pending
+--
+-- A workflow that reads the answer of A17 has no failure of its own. It waits
+-- for A17, like it does after an error in the code of A17.
+
+--   ambiguous_drivers   owner -> its row
+--   asked_keys          business key -> owner, from every copy of the row
+--   unanswered_owners   owner -> () if one of these keys is not bound yet
+--   answered_drivers    owner -> () if all of them are
+--
+-- admission.ddp finds the keys of a decision through its readable row, and
+-- there is none here. So look at all copies. Two pages can share a key by
+-- mistake, and the items of the second still wait after the first is bound.
+let ambiguous_drivers = ambiguous | map(((s, k), _) -> (s, k))
+    | join(drivers, (s, (k, fn)) -> ((fn, k), (s, k)));
+let asked_keys = (ambiguous_drivers((fn, k), _) * singles(fn, _) |- ((fn, k), (fn, k)))
+    + (ambiguous_drivers((fn, k), _) * page_items((fn, k), (id, _, _)) |- ((fn, id), (fn, k)));
+let unanswered_owners = asked_keys(key, o) * !bindings_now(key, _) |- (o, ()) | distinct;
+let answered_drivers = asked_keys(_, o) * !unanswered_owners(o, _) |- (o, ()) | distinct;
+let stopped_drivers = ambiguous_drivers(o, row) * !answered_drivers(o, _) |- (o, row);
+
+--   ambiguous_sites   (node, position) -> the row that this read is about
+--   stopped_reads     owner -> the row that stops it
+--
+-- Follow the walk of graph.ddp and take only the first site with a problem. If
+-- an earlier read has changed too, the call runs again and may never get here.
+let ambiguous_sites = questions(row, slot) * ambiguous(row, _) |- (slot, row);
+let stopped_nodes = ambiguous_sites((n, p), row) * first((n, p), _) |- (n, row);
+let stopped_reads = stopped_nodes((o, q), row) * walk::reached((o, q), _) * ?eligible(o, _) |- (o, row);
+
+--   live_names          view -> the start of the name of each live field
+--   ambiguous_numbers   live field -> its row, such as halls.seats/West
+--   stopped_requests    owner -> the row with the number that it lacks
+--
+-- halls declares seats as live, so live_names has halls -> "halls.seats/". Do
+-- not look for the name among the numbers. If both rows of West have NULL for
+-- seats there is no number, and West is there twice all the same.
+--
+-- waiting.ddp lists the same requests as missing a number.
+let live_names = input "live_names" : (Text, Text);
+let ambiguous_numbers = ambiguous | map(((s, k), _) -> (s, k))
+    | join(live_names, (s, (k, start)) -> ((start, k) append, (s, k)));
+let stopped_requests = missing_number | map(((p, name), _) -> (name, p))
+    | join(ambiguous_numbers, (_, (p, row)) -> (p, row))
+    | join(request_names, (_, (row, (_, o, _, _))) -> (o, row));
+
+--   open_reviews      (vote source, admission ID) -> owner of the proposal
+--   stopped_reviews   owner -> the vote that nobody can count
+let open_reviews = bindings_now | filter((_, d : Decision) -> (d.status, () inject Pending) eq)
+    | map((_, d : Decision) -> ((d.body.review.source, d.id), d.body.owner));
+let stopped_reviews = open_reviews(row, o) * ambiguous(row, _) |- (o, row);
+let ambiguities = stopped_drivers + stopped_reads + stopped_requests + stopped_reviews | distinct;
+
+-- 9. Since when?
+--
+-- Parts 7 and 8 describe a state and not an event. Give each of them the time
+-- of the cut in which it began. Nobody has to ask for a retry here, because the
+-- row goes away with its cause.
+--
+--   Cause          why an owner stands still, and nothing about how it is shown
+--   causes         Cause -> ()
+--   causes_new     Cause -> the time, in the cut of that time only
+--   causes_since   the same for as long as it lasts
+--
+-- A cause that differs in any field is another one and starts anew. So the time
+-- of a stuck request starts again if its target changes. The time of an
+-- ambiguity depends on the owner and the key alone. A third row or another
+-- value leaves it as it is.
+struct Misfit = { resource: Text, owner: Owner, name: Text, target: Text, why: Text };
+struct Ambiguity = { owner: Owner, row: RowKey };
+enum Cause = Stuck Misfit | Ambiguous Ambiguity;
+let causes = (stuck_for_good | map(((resource, owner), (name, target, why)) ->
+        (Misfit { resource, owner, name, target, why } inject Stuck, ())))
+    + (ambiguities | map((owner, row) -> (Ambiguity { owner, row } inject Ambiguous, ())));
+let causes_at = causes | lift;
+let causes_new = causes_at - (causes_at | delay((_, (_, (t))) -> ((t, 1) add)))
+    | reduce((_, rows) -> rows map ((row, n) -> ((n, 0) gt, (row, 1))) filter)
+    | map((cause, (_, (t))) -> (cause, t));
+var causes_since : (Cause, Epoch);
+let causes_now = causes_new + (causes_since(c, t) * causes(c, _) * !causes_new(c, _) |- (c, t));
+set causes_since = causes_now;
+
+-- 10. What does everybody else see?
 --
 --   failures   (what is stuck, its function or action) -> the row in mw.failures
 --
@@ -261,6 +345,9 @@ set stuck_since = stuck_now;
 --
 --   refused_undos   resource -> (its Failure so far, the time) for a hold that
 --                   nobody wants and that its provider will not take back
+--
+-- The key of an ambiguity has the source and the key of the row. A source has
+-- no slash and the name of a function never has one, so no two keys are equal.
 struct Failure = { kind: Text, owner: Owner, name: Text, args: Text, why: Text, since: Epoch };
 let raised_failures = failed_nodes(n, why) * recorded(n, e) * !invalid(n, _) |- (n, (why, e))
     | map(((o : Owner, q : Question), (why, e)) -> ((((o.workflow, ":") append, o.key) append, q.fn),
@@ -283,14 +370,20 @@ let refused_undos_now = known_undos + new_undos;
 set refused_undos = refused_undos_now;
 let undo_failures = refused_undos_now | map((r, ((owner, name, target, why), t)) -> ((r, name),
     Failure { kind = "refused", owner, name, args = target, why, since = t }));
-let stuck_failures = stuck_now | map((((r, owner : Owner), (name, args, why)), since) ->
-    (((((owner.workflow, ":") append, owner.key) append, (" ", r) append) append, name),
-        Failure { kind = "stuck", owner, name, args, why, since }));
-output "failures" = raised_failures + lost_failures + call_failures + undo_failures + stuck_failures | min;
+let stuck_failures = causes_now(Stuck(c), since) |- (c, since) | map((c : Misfit, since) ->
+    (((((c.owner.workflow, ":") append, c.owner.key) append, (" ", c.resource) append) append, c.name),
+        Failure { kind = "stuck", owner = c.owner, name = c.name, args = c.target, why = c.why, since }));
+let ambiguous_failures = causes_now(Ambiguous(c), since) |- (c, since) | map((Ambiguity { owner, row = (source, key) }, since) ->
+    ((((owner.workflow, ":") append, owner.key) append, ((source, "/") append, key) append),
+        Failure { kind = "ambiguous", owner, name = source, args = key, why = "more than one row has this key", since }));
+output "failures" = raised_failures + lost_failures + call_failures + undo_failures
+    + stuck_failures + ambiguous_failures | min;
 
 -- Place in the program
 --   intake       says who was running what, and frees the slot of a lost run
+--   inputs       finds the keys with several rows
 --   graph        keeps a failed call until its rows change or somebody retries
+--   waiting      names the requests that lack a number
 --   calls        leaves out the owners that are resting
 --   providers    leaves out the resources that are resting
 --   delivery     tells an unanswered call from one with an unknown outcome

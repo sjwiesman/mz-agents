@@ -498,7 +498,8 @@ class App:
         Args:
             name: With its schema, as in app.halls.
             key: The column that identifies a row. It is unique text without nulls. If rows need more
-                than one column, build the key in SQL, as in job || '/' || page.
+                than one column, build the key in SQL, as in job || '/' || page. While several rows
+                have a key, whatever needs it fails, and mw.failures names the view and the key.
             model: The columns to read. Leave out what no function needs, because a change to a listed
                 column runs the workflow again.
             readiness: A view with a single row whose column ready says whether the data is complete.

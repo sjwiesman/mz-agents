@@ -14,6 +14,7 @@ from typing import Any
 from mz_workflows_contracts import application_id
 
 from .clock import START, Jitter, now, sleep
+from .copies import COPIES, variants
 from .schedule import Edit, Schedule
 
 type Event = tuple[str, str, str | None, str, str | None, int | None, int | None]
@@ -91,20 +92,18 @@ class Materialize:
         if self.tables.get("app.coverage", {}).get("orders", {}).get("ready") is False:
             yield "rows", "app.orders", None, "blocked", None, None, None
         for source, rows in self.tables.items():
-            if source in ("app.coverage", "app.copies"):
+            if source in ("app.coverage", COPIES):
                 continue
-            for key, row in rows.items():
+            for key, row in ((k, row) for k in rows for row in variants(self.tables, source, k)):
                 payload = json.dumps(row, separators=(",", ":"), sort_keys=True)
                 yield "rows", source, key, payload, None, None, None
-                if source == "app.orders" and key in self.tables.get("app.copies", {}):
-                    yield "rows", source, key, payload, None, None, None
                 for of, name in self.live:
                     if of == source and isinstance(row.get(name), int):
                         yield "facts", source, key, "", name, row[name], None
-                if source == "app.pages":
-                    items = row["items"]
+                if source in ("app.pages", "app.lots"):
+                    items, workflow = row["items"], "bundle" if source == "app.pages" else "lot"
                     for position, member in enumerate(items, 1):
-                        yield "members", "bundle", key, member["id"], None, position, len(items)
+                        yield "members", workflow, key, member["id"], None, position, len(items)
                 if isinstance(row.get("outcome"), str):
                     yield "labels", source, key, payload, row["outcome"], None, None
         for fingerprint, artifact in self.builds.items():

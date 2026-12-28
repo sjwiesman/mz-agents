@@ -140,6 +140,10 @@ class Schedule:
     def load(cls, text: str) -> "Schedule":
         raw = json.loads(text)
         kinds = {"edits": Edit, "workers": Worker, "faults": Fault, "moods": Mood, "switches": Switch}
+        for edit in raw.get("edits", ()):
+            # Earlier generators could only copy orders, and named the order alone.
+            if edit["table"] == "app.copies" and not edit["key"].startswith("app."):
+                edit["key"] = f"app.orders/{edit['key']}"
         return cls(**raw | {name: tuple(kind(**item) for item in raw.get(name, ())) for name, kind in kinds.items()})
 
     def served(self) -> bool:

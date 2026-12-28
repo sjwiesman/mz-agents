@@ -51,7 +51,7 @@ from mz_workflows_runtime.inputs import ANSWERED, Completion, Greeting, Lost, Se
 from mz_workflows_runtime.registry import load
 from mz_workflows_runtime.replay import Fingerprint
 
-from . import checks, supplies
+from . import checks, copies, supplies
 from .builds import Builds, Refusal
 from .clock import START, Jitter, direct, execute, now, sleep
 from .line import PROBES, Line
@@ -89,6 +89,7 @@ SOMETIMES = frozenset(
         "a failure was unanswered",
         "a failure was refused",
         "a failure was stuck",
+        "a failure was ambiguous",
         "another build took over during a job",
         "another build took over during a call",
         "an earlier build came back during a job",
@@ -200,6 +201,8 @@ class World:
         self.ended = False
         self.used: Counter[str] = Counter()
         self.seals: dict[tuple[str, str], str] = {}
+        # When each ambiguity in mw.failures began, by its public key.
+        self.since: dict[tuple[str, str], int] = {}
         for fault in schedule.faults:
             self.reach(f"scheduled {fault.action} at {fault.event}")
         self.engine: Engine
@@ -286,13 +289,14 @@ class World:
             if kind == "balances" and workflow == "used" and key.startswith("stock/"):
                 sku = key.removeprefix("stock/")
                 used = rest[-1] or 0
-                limit = tables.get("app.stock", {}).get(sku, {}).get("units", 0)
+                limit = tables.get("app.stock", {}).get(sku, {}).get("units") or 0
                 # An existing allocation may outlive a drop in supply.
                 if used < 0 or used > max(limit, self.used[sku]):
                     self.result.broke(
                         "in stock", f"{sku} went from {self.used[sku]} to {used} with {limit} at {epoch - START}"
                     )
                 self.used[sku] = used
+            copies.judge(self, row, tables)
             if kind not in ("live", "bindings") or encoded is None:
                 continue
             if self.proposals.bound(row) if kind == "bindings" else self.proposals.changed((workflow, key), epoch):
@@ -469,11 +473,14 @@ class World:
             for edit in batch:
                 if not changes or self.schedule.workload == "shop":
                     await sleep(max(at - now(), 0))
-                if edit.table == "app.votes":
-                    binding = self.db.heads.get(("bindings", "review", edit.key))
+                copy, vote = "", edit.key
+                if edit.table == copies.COPIES:
+                    copy, _, vote = edit.key.partition("/")
+                if asked := copies.VOTES.get(copy or edit.table):
+                    binding = self.db.heads.get(("bindings", asked, vote))
                     if not binding:
                         continue
-                    edit = replace(edit, key=binding[5])
+                    edit = replace(edit, key=f"{copy}/{binding[5]}" if copy else binding[5])
                 if self.schedule.workload == "shop":
                     self.db.edit(edit)
                 else:
@@ -783,11 +790,19 @@ class World:
         answers = self.db.outputs()
         # A refused undo is about a hold that nobody wants any more. The row has its answer all the same.
         failed = {tuple(failure["owner"]) for failure in self.db.failures() if failure["kind"] != "refused"}
+        twice = copies.owed(self)
         for key, right in self.expected(tables, self.db.active).items():
             if f"fulfil:{key}" in blocked or self.proposals.changed(("fulfil", key)):
                 continue
             actual, stuck = answers.get(("fulfil", key)), ("fulfil", key) in failed
             order = tables["app.orders"][key]
+            if row := twice.get(("fulfil", key)):
+                # copies.check looks for the failure. A pool without a limit also shows as the reason to wait.
+                if actual is not None:
+                    broke("same end", f"{key} is {actual!r}, and there are two rows for {row}")
+                elif row[0] == "app.stock":
+                    supplies.missing(self, ("fulfil", key), [f"app.stock.units/{row[1]}"])
+                continue
             limit = f"app.stock.units/{order['sku']}"
             # Nobody can say yes or no to a hold without the limit of its pool.
             waits = actual is None and not stuck and order["kind"] == "hold"
@@ -822,7 +837,7 @@ class World:
             broke("same end", f"{won} won one of 2 seats")
         for workflow, table in (("travel", "app.trips"), ("claim", "app.requests")):
             for key in tables.get(table, {}):
-                if self.proposals.changed((workflow, key)):
+                if self.proposals.changed((workflow, key)) or (workflow, key) in twice:
                     continue
                 stuck = (workflow, key) in failed
                 if (workflow, key) not in {**answers, **self.db.outputs("bindings")} and not stuck:

@@ -86,7 +86,7 @@ Run one `mz-workflows maintain` periodically. It prunes superseded scheduler row
 | [releases](../packages/runtime/src/mz_workflows_runtime/ddp/program/admission.ddp) | Admission ID | Release label | `encoded` is that alternative result. Only insertions cross the bridge |
 | [balances](../packages/runtime/src/mz_workflows_runtime/ddp/program/ledger.ddp) | Measure | Account | `amount` is the signed measure value |
 | [waiting](../packages/runtime/src/mz_workflows_runtime/ddp/program/waiting.ddp) | Request ID | `reason:name` | `encoded` is JSON with `owner` as [workflow, driver key], `action, action_key, reason, name, needs, place` |
-| [failures](../packages/runtime/src/mz_workflows_runtime/ddp/program/failures.ddp) | Owner string for raised/lost, resource for unanswered/refused, owner plus space and resource for stuck | Function or action name | `encoded` is JSON with `kind, owner, name, args, reason, since`. Owner is the same pair, args is encoded text |
+| [failures](../packages/runtime/src/mz_workflows_runtime/ddp/program/failures.ddp) | Owner string for raised/lost, resource for unanswered/refused, owner plus space and resource for stuck, owner for ambiguous | Function or action name, or `view/key` for ambiguous | `encoded` is JSON with `kind, owner, name, args, reason, since`. Owner is the same pair, args is encoded text |
 
 `mirror_heads` takes the greatest epoch per three-part key **before** any filtering. NULL `amount` removes a balance. For other retractable kinds NULL `encoded` removes the key. Filtering on `encoded` alone would discard every numeric value. `obsolete` contains strictly older versions. One [maintainer](../packages/runtime/src/mz_workflows_runtime/maintenance.py) retracts or deletes them in bounded pages. Latest tombstones, immutable alternatives, all delivery history, declarations, claims and operator rows survive this command. Consequently the mirror is neither a complete history nor bounded by the number of live keys.
 
@@ -123,7 +123,7 @@ On `bindings`, `admission` groups the keys, `admitted_at` fixes the original tim
 | `never` | A constant condition fails |
 | `worker` | A ready service resource did not start. Rival applicants can appear together. Lookups and queued evaluations are omitted |
 
-Only balance has a quantity. For failures, `raised` reports a code error, `lost` a parked evaluation after repeated losses, `unanswered` exhausted call retries, `refused` an undo that left a hold, and `stuck` an incompatible request that must change. A refused undo can coexist with a valid output. [Retry rules](protocol.md#when-a-worker-or-its-code-fails) distinguish a shared process crash from a bad job. A failure row is not an attempt log.
+Only balance has a quantity. For failures, `raised` reports a code error, `lost` a parked evaluation after repeated losses, `unanswered` exhausted call retries, `refused` an undo that left a hold, `stuck` an incompatible request that must change, and `ambiguous` a view with several rows for a key that the owner needs. There `name` is the view and `args` the key, so group by both to count causes instead of owners. A request that lacks a live number for this reason is also in `waiting_requests` as `missing`. A refused undo can coexist with a valid output. [Retry rules](protocol.md#when-a-worker-or-its-code-fails) distinguish a shared process crash from a bad job. A failure row is not an attempt log.
 
 ## Operation events
 

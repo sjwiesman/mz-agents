@@ -29,6 +29,7 @@ from mz_workflows_runtime.inputs import Completion
 from mz_workflows_runtime.server import Server, Tail
 
 from .clock import START
+from .copies import twice
 
 if TYPE_CHECKING:
     from .run import World
@@ -123,10 +124,10 @@ def total(demands: Iterable[Demand]) -> Counter[str]:
 
 
 def absent(tables: dict, name: str) -> bool:
-    """Whether nobody supplies this number, such as app.stock.units/a."""
+    """Whether nobody supplies this number, such as app.stock.units/a. Two rows with the key supply none."""
     source, _, key = name.partition("/")
     table, _, field = source.rpartition(".")
-    return not isinstance(tables.get(table, {}).get(key, {}).get(field), int)
+    return twice(tables, table, key) or not isinstance(tables.get(table, {}).get(key, {}).get(field), int)
 
 
 class Proposals:
@@ -260,7 +261,7 @@ class Proposals:
         pool, _, key = name.partition("/")
         if pool == "seats":
             return SEATS
-        return self.world.at(epoch)[1].get("app.stock", {}).get(key, {}).get("units", 0)
+        return self.world.at(epoch)[1].get("app.stock", {}).get(key, {}).get("units") or 0
 
     def unknown(self, name: str, epoch: int) -> bool:
         pool, _, key = name.partition("/")
@@ -328,6 +329,9 @@ class Proposals:
         self.balances(after, epoch)
         taken = total(won)
         for name, n in sorted(taken.items()):
+            # What was granted before a limit went away stands, and nothing is granted without one.
+            if n and self.unknown(name, epoch):
+                broke("explained", f"{n} of {name} were granted at {epoch - START} while its limit was missing")
             if n and after[name] > self.limit(name, epoch):
                 broke("explained", f"{name} went from {before[name]} to {after[name]} of {self.limit(name, epoch)}")
         for who, wanted in lost:

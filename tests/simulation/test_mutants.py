@@ -22,6 +22,7 @@ from mz_workflows_runtime.providers import request, settle, silence
 from mz_workflows_runtime.registration import registration
 
 from .clock import execute
+from .copies import COPIES
 from .generate import FAMILIES, PATHS, explore, healthy_control, order, price, request as ask, stock
 from .keys import MARK
 from .run import Result, World, run
@@ -374,6 +375,15 @@ RETURN = replace(
 BARE = Schedule((order("x", "hold"), order("y", "hold", sku="b"), stock(3, "b"), stock(3, at=500)))
 UNKNOWN = "output unknown = (unquoted | map((_, i) -> (i, ()))) + blocked | distinct;"
 
+PAIR = Edit(0, "app.pairs", "p", {"first": "b", "second": "c"})
+BOTH = Edit(300, COPIES, "app.prices/b", {}), Edit(300, COPIES, "app.prices/c", {})
+
+
+def doubled(*edits: Edit) -> Schedule:
+    """Rows of the workload copies, some of which are there twice."""
+    return Schedule((price(3), price(1, "b"), price(2, "c"), *edits), workload="copies", clerk=0)
+
+
 MUTANTS = {
     "report already assigned jobs as waiting": Mutant(
         program(
@@ -419,9 +429,138 @@ MUTANTS = {
         "progress",
     ),
     "hide a request that can never be granted": Mutant(
-        program((" + undo_failures + stuck_failures | min", " + undo_failures | min")),
+        program(("let causes = (stuck_for_good", "let causes = (stuck_for_good | filter((_, _) -> (0, 1) eq)")),
         Schedule((order("x", "ship", 2), order("x", "ship", 3, at=500))),
         "progress",
+    ),
+    "hide a row that is there twice": Mutant(
+        program(("(ambiguities | map((owner, row)", "(ambiguities | filter((_, _) -> (0, 1) eq) | map((owner, row)")),
+        doubled(order("x", "price"), Edit(300, COPIES, "app.orders/x", {})),
+        "ambiguous",
+    ),
+    "hide a read of a row that is there twice": Mutant(
+        program(("stopped_drivers + stopped_reads", "stopped_drivers")),
+        doubled(PAIR, Edit(300, COPIES, "app.prices/c", {})),
+        "ambiguous",
+    ),
+    "hide a limit that is there twice": Mutant(
+        program((" + stopped_requests", "")),
+        doubled(stock(9), Edit(0, COPIES, "app.stock/a", {"units": 8}), order("x", "hold")),
+        "ambiguous",
+    ),
+    "hide a limit that is there twice and has no number": Mutant(
+        program(
+            (
+                "let ambiguous_numbers = ambiguous |",
+                "let ambiguous_numbers = facts_in(row, (name, _)) * ambiguous(row, _) |- (name, row) | distinct;\n"
+                "let unused_numbers = ambiguous |",
+            )
+        ),
+        doubled(Edit(0, "app.stock", "a", {"units": None}), Edit(0, COPIES, "app.stock/a", {}), order("x", "hold")),
+        "ambiguous",
+    ),
+    "grant from a limit that is there twice": Mutant(
+        program(
+            (
+                "(facts_in | join(authoritative, (_, (row, _)) -> row))",
+                "(facts_in | min | map((_, row) -> row))",
+            )
+        ),
+        doubled(stock(9), Edit(0, COPIES, "app.stock/a", {"units": 8}), order("x", "hold")),
+        "explained",
+    ),
+    "count one of two votes": Mutant(
+        program(
+            (
+                "let votes = labels | join(authoritative, ((s, id), ((label, body), _)) -> ((s, id, label), body));",
+                "let votes = labels | min | map(((s, id), (label, body)) -> ((s, id, label), body));",
+            )
+        ),
+        doubled(
+            Edit(0, "app.cases", "c", {}),
+            Edit(900, "app.ballots", "c", {"outcome": "yes"}),
+            Edit(900, COPIES, "app.ballots/c", {"outcome": "no"}),
+        ),
+        "first vote",
+    ),
+    "miss a vote before a second one comes": Mutant(
+        program(("let votes = labels |", "let votes = labels | filter((_, _) -> (0, 1) eq) |")),
+        doubled(
+            Edit(0, "app.cases", "c", {}),
+            Edit(900, "app.ballots", "c", {"outcome": "yes"}),
+            Edit(950, COPIES, "app.ballots/c", {"outcome": "no"}),
+        ),
+        "first vote",
+        requires=("a vote was the only one",),
+    ),
+    "start a failure again when its rows change": Mutant(
+        program(
+            ("let causes_new = causes_at", "let causes_first = causes_at"),
+            (
+                "var causes_since : (Cause, Epoch);",
+                "let causes_new = causes_first + (ambiguities\n"
+                "    | map((owner, row) -> (row inject RowRevision, Ambiguity { owner, row } inject Ambiguous))\n"
+                "    | join(row_edits, (_, (c, t)) -> (c, t))) | distinct;\n"
+                "var causes_since : (Cause, Epoch);",
+            ),
+        ),
+        # The price changes while there are two rows. Then the second one goes, and comes back.
+        doubled(
+            PAIR,
+            Edit(300, COPIES, "app.prices/c", {}),
+            price(6, "c", 600),
+            Edit(800, COPIES, "app.prices/c"),
+            Edit(1000, COPIES, "app.prices/c", {}),
+        ),
+        "ambiguous",
+    ),
+    "hide a vote that is there twice": Mutant(
+        program((" + stopped_reviews", "")),
+        doubled(
+            Edit(0, "app.cases", "c", {}),
+            Edit(900, "app.ballots", "c", {"outcome": "yes"}),
+            Edit(900, COPIES, "app.ballots/c", {"outcome": "no"}),
+        ),
+        "ambiguous",
+    ),
+    "blame a read behind the one that stops the call": Mutant(
+        program(("ambiguous_sites((n, p), row) * first((n, p), _)", "ambiguous_sites((n, p), row)")),
+        doubled(PAIR, *BOTH),
+        "ambiguous",
+    ),
+    "blame a helper that nobody asks any more": Mutant(
+        program(("stopped_nodes((o, q), row) * walk::reached((o, q), _)", "stopped_nodes((o, q), row)")),
+        doubled(price(4, "b"), PAIR, *BOTH),
+        "ambiguous",
+    ),
+    "blame a second row for a decision that is made": Mutant(
+        program(("ambiguous_drivers(o, row) * !answered_drivers(o, _)", "ambiguous_drivers(o, row)")),
+        doubled(ask("r"), Edit(600, COPIES, "app.requests/r", {})),
+        "ambiguous",
+    ),
+    "forget the items of a second page": Mutant(
+        program(("asked_keys(_, o) * !unanswered_owners(o, _)", "asked_keys(key, o) * bindings_now(key, _)")),
+        doubled(
+            Edit(0, "app.lots", "l", {"items": [{"id": "x"}]}),
+            Edit(600, COPIES, "app.lots/l", {"items": [{"id": "z"}]}),
+        ),
+        "ambiguous",
+    ),
+    "blame a source that is still loading": Mutant(
+        program(
+            (
+                "let ambiguous = duplicates((s, k), _) * !blocked_sources(s, _) |-",
+                "let ambiguous = duplicates((s, k), _) |-",
+            )
+        ),
+        doubled(
+            order("x", "price"),
+            Edit(300, "app.coverage", "orders", {"ready": False}),
+            Edit(350, COPIES, "app.orders/x", {}),
+            Edit(600, COPIES, "app.orders/x"),
+            Edit(700, "app.coverage", "orders"),
+        ),
+        "ambiguous",
     ),
     "ignore the person who asks for a retry": Mutant(
         program(
@@ -457,9 +596,7 @@ MUTANTS = {
         "no silent call",
         requires=("a person took an answer back",),
     ),
-    "hide a hold that cannot be undone": Mutant(
-        program((" + undo_failures + stuck_failures | min", " + stuck_failures | min")), UNDO, "balanced"
-    ),
+    "hide a hold that cannot be undone": Mutant(program((" + undo_failures\n", "\n")), UNDO, "balanced"),
     "wait forever for a silent worker": Mutant(
         program(('output "overdue" = leases_now |', 'output "overdue" = leases_now | filter((_, _) -> (0, 1) eq) |')),
         # Worker zero gets the only slot before its replacement arrives. Its second send

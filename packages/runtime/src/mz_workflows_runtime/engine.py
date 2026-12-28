@@ -93,6 +93,7 @@ INPUTS = (
     "labels",
     "leases",
     "link",
+    "live_names",
     "local_names",
     "lookups",
     "lost",

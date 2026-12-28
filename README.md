@@ -650,6 +650,7 @@ One bad row does not stop the others.
 - **A crash takes the whole worker process along**, with every job that runs in it. The runtime cannot see which job caused it. A row that was in two crashes in a row makes its next attempt alone in a process. If that one dies too, the row is left alone until its input changes. No row is given up because of a neighbor.
 - **An observable that raises, times out or returns a wrong value** is asked three times in about eleven seconds. Raise `Retryable` in an action for the same treatment, but only if nothing has happened yet.
 - **An undo that is refused** leaves the hold where it is. The row can still finish and have a valid answer.
+- **A key with several rows** fails whatever needs it: the workflow row itself, a read, a pool limit or a vote. Nobody can say which row counts, so the engine uses none of them. `name` is the view and `args` is the key. Repair the view and the row goes on by itself.
 - **Holds stay while a row fails**, even if the row has changed and no longer needs them. Only a run that finishes says what to keep. Delete the row to release them at once.
 
 ```sql
@@ -658,7 +659,7 @@ SELECT workflow, row_key, kind, name, reason FROM mw.failures;
 
 `reason` has the type and place of an error. The message may be private, so it is only in the log of the worker. The last good answer stays in `mw.decision_status` and is marked as not valid.
 
-When you have repaired whatever it was, ask for another try. A row in `mw.retries` counts once, for the failures up to then.
+When you have repaired whatever it was, ask for another try. A row in `mw.retries` counts once, for the failures up to then. It does not help a failure of kind `stuck` or `ambiguous`, which only a change to the data or the code can end.
 
 ```sql
 INSERT INTO mw.retries SELECT workflow, row_key FROM mw.failures;
@@ -824,7 +825,7 @@ SELECT workflow, row_key, value FROM mw.workflow_outputs;
 
 Invalidation immediately retracts the current return. For reporting during repair, query `mw.decision_status(workflow, row_key, last_value, valid)`. Workflow code reads a producer with `ctx.read(producer, key)` and inherits its validity dependency. A successful null reads like an absent row. Return a value that says so if the difference matters. An authoritative driver removal withdraws the output.
 
-Duplicate keys block the affected key. A null key blocks the projection. Supply `readiness="schema.coverage"` when empty data could indicate a backfill or outage. That view must contain exactly one row with `ready = true` before the engine can rely on presence or absence. Without this optional check the projection is assumed complete.
+A key with several rows has no value, even if the rows are equal. Whatever needs it [fails](#when-code-or-a-worker-fails) as `ambiguous` in `mw.failures` until one row is left. Other keys go on. A null key blocks the projection, and `mw.failures` does not show that. Supply `readiness="schema.coverage"` when empty data could indicate a backfill or outage. That view must contain exactly one row with `ready = true` before the engine can rely on presence or absence. Without this optional check the projection is assumed complete.
 
 To reclaim superseded output mirror rows, run `uv run mz-workflows maintain --limit 128`. Run **one maintainer per installation**. It retires mirror rows and [scheduler history](docs/introspection.md#worker-capacity-and-progress) in bounded pages until none are eligible. With `enable_repeat_row` enabled, the command writes exact negative copies of retired mirror rows. Otherwise it deletes them by key and epoch. Scheduler history always uses keyed deletes. Only the local setup script changes this system flag. Keep the database for the lifetime of its commitments and seals.
 

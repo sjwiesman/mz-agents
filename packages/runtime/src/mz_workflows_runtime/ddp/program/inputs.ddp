@@ -82,6 +82,13 @@ let duplicates = counts | filter((_, n) -> (n, 1) ne) | map((k, _) -> (k, ()));
 -- then lets a single readiness change withhold all rows of that source.
 let unique_rows = rows - (rows(k, v) * duplicates(k, _) |- (k, v));
 
+--   ambiguous    (orders,A17) -> () for duplicates of a ready source
+--
+-- A source that is still loading can hold two copies for a moment, and it
+-- withholds all of its rows anyway. Once it is ready, a second copy is an
+-- error in the view. failures.ddp shows it to whoever needs the row.
+let ambiguous = duplicates((s, k), _) * !blocked_sources(s, _) |- ((s, k), ());
+
 -- 3. Is A17 gone or merely unavailable?
 --
 --   state of orders     driving(quote,A17)     present     blocked_drivers
@@ -113,3 +120,4 @@ let blocked_drivers = drivers
 --   assignment                reads held and writes the next busy relation
 --   samples and delivery      use busy and reply_time for settlement
 --   guards, admission, graph  use the source indexes and driver status
+--   failures                  reports the ambiguous rows that stop somebody
