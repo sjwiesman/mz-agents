@@ -369,13 +369,13 @@ def shop(provider: Provider, code: int = 1, number: int = 0, build: int = 1) -> 
 
 
 def expected(
-    tables: dict[str, dict[str, dict[str, Any]]], moods: tuple[Mood, ...], code: int, told: set[str]
+    tables: dict[str, dict[str, dict[str, Any]]], moods: tuple[Mood, ...], code: int, told: set[str], rate: int
 ) -> dict[str, set[str | None]]:
     """The right answers of each order for these rows. None stands for a failure, because its code still fails.
 
     A refusal stands, however short the reason for it was. Each order asks for itself, so if the provider refuses
     a few times, that hits some of them. A fee that the provider has told stands as well, unless the reply was
-    lost, even if the code that is active now could not ask for it.
+    lost, even if the code that is active now could not ask for it. The prices come from the version rate.
     """
     answers: dict[str, set[str | None]] = {}
     for key, order in tables.get("app.orders", {}).items():
@@ -388,7 +388,7 @@ def expected(
         if ("fulfil", key, 0) in {(m.site, m.key, m.times) for m in moods if m.code in (0, code)}:
             answers[key] = {None}
         elif kind in ("price", "fee"):
-            answers[key] = {None if cents < 0 else str(cents * order["units"] * code + (FEE if kind == "fee" else 0))}
+            answers[key] = {None if cents < 0 else str(cents * order["units"] * rate + (FEE if kind == "fee" else 0))}
             if kind == "fee" and always - {"refuse"}:
                 answers[key] = answers[key] | {None} if sku in told else {None}
             if refused:

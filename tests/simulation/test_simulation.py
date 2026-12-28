@@ -81,6 +81,7 @@ def test_workload_and_replay(family, tmp_path):
         "links": "a worker left on a slow connection",
         "packets": "a worker sent a multi-piece frame",
         "proposals": "accepted an altered reply",
+        "builds": "an earlier build came back",
         "keys": "similar keys had accounts of their own",
     }[family]
     assert any(event.startswith(witness) for event in result.reached), schedule.note

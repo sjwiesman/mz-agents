@@ -48,6 +48,7 @@ A search saves the original schedule and a diagnostic report for every failure i
 | `recovery` | Repair crashing inputs across retry delays with nobody to force retries. Check for early retries and missing wakeups. |
 | `keys` | Accounts, leases and receipts whose keys differ in one control character, separator, prefix or normalization form. Older workers send U+0000. Compare the exact key and amount of every grant with the public balances. |
 | `proposals` | Claims and holds compete while faults change what some of them ask for, and their owners try again. Work out every grant, refusal and balance from the rules that arrived. |
+| `builds` | The first digest of a build is wrong, missing, early or that of a worker that leaves, while builds take turns. Compare every admission with a model of the protocol. |
 | `links`, `packets` | Shared slow connections, departures, full buffers and large round trips near 64 KiB and 1 MiB alongside a short quote. |
 
 `pairs` runs a first loss, observes the events that follow it and uses those positions to place the next fault. It includes the single-loss controls. It tries both separate processes and workers sharing one connection.
@@ -87,6 +88,8 @@ The [application](../tests/simulation/shop.py) has a path for each kind of reque
 **Changed proposals.** The simulator [follows each frame](../tests/simulation/proposals.py) from the worker that wrote it to the ledger. A changed frame can get lost, be refused, belong to a job that is dropped, arrive out of date, count or win. The balances are worked out again from the proposals that the runtime accepted. A grant needs room for everything that it takes, a refusal needs a pool that is short, and each charge appears once in the same commit. An unchanged proposal also has to ask for what the application says. The report lists every changed proposal that won, with what its worker meant. An answer is excused only while it rests on a changed frame. The next clean attempt has to be right again.
 
 `faults` changes every field of every kind of message on each path, in every way that keeps it readable.
+
+**Workers and builds.** [A separate model](../tests/simulation/builds.py) keeps the first digest of each build and language, and says whether a worker gets a slot, has the wrong code or finds no room. Answers are compared with the code that the workers of a build really run, whatever their digest says. If no worker that stays fits the active build, its missing answers wait and the report names them. All other checks still apply, and the full ones do again once a build with a worker is active.
 
 **Recovery timing.** The simulator reads each outstanding evaluation's loss time and counts at the input cut. It calculates the earliest retry using the [protocol](protocol.md#who-is-to-blame) and checks each assignment against that time. A repair can prevent a failure from appearing while the pause still applies. The simulator allows its usual 90 seconds for progress after a retry becomes eligible, with at most five minutes of extra time per run. It returns as soon as the work settles.
 

@@ -222,7 +222,6 @@ class Network:
         # What each worker wanted to write, over all its lives.
         self.sent: defaultdict[int, list[bytes]] = defaultdict(list)
         self.points: list[tuple[int, str, int]] = []
-        self.forged: set[tuple[str, str]] = set()
 
     @asynccontextmanager
     async def serve(self, handler, host: str, port: int, **_):
@@ -572,10 +571,6 @@ class Peer:
         if frames == [data]:
             return [Frame(data, data, self.counts["send"])]
         self.network.reached("altered a frame")
-        if label not in ("garbage", "empty", "truncate", "repeat", "previous"):
-            hello, sent = pb.Frame.FromString(frames[0]).hello, pb.Frame.FromString(data)
-            if sent.HasField("hello") and hello.code and hello.code != str(self.worker.code):
-                self.network.forged.add((hello.manifest, hello.code))
         written = []
         for i, frame in enumerate(frames):
             # The good copy of a pair stays good. The other one is what the fault added.

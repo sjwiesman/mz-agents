@@ -16,6 +16,7 @@ always
   own fault      a job is given up for three losses that were its own, or for one of a process that it had alone
   retry delay    an evaluation waits out the pause after a loss, even when its inputs change
   connected      a process that reads keeps its connection, however slow that is
+  admitted       a worker gets a slot exactly if its build is deployed, its digest fits and there is room
   explained      the balances, grants and refusals follow from the proposals that the runtime accepted
   published      each commit has exactly the keys, amounts and operations of the ledger at its epoch
 once the faults stop
@@ -34,7 +35,7 @@ from collections import Counter, defaultdict
 from contextlib import asynccontextmanager, suppress
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
-from itertools import groupby
+from itertools import groupby, product
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -49,6 +50,7 @@ from mz_workflows_runtime.registry import load
 from mz_workflows_runtime.replay import Fingerprint
 
 from . import checks
+from .builds import Builds, Refusal
 from .clock import START, Jitter, direct, execute, now, sleep
 from .line import PROBES, Line
 from .materialize import Materialize
@@ -119,6 +121,11 @@ SOMETIMES = frozenset(
         "a changed proposal took something else",
         "an unchanged proposal followed a changed one",
         "rejected a changed message",
+        "refused a worker with another digest",
+        "a matching worker followed a refused one",
+        "a build with a worker became active again",
+        "work went on after a build that had no worker",
+        "the active build had no worker that fits",
     }
 )
 
@@ -137,6 +144,8 @@ class Result:
     fingerprint: str = ""
     # How far each changed message got, by the name of the change.
     changes: Counter[tuple[str, str]] = field(default_factory=Counter)
+    # Which work rightly waits, and for what.
+    blocked: dict[str, str] = field(default_factory=dict)
     # Diagnostics travel back to the search process only for a failure.
     evidence: dict[str, Any] = field(default_factory=dict)
 
@@ -191,6 +200,7 @@ class World:
         self.line = Line(self.result.broke, self.reach)
         self.publication = Publication(self)
         self.proposals = Proposals(self)
+        self.builds = Builds(self)
 
     def reach(self, what: str):
         self.result.reached[what] += 1
@@ -206,6 +216,7 @@ class World:
         match event:
             case Slot(number, open=False):
                 self.left = True
+                self.builds.left(number)
                 if (slot := self.engine.slots[number]).leaving:
                     self.reach("a worker left " + ("without a job" if slot.epoch is None else "during a job"))
             case Lost(fate=None):
@@ -244,11 +255,6 @@ class World:
             elif call.verb != "undo":
                 makers[thing] = build
 
-    def code(self, fingerprint: str) -> int:
-        """The version that this build has. If workers disagree, the first one is right, unless its hello is corrupt."""
-        code = self.engine.sources.get((fingerprint, "python"), "")
-        return int(code) if code.isdecimal() else 1
-
     # What is true at every commit
 
     def remember(self):
@@ -280,14 +286,16 @@ class World:
                 continue
             if self.proposals.bound(row) if kind == "bindings" else self.proposals.changed((workflow, key), epoch):
                 continue
-            code, value = self.code(active), json.loads(encoded)
+            codes, value = self.builds.codes[active], json.loads(encoded)
             if kind == "live" and workflow == "wake":
                 from . import timers
 
                 timers.judge(self, key, epoch, value, tables)
             if kind == "bindings" and workflow == "claim":
-                if (workflow, key) not in self.decided and value not in (f"won {code}", f"lost {code}"):
-                    self.result.broke("right then", f"{key} is {value!r} under code {code}")
+                if (workflow, key) not in self.decided and value not in {
+                    f"{how} {code}" for how in ("won", "lost") for code in codes
+                }:
+                    self.result.broke("right then", f"{key} is {value!r} under code {codes}")
             elif kind == "bindings":
                 checks.decision(self, row, tables)
             elif workflow in ("basket", "report"):
@@ -322,7 +330,7 @@ class World:
                 if not order:
                     self.result.broke("right then", f"{key} had an answer at {epoch - START} and no row")
                 elif order["kind"] in ("price", "fee"):
-                    right = expected(tables, self.schedule.moods, code, self.provider.told)[key]
+                    right = self.expected(tables, active)[key]
                     if value not in right:
                         self.result.broke(
                             "right then", f"{key} was {value!r} at {epoch - START}, which is not in {right}"
@@ -332,6 +340,15 @@ class World:
                     right = f"{THINGS[action]} for {key}" if key in self.kept(action) else "refused"
                     if value != right:
                         self.result.broke("right then", f"{key} was {value!r} at {epoch - START}, expected {right!r}")
+
+    def expected(self, tables: dict[str, dict[str, Any]], build: str) -> dict[str, set[str | None]]:
+        """The right answers under this build. Without a digest its workers can run several versions."""
+        answers: dict[str, set[str | None]] = defaultdict(set)
+        codes = self.builds.codes[build]
+        for code, rate in product(codes, codes):
+            for key, right in expected(tables, self.schedule.moods, code, self.provider.told, rate).items():
+                answers[key] |= right
+        return answers
 
     def check(self):
         self.publication.check()
@@ -453,6 +470,7 @@ class World:
             await sleep(max(at - now(), 0))
             fingerprint = self.db.deploy(shop(self.provider, build=build).build_artifact())
             self.numbers[fingerprint] = build
+            self.builds.deploy(fingerprint)
             if activates and fingerprint != self.db.active:
                 if any(worker.epoch is not None for worker in self.engine.slots.values()):
                     self.reach("another build took over during a job")
@@ -460,6 +478,7 @@ class World:
                         self.reach("an earlier build came back during a job")
                 if any(call.flying for call in self.provider.calls):
                     self.reach("another build took over during a call")
+                self.builds.activate(fingerprint)
                 self.db.activate(fingerprint)
 
     async def run(self) -> Result:
@@ -488,6 +507,7 @@ class World:
             self.result.evidence = dict(
                 calls=[asdict(c) for c in self.provider.calls],
                 history=self.db.log,
+                blocked=self.result.blocked,
                 versions=self.db.versions,
                 proposals=self.proposals.reports,
             )
@@ -503,7 +523,10 @@ class World:
             *args, emit = args
 
             async def seen(effect):
+                nonlocal refusal
                 self.fingerprint.see(effect)
+                if isinstance(effect, runtime.Close):
+                    refusal = Refusal(effect.cause, effect.reason)
                 await emit(effect)
 
             self.engine = engine
@@ -529,10 +552,12 @@ class World:
 
         hear, receive, close = Engine.hear, Engine.receive, Engine.close
         reading: Frame | None = None
+        refusal: Refusal | None = None
 
         async def received(engine: Engine, peer: int, data: bytes):
             nonlocal reading
             reading = self.network.chairs[peer].heard(data)
+            self.builds.hello(peer)
             await receive(engine, peer, data)
 
         async def closed(engine: Engine, cut: Cut, replies: list):
@@ -554,7 +579,11 @@ class World:
             await queue(engine, event)
 
         async def admitted(engine: Engine, greeting: Greeting):
-            if slot := await admit(engine, greeting):
+            nonlocal refusal
+            refusal = None
+            slot = await admit(engine, greeting)
+            self.builds.admit(greeting, slot, refusal)
+            if slot:
                 self.line.homes[slot.number] = self.network.homes[greeting.peer]
             return slot
 
@@ -602,19 +631,6 @@ class World:
         Pauses after failures take seconds in which nothing happens, so an early look can be too early.
         """
         begun = now()
-        # A corrupt first Hello can pin a digest that no healthy worker has.
-        # Safety checks still apply, but the active build cannot be drained.
-        active = self.db.active
-        digest = self.engine.sources.get((active, "python"))
-        if (
-            digest
-            and (active, digest) in self.network.forged
-            and not any(
-                w.build == self.numbers[active] and str(w.code) == digest and not w.until for w in self.schedule.workers
-            )
-        ):
-            self.reach("no worker matches a forged digest")
-            return
         wrong: list[tuple[str, str]] = []
         try:
             # Allow the normal patience after the last retry becomes legal.
@@ -626,8 +642,7 @@ class World:
                     if due > until:
                         until = due
                         limit.reschedule((until + PATIENCE) / 1000)
-                    # A drain on an engine without a worker would wait for one.
-                    await drain.wait()
+                    await self.quiet(drain)
                     wrong = self.look()
                     if not wrong and not self.soon():
                         return
@@ -636,6 +651,17 @@ class World:
             # The runtime was idle and wrong. That says more than that it is busy at this moment.
             for name, detail in wrong or [("progress", f"work is left after {now() - begun} ms: {self.open()}")]:
                 self.result.broke(name, detail)
+
+    async def quiet(self, drain: listener.Drain):
+        """Wait until the runtime has nothing to do, unless its work waits for a worker that never comes.
+
+        Nobody can tell when a runtime without a worker is done. Then the caller has to look several times.
+        """
+        done = asyncio.create_task(drain.wait())
+        self.tasks.append(done)
+        while not done.done() and self.builds.served(self.db.active):
+            await asyncio.wait([done], timeout=5)
+        await sleep(1 if done.done() else 5000)
 
     def look(self) -> list[tuple[str, str]]:
         """What is wrong at this moment. It counts only if it stays, unlike what broke at a commit."""
@@ -648,13 +674,18 @@ class World:
 
     def soon(self) -> bool:
         """Whether an unknown outcome will still be settled, by a person or by sending the letter again."""
+        codes = self.builds.codes[self.db.active]
+        served = self.builds.served(self.db.active)
         for row in self.db.unknown().values():
             if self.schedule.clerk:
                 return True
+            if not served:
+                # A letter needs a worker, and so does a lookup.
+                continue
             if row["action"] == "book" and self.schedule.workload == "lookup":
                 return True
             if row["action"] == "mail" and not any(
-                m.site == "mail" and m.key == row["subkey"] and not m.times and m.code in (0, self.code(self.db.active))
+                m.site == "mail" and m.key == row["subkey"] and not m.times and (not m.code or m.code in codes)
                 for m in self.schedule.moods
             ):
                 return True
@@ -667,13 +698,50 @@ class World:
     # What is true at the end
 
     def end(self):
-        tables, broke, code = self.db.tables, self.result.broke, self.code(self.db.active)
+        self.result.blocked = {}
+        if self.builds.served(self.db.active):
+            self.answered()
+        else:
+            self.waited()
+        for what in self.network.rude:
+            self.result.broke("clean leave", what)
+        for peer in self.network.peers:
+            if peer.stop.is_set() and peer.chair:
+                self.result.broke("clean leave", f"worker {peer.number} was asked to leave and still runs")
+        # A worker that is gone counts too, because the dataflow has to hear of its job.
+        jobs = [n for n, w in self.engine.slots.items() if w.epoch is not None]
+        if jobs:
+            self.result.broke("no leaks", f"slots {jobs} have a job")
+        for fingerprint, build in self.numbers.items():
+            slots = [w for w in self.engine.slots.values() if w.deployed.fingerprint == fingerprint and not w.closed]
+            if len(slots) < (wanted := min(self.schedule.slots, len(self.builds.fit(fingerprint)))):
+                self.result.broke(
+                    "no leaks", f"{len(slots)} of {wanted} workers of build {build} have a slot. {self.open()}"
+                )
+
+    def waited(self):
+        """The active build has no worker that fits. What it still has to answer waits, and nothing is made up."""
+        self.reach("the active build had no worker that fits")
+        digest = self.builds.pins.get((self.db.active, "python"))
+        why = f"no worker of build {self.numbers[self.db.active]} has the digest {digest!r}"
+        answers = {**self.db.outputs(), **self.db.outputs("bindings")}
+        for workflow, table in (("fulfil", "app.orders"), ("travel", "app.trips"), ("claim", "app.requests")):
+            for key in self.db.tables.get(table, {}):
+                if (workflow, key) not in answers:
+                    self.result.blocked[f"{workflow}:{key}"] = why
+        for workflow, key in answers:
+            if workflow == "fulfil" and key not in self.db.tables.get("app.orders", {}):
+                self.result.broke("same end", f"{key} has an answer and no row")
+
+    def answered(self):
+        """The active build has a worker, so every row has its answer or a failure that somebody can see."""
+        tables, broke, codes = self.db.tables, self.result.broke, self.builds.codes[self.db.active]
         unknown = self.db.unknown()
         blocked = {row["owner"] for row in unknown.values()}
         answers = self.db.outputs()
         # A refused undo is about a hold that nobody wants any more. The row has its answer all the same.
         failed = {tuple(failure["owner"]) for failure in self.db.failures() if failure["kind"] != "refused"}
-        for key, right in expected(tables, self.schedule.moods, code, self.provider.told).items():
+        for key, right in self.expected(tables, self.db.active).items():
             if f"fulfil:{key}" in blocked or self.proposals.changed(("fulfil", key)):
                 continue
             actual, stuck = answers.get(("fulfil", key)), ("fulfil", key) in failed
@@ -713,7 +781,8 @@ class World:
                     if f"{workflow}:{key}" not in blocked:
                         broke("progress", f"{key} has no answer and no failure")
                 elif stuck and not any(
-                    (m.site, m.key, m.times) == (workflow, key, 0) and m.code in (0, code) for m in self.schedule.moods
+                    (m.site, m.key, m.times) == (workflow, key, 0) and (not m.code or m.code in codes)
+                    for m in self.schedule.moods
                 ):
                     broke("progress", f"{key} failed for good and its code works")
         self.holds(blocked)
@@ -721,21 +790,6 @@ class World:
             if ("advance", key) not in answers and f"advance:{key}" not in blocked:
                 broke("progress", f"advance:{key} did not read its receipt")
         checks.complete(self, blocked)
-        for what in self.network.rude:
-            broke("clean leave", what)
-        for peer in self.network.peers:
-            if peer.stop.is_set() and peer.chair:
-                broke("clean leave", f"worker {peer.number} was asked to leave and still runs")
-        jobs = [n for n, w in self.engine.slots.items() if w.epoch is not None and not w.closed]
-        if jobs:
-            broke("no leaks", f"slots {jobs} have a job")
-        for fingerprint, build in self.numbers.items():
-            slots = [w for w in self.engine.slots.values() if w.deployed.fingerprint == fingerprint and not w.closed]
-            able = [
-                w for w in self.schedule.workers if (w.build, w.code, w.until) == (build, self.code(fingerprint), 0)
-            ]
-            if len(slots) < (wanted := min(self.schedule.slots, len(able))):
-                broke("no leaks", f"{len(slots)} of {wanted} workers of build {build} have a slot. {self.open()}")
 
     def other(self, action: str, key: str, order: dict[str, Any]) -> bool:
         """Whether this was done or refused for good for an earlier version of the order."""

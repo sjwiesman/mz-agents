@@ -73,9 +73,9 @@ Use one commit per step. Generate histories and faults for the class of errors. 
 
 ### 3. Model which workers can serve each build
 
-- [ ] Independently reconstruct the first nonempty digest observed at the protocol’s admission point for each deployed build and language. Check the runtime’s acceptance and rejection decisions against that model. Keep digests opaque. Use the worker’s actual code version for application answers. Exercise predeployment fences, empty digests, a full build, reconnects, crashes, switches and rollbacks.
-- [ ] Count only compatible continuing workers toward each build’s slot requirement. A forged pin can prevent progress even on the active build. Record which work is blocked and why. Keep checking other builds, unrelated work, open jobs, effects, and safety throughout. Restore progress obligations when service returns. Remove the blanket early return in `World.settle` once these checks cover it.
-- [ ] Require witnesses for a rejected conflicting worker, a matching replacement, and a build that becomes active again. Mutate the runtime to accept a conflicting digest, drop a compatible slot, leave a job open, or change the pin on rollback. Each must still fail.
+- [x] Independently reconstruct the first nonempty digest observed at the protocol’s admission point for each deployed build and language. Check the runtime’s acceptance and rejection decisions against that model. Keep digests opaque. Use the worker’s actual code version for application answers. Exercise predeployment fences, empty digests, a full build, reconnects, crashes, switches and rollbacks.
+- [x] Count only compatible continuing workers toward each build’s slot requirement. A forged pin can prevent progress even on the active build. Record which work is blocked and why. Keep checking other builds, unrelated work, open jobs, effects, and safety throughout. Restore progress obligations when service returns. Remove the blanket early return in `World.settle` once these checks cover it.
+- [x] Require witnesses for a rejected conflicting worker, a matching replacement, and a build that becomes active again. Mutate the runtime to accept a conflicting digest, drop a compatible slot, leave a job open, or change the pin on rollback. Each must still fail.
 
 ### 4. Distinguish legitimate waits from stalled work
 

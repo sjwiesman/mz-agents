@@ -374,6 +374,7 @@ FAMILIES = (
     "isolation",
     "keys",
     "proposals",
+    "builds",
 )
 
 
@@ -516,12 +517,79 @@ def proposals(seed: int) -> Schedule:
     )
 
 
+def builds(seed: int) -> Schedule:
+    """Let the first digest of a build be wrong, missing or early, and bring a worker with the same one later."""
+    rng = Random(f"builds {seed}")
+    kinds = ["price", "price", "fee", "ship", "hold"]
+    edits = [price(3), stock(9), order("quote", "price", at=rng.randint(100, 300))]
+    edits += [order(f"o{i}", rng.choice(kinds), at=rng.choice([0, rng.randrange(1500)])) for i in range(6)]
+    edits += [request(f"c{i}", rng.randrange(1500)) for i in range(rng.randint(0, 3))]
+    edits.append(price(rng.randint(1, 9), at=rng.randrange(400, 2500)))
+    strange = rng.randint(1, 2)
+    late = rng.randint(60, 400)
+    # An ordinary worker of the other build keeps that one going.
+    workers = [Worker(code=3 - strange, build=3 - strange)]
+    faults: list[Fault] = []
+    # As for isolation, a short search has to visit every case.
+    case = (seed + seed // (5 * len(FAMILIES))) % 5
+    match case:
+        case 0:
+            # A wrong digest that no worker has. The build is lost for this session.
+            workers.append(Worker(code=strange, build=strange))
+            hello = rng.choice([1, 2, 4])
+            faults.append(Fault(1, "send", 1, "corrupt", field=f"hello.code replaced {hello}"))
+        case 1:
+            # Other code comes first and leaves. Only a worker with the same code can take its place.
+            until = rng.randint(500, 900)
+            workers.append(Worker(code=4, build=strange, until=until, killed=rng.random() < 0.5))
+            workers.append(Worker(at=late, code=strange, build=strange))
+            if rng.random() < 0.8:
+                workers.append(Worker(at=until + rng.randint(-100, 1000), code=4, build=strange))
+        case 2:
+            # A worker without a digest is never compared, and does not decide for others.
+            workers.append(Worker(code=rng.choice([strange, 4]), build=strange))
+            workers.append(Worker(at=late, code=strange, build=strange))
+            faults.append(Fault(1, "send", 1, "corrupt", field="hello.code cleared"))
+        case 3:
+            # The name of another language has a digest of its own.
+            workers.append(Worker(code=rng.choice([strange, 4]), build=strange))
+            workers.append(Worker(at=rng.choice([0, late]), code=strange, build=strange))
+            faults.append(Fault(1, "send", 1, "corrupt", field=f"hello.language replaced {rng.randrange(3)}"))
+        case 4:
+            # More workers than places.
+            workers += [Worker(at=rng.randrange(400), code=strange, build=strange) for _ in range(rng.randint(2, 4))]
+    if rng.random() < 0.5:
+        worker, action = rng.randrange(len(workers)), rng.choice(["kill", "cut"])
+        faults.append(Fault(worker, "at", rng.randint(100, 2000), action, 50))
+    # The first worker can come long before its build is deployed, or just around that time.
+    # Without a digest that fits, the other build takes over and hands back.
+    at = sorted(rng.sample(range(20, 2400), 1 + strange if case == 0 else rng.randint(1, 3)))
+    ahead = at[0] if case < 2 else rng.choice([0, 0, 15, at[0]])
+    switches = [Switch(when, 2 - i % 2, ahead if not i else 0) for i, when in enumerate(at)]
+    return Schedule(
+        tuple(sorted(edits, key=lambda edit: edit.at)),
+        tuple(workers),
+        tuple(faults),
+        switches=tuple(switches),
+        slots=rng.choice([1, 2, len(workers)]),
+        jitter=rng.randrange(1, 1 << 30),
+        tick=rng.choice([20, 100, 500]),
+        fence_ms=rng.choice([0, 5, 20]),
+        progress_ms=rng.choice([0, 5, 35]),
+        calm=4000,
+        workload="builds",
+        note=f"builds {seed}",
+    )
+
+
 def explore(seed: int, family: str | None = None) -> Schedule:
     family = family or FAMILIES[seed % len(FAMILIES)]
     if family == "isolation":
         return isolation(seed)
     if family == "proposals":
         return proposals(seed)
+    if family == "builds":
+        return builds(seed)
     rng = Random(f"{family} {seed}")
     edits = [price(3), order("quote", "price", at=rng.randint(120, 500))]
     moods: list[Mood] = []

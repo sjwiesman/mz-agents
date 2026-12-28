@@ -180,6 +180,19 @@ async def believe(self, greeting: Greeting):
     return await ADMIT(self, replace(greeting, code=""))
 
 
+async def stingy(self, greeting: Greeting):
+    """Keep one place free for nobody."""
+    with patch.object(self, "limit", self.limit - 1):
+        return await ADMIT(self, greeting)
+
+
+async def forgetful(self, cut, replies):
+    """Take the next digest of a build after each activation."""
+    if any(channel == "active" for channel, _ in cut.rows):
+        self.sources.clear()
+    await CLOSE(self, cut, replies)
+
+
 @dataclass(frozen=True)
 class Mutant:
     defect: Any
@@ -317,6 +330,21 @@ AGAIN = Schedule(
     faults=(Fault(0, "send", 1, "corrupt", field="batch.facts.fetch.key replaced 1"),),
 )
 
+# The first worker of the build runs other code and goes for good, after a loss in its first job. Nobody replaces it.
+LONELY = Schedule(
+    (price(3), order("x", "price"), order("y", "price")),
+    workers=(Worker(code=4, until=1500), Worker(at=100)),
+    faults=(FIRST_REPLY,),
+    slots=2,
+)
+# The same, and the other build takes over for a while.
+RETURN = replace(
+    LONELY,
+    workers=(Worker(code=4), Worker(at=100), Worker(code=2, build=2)),
+    faults=(),
+    switches=(Switch(300, 2, 300), Switch(600, 1)),
+)
+
 MUTANTS = {
     "send a lost action again": Mutant(silent(NOTHING), once("ship", ACTED), "one effect"),
     "take a lost action for refused": Mutant(silent(REFUSED), once("ship", ACTED), "no silent call"),
@@ -410,6 +438,14 @@ MUTANTS = {
             slots=2,
         ),
         "right then",
+    ),
+    "admit a worker with another digest": Mutant(patch.object(engine.Engine, "admit", believe), LONELY, "admitted"),
+    "refuse a worker while there is room": Mutant(patch.object(engine.Engine, "admit", stingy), PAIRS, "admitted"),
+    "leave a job open in a build without a worker": Mutant(
+        queued(lambda event: not isinstance(event, engine.Lost)), LONELY, "no leaks"
+    ),
+    "forget the digest of a build that comes back": Mutant(
+        patch.object(engine.Engine, "close", forgetful), RETURN, "admitted"
     ),
     "leave failures alone after an activation": Mutant(
         program(("let activation = activated + (", "let activation = activated | filter((_, _) -> (0, 1) eq) + (")),
