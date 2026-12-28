@@ -48,7 +48,7 @@ The [implementation plan](docs/plans/2026-12-22-ledger-implementation.md) gives 
 
 ### Stage 1
 
-[The quote](tests/ddir/test_quote.py) runs on a real Materialize subscription, DDIR and two WebSocket workers. The test delays one fetch until a second worker has published a result using a newer price. The [README](README.md#where-ddir-differs-from-sql) tracks observable differences and feature coverage.
+[The quote](tests/ddir/test_quote.py) runs on a real Materialize subscription, DDIR and two WebSocket workers. The test delays one fetch until a second worker has published a result using a newer price. The [README](docs/sql-comparison.md) tracks observable differences and feature coverage.
 
 The [CLI test](tests/ddir/test_cli.py) runs install, run, serve and maintain in a fresh database. The only SQL in the runtime is the bridge. DDIR owns work selection and state. The [SQL engine tests](https://github.com/sjwiesman/mz-agents/tree/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine) and [benchmark scripts](https://github.com/sjwiesman/mz-agents/tree/a63416b7f4b2678349b2f11915764d234c78bd30/scripts) run from the SQL checkout. Port each feature's behavior tests to this branch as it becomes available.
 
@@ -62,11 +62,11 @@ The [CLI test](tests/ddir/test_cli.py) runs install, run, serve and maintain in 
 
 ### Stage 4
 
-[Receipts](src/mz_workflows/runtime/ddp/program/receipts.ddp) attach observations and actions to the graph. [Offers](src/mz_workflows/runtime/ddp/program/providers.ddp) require current authority at dispatch and a second check before send. [Delivery tests](tests/ddir/test_providers.py) withdraw an owner on both sides of that check, share a pool across two workers, raise a live limit under a waiting call and expire a cached observation on an idle source. Run the [invoices demo](examples/workflows/invoices/demo.py) to exercise timer moves and receipt reuse. The [README](README.md#where-ddir-differs-from-sql) describes the order in which calls start and the remaining gaps.
+[Receipts](src/mz_workflows/runtime/ddp/program/receipts.ddp) attach observations and actions to the graph. [Offers](src/mz_workflows/runtime/ddp/program/providers.ddp) require current authority at dispatch and a second check before send. [Delivery tests](tests/ddir/test_providers.py) withdraw an owner on both sides of that check, share a pool across two workers, raise a live limit under a waiting call and expire a cached observation on an idle source. Run the [invoices demo](examples/workflows/invoices/demo.py) to exercise timer moves and receipt reuse. The [README](docs/sql-comparison.md) describes the order in which calls start and the remaining gaps.
 
 ### Stage 5
 
-[Admission](src/mz_workflows/runtime/ddp/program/admission.ddp) guards input revisions, binds pages as a unit and settles pending decisions from the first eligible closed row. [Local operations](src/mz_workflows/runtime/ddp/program/allocations.ddp) consume only the difference on replacement. [Stock samples](src/mz_workflows/runtime/ddp/program/samples.ddp) retire covered purchases without cumulative counters. Run `MZ_REQUIRED=1 uv run pytest -q tests/ddir/test_admission.py tests/examples`. The SQL bridge publishes balances, bindings and pending reviews together. The [README](README.md#where-ddir-differs-from-sql) records order, retry and arithmetic differences.
+[Admission](src/mz_workflows/runtime/ddp/program/admission.ddp) guards input revisions, binds pages as a unit and settles pending decisions from the first eligible closed row. [Local operations](src/mz_workflows/runtime/ddp/program/allocations.ddp) consume only the difference on replacement. [Stock samples](src/mz_workflows/runtime/ddp/program/samples.ddp) retire covered purchases without cumulative counters. Run `MZ_REQUIRED=1 uv run pytest -q tests/ddir/test_admission.py tests/examples`. The SQL bridge publishes balances, bindings and pending reviews together. The [README](docs/sql-comparison.md) records order, retry and arithmetic differences.
 
 ### Stage 6
 

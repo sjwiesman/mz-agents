@@ -1,59 +1,101 @@
 # Materialized workflows
 
-DDIR is the only engine here. Materialize supplies indexed inputs and serves the public output views. The earlier SQL engine is on the [`sql-runtime`](https://github.com/sjwiesman/mz-agents/tree/sql-runtime) branch.
+Write a workflow as an async function over a row of a SQL view. The engine keeps its result up to date as the data changes, and carries out its actions safely.
 
-Build the [vendored DDIR server](vendor/README.md) with Rust and Cargo. Run `scripts/build_ddir.sh --release` for an optimized build or `scripts/build_ddir.sh` for a debug build, then paste the printed export into your shell. The server builds from this checkout.
+Most workflow engines run a function once and record each step. This one treats the function as a query. [Materialize](https://materialize.com) maintains the views that a workflow reads. When a row changes, the engine finds the answers that depended on it and runs only those parts again. If the workflow no longer asks for something it reserved, the engine releases it.
 
-[What can a workflow remember?](docs/ddir-research.md) explores capturing a fleeting offer, waiting for stable prices and booking shared room before a worker is free. It also measures the ranked matcher and source guards used here. The capture examples remain standalone experiments.
+Here is an invoice that waits for its goods:
 
-[Standing decisions and shared resources](docs/plans/2026-12-15-standing-decisions.md) proposes a simpler trading desk, [priority for waiting orders](docs/plans/2026-12-15-standing-decisions.md#prioritizing-waiting-orders), competing alternatives and [agents that can act on changing offers](docs/plans/2026-12-15-standing-decisions.md#agents-that-leave-useful-decisions-behind).
+```python
+@app.compute(uses=[receipts])
+async def fully_received(ctx: Ctx, po: str, qty: int) -> bool:
+    receipt = ctx.read(receipts, po)
+    return receipt is not None and receipt.qty >= qty
 
-[Awaiting admission in a workflow](docs/plans/2026-12-15-awaitable-admission.md) explores `ctx.admit`, external trade execution and reservations for time intervals, distinct members and compatible cargo.
 
-## Where DDIR differs from SQL
-
-Compare against the [SQL reference at a63416b](https://github.com/sjwiesman/mz-agents/tree/a63416b7f4b2678349b2f11915764d234c78bd30). See the [implementation plan](docs/plans/2026-12-15-ddir-runtime.md) and [side-by-side measurements](docs/ddir-evaluation.md). Keep this list current whenever a runtime change affects the comparison.
-
-| Decision | SQL runtime | DDIR runtime |
-| --- | --- | --- |
-| Who chooses work | A subscription hints at a job. Python opens a new transaction and reads the work again. | [Assignment](packages/runtime/src/mz_workflows_runtime/ddp/program/assignment.ddp) pairs a free slot with a current driver. Its output time is the snapshot pin. Queued demand has no pin yet. |
-| What `read_at` means | A Materialize read timestamp pins the worker's transaction. | The Materialize timestamp of the assignment is both `ctx.read_at` and the DDIR `as-of` pin. |
-| Who goes first | Dispatch follows the subscription queue. | DDIR finds the oldest waiting owners in an index of counts, without reading the rest of the line. An immediate retry goes to the back. Tickets within a reply batch follow arrival order. |
-| How results commit | A relay writes timestamps back to tables. SQL resolves the surviving prefix and maintenance copies checkpoints. | Only one assignment can write an owner. DDIR joins each finish to its original assignment and checks the [ordered facts](packages/runtime/src/mz_workflows_runtime/ddp/program/validation.ddp). [Source guards](packages/runtime/src/mz_workflows_runtime/ddp/program/resolver.ddp) reject permanent proposals that read an input changed after assignment, including in the closing cut. [Admission](packages/runtime/src/mz_workflows_runtime/ddp/program/admission.ddp) settles competing business keys and claims. |
-| How a caller follows a repair | A repair writes new parent proofs with new child IDs. | An edge holds the scoped question and the exact answer consumed. When a child returns the same answer, DDIR revalidates the edge directly. |
-| How state expires | Maintenance deletes obsolete engine records in Materialize. | [Proofs and witnesses](packages/runtime/src/mz_workflows_runtime/ddp/program/nodes.ddp) are replaced in the dataflow. The runtime trims lookup history through the oldest outstanding pin. |
-| What survives suspension | A prior complete graph can keep a disconnected loop suffix available for reuse. | DDIR keeps reachable nodes and the last complete value. A detached suffix may need to run again. The [SDK](src/mz_workflows/sdk/loops.py) builds a loop from calls, and the engine sees only those. |
-| What reserves an operation | A winning proposal creates an open operation in SQL. | A [worker assignment](packages/runtime/src/mz_workflows_runtime/ddp/program/assignment.ddp) holds the resource and what the call takes from each pool. [DDIR](packages/runtime/src/mz_workflows_runtime/ddp/program/delivery.ddp) rechecks the exact offer at a fresh source cut. Only the original slot and epoch can settle it. A skipped offer leaves no delivery log entry. |
-| When a step seals | A separate dispatch checks authority and copies the step result. | The [graph](packages/runtime/src/mz_workflows_runtime/ddp/program/graph.ddp) seals a valid step in the cut that accepts its proof. There is no additional dispatch window for cancellation. |
-| How local receipts arrive | A reservation and settlement pass through the SQL prefix. | An allocation changes balances and publishes history at the closing cut. Its receipt becomes visible one millisecond later, alongside any source changes at that time. |
-| How many calls can start | Multiple calls can win against the same limit in one batch. | [The ledger](packages/runtime/src/mz_workflows_runtime/ddp/program/calls.ddp) starts every call whose rules pass, in order of arrival. A call that must wait keeps its place against later requests of every kind. A promotion occupies a slot without contacting a provider. |
-| How admission is ordered | One SQL prefix orders protected inputs, settlements and limit checks. | A cut first applies source revisions, prior review outcomes and settled calls. [Decisions](packages/runtime/src/mz_workflows_runtime/ddp/program/admission.ddp), [allocations](packages/runtime/src/mz_workflows_runtime/ddp/program/allocations.ddp) and [calls](packages/runtime/src/mz_workflows_runtime/ddp/program/calls.ddp) then stand in one line in the [ledger](packages/runtime/src/mz_workflows_runtime/ddp/program/ledger.ddp). Requests go in order of arrival, and every request that fits can win in the same cut. A workflow that reads a final result sees it one cut later. |
-| When a decision can retry | Missing supply installs a witness on that partition. | A decision that must wait keeps its proposal and its place in line. The engine tests it again as balances and prices change, and the worker runs again only if something it read changes. A declined hold is tested again until it fits. A declined commit stays final. |
-| How a stock sample retires purchases | A sample may retire a covered prefix and stay unavailable until a later clean read. | [Sampling](packages/runtime/src/mz_workflows_runtime/ddp/program/samples.ddp) discards the entire count if a purchase overlaps. A new count must start after every settlement it retires. The balance disappears while a purchase is in flight. |
-| What numbers fit | SQL uses numeric arithmetic for aggregate balances. | DDIR uses signed 64-bit integers. Keep all intermediate products, sums and time arithmetic in range. |
-| What maintenance removes | The maintainer checkpoints the prefix and retires historical engine rows. | `maintain` removes superseded mirror rows and prunes scheduler history. DDIR retains business bindings and guarded source revisions in memory. Ordinary owner versions need no separate index. The delivery log grows separately. |
-| How workers disconnect | A slot can be reused after a disconnect. | A slot lasts for one worker. Workers can come and go, and [a lost job runs again](#when-code-or-a-worker-fails). Run one uninterrupted runtime. |
-| What SQL readers see | Input and output views share one Materialize timeline. | A [bridge](packages/runtime/src/mz_workflows_runtime/bridge.py) publishes each epoch's changed answers atomically. A SQL query can see newer inputs alongside older workflow answers. |
-
-**Installing the typed runtime.** Upgrade workers and the listener together for [protocol v7](docs/protocol.md). `mz-workflows-sdk build` turns an app into an artifact, a file with every declaration and no code. The engine in `mz_workflows_runtime` works from that artifact and never imports the SDK or your modules. From Python, call `install(db, app.build_artifact())` from `mz_workflows_runtime.deployment`. Use a fresh scratch database for the [typed projections and mirror](docs/plans/2026-12-17-ddir-runtime-boundary.md#implementation-boundary). Earlier schemas have different columns. Application values stay JSON. The same DDP program handles every deployment.
-
-**How time advances.** The [bridge](packages/runtime/src/mz_workflows_runtime/bridge.py) sends application changes at their Materialize timestamps. `SUBSCRIBE WITH (PROGRESS)` advances the DDIR frontier even on idle inputs. A single advance can close many milliseconds. For example, when progress jumps from 1000 to 2001, a [timer](packages/runtime/src/mz_workflows_runtime/ddp/program/graph.ddp) due at 1500 can assign an available worker at 1500. The worker keeps that pin even if its first fetch arrives after 2000. A reply must wait for a fresh closed cut. This can add latency when subscription progress is infrequent. See [the timing rules](formal/MODEL.md#native-source-time).
-
-**Example.** A quote waits for a worker at epoch 10. West costs $4 when a worker takes it at 12. West rises to $5 at 13. Even a fetch sent after that change reads $4 at 12. The $12 quote for three boxes can win its write but fails the live evidence check. The next invocation publishes $15. [Run this scenario](tests/ddir/test_quote.py) with `MZ_REQUIRED=1 uv run pytest -q tests/ddir/test_quote.py`.
-
-**Current coverage.** The DDIR path supports live roots, application views, delayed reads, duplicate and missing keys, readiness, withdrawal, timers, computes, frozen answers, incremental loops and workflow output dependencies. It also runs observables, TTLs, call rules, `maintain`, `commit`, promotion, undo and SDK sagas. It supports final decisions, atomic pages, review outcomes, shared pools, waiting requests and sampled stock. These [admission tests](tests/ddir/test_admission.py) cover competing tickets, a one-epoch vote, a withdrawn order and an input that changes and changes back. The examples run with scripted model replies in CI. Use a fresh installation for each run. The public projections cover these examples. Internal SQL tables and diagnostic columns from the reference engine are unavailable.
-
-## Run the first workflow
-
-Start a local Materialize on port 16875 or set `MZ_URL`. The following test creates a fresh database, runs the CLI in separate processes, exercises output maintenance and drops the database.
-
-```sh
-uv sync --locked
-scripts/build_ddir.sh
-MZ_REQUIRED=1 uv run pytest -q tests/ddir/test_cli.py
+@app.workflow(over=invoices, uses=[fully_received, terms], maintain=[hold], commit=[remind])
+async def review(ctx: Ctx, invoice: Invoice) -> str:
+    if await ctx.call(fully_received, invoice.po, invoice.qty):
+        return "matched"
+    ctx.maintain(hold, invoice.id)
+    await ctx.sleep_until(invoice.remind_at)
+    permission = ctx.read(terms, invoice.id)
+    if permission and permission.allowed:
+        return await ctx.commit(remind, invoice.id)
+    return "short"
 ```
 
-For your own workflow, create the application views first. Use a new database. Replace `my_app:app` with your Python module and App. Run the last two commands in separate terminals.
+Four of ten units have arrived, so the workflow places a hold and sleeps until the reminder is due. What happens next depends on the data, and the function has no code for watching it:
+
+- **One more unit arrives.** Only `fully_received` runs again. Its answer is still `False`, so the workflow does not.
+- **All ten arrive.** The workflow returns `"matched"`. It no longer asks for the hold, so the engine calls the provider to clear it.
+- **The deadline passes first.** The workflow checks for permission, sends one reminder and keeps the receipt. The reminder is permanent, whatever changes later.
+
+The result is a row that any SQL client can query, and other workflows can read.
+
+## What you can build
+
+- **Decisions that stay current**, such as whether an invoice matches, which carrier to use or what a quote costs now.
+- **Decisions that must stand**, such as an accepted quote or a claimed seat. The first valid answer is final.
+- **Reservations of what can run out.** Stock, credit, seats and API budgets live in one ledger. Requests that compete for it are decided together, and take all they need or nothing.
+- **Agents with limits they cannot talk their way past.** Model turns are cached observations, and tools act through the same ledger. A change the model cannot see never asks it again.
+- **Long processes with people in them**, with timers, approvals, reviews and compensation.
+
+The [examples](#explore-the-examples) show each of these at work.
+
+## How it works
+
+```text
+ Materialize              Runtime                  Workers
+┌───────────┐   rows    ┌───────────┐   jobs    ┌───────────┐
+│ your      │ ────────► │ decides   │ ────────► │ run your  │ ◄──► providers
+│ views     │           │ what runs │           │ functions │      and models
+│ + results │ ◄──────── │ and counts│ ◄──────── │           │
+└───────────┘  results  └───────────┘  answers  └───────────┘
+```
+
+| Part | What it does |
+| --- | --- |
+| **Materialize** | Keeps your input views current and serves the results. |
+| **The runtime** | Decides what runs, what is still valid and which actions may start. This logic is a [dataflow program](docs/engine.md) in DDIR, a language for [Differential Dataflow](https://github.com/TimelyDataflow/differential-dataflow). It updates its decisions incrementally instead of scanning for work. |
+| **Workers** | Run your code in Python, [Java](sdk-java/README.md) or [TypeScript](sdk-typescript/README.md). They keep no state and never connect to the database, so you can add, stop or lose them at any time. |
+
+Four rules explain most of the behavior:
+
+1. **A run sees one moment.** Everything it reads comes from the same timestamp, however long it takes.
+2. **An answer counts only while its evidence holds.** If something it read has changed by the time it finishes, the engine rejects it and runs it again.
+3. **Actions have a lifecycle.** `maintain` holds something for as long as the workflow asks for it. `commit` does something once, for good.
+4. **An unknown outcome is not a failure.** If a worker dies during a call, the engine does not guess. It [looks the call up, sends it again if that is safe, or asks a person](#when-nobody-knows-whether-it-happened).
+
+## Status
+
+This is a research project. It is there to test the model, and is not ready for production.
+
+- **Run one runtime per installation, without interruption.** Its state is in memory. Workers may fail and [new code can take over](#deploy-new-code) while it runs, but a restarted runtime cannot resume. Then start with a fresh database.
+- **Results can trail inputs.** The runtime publishes the answers of each moment together, but a SQL query can see a newer input beside an older answer.
+- **There is no release yet.** Work from a checkout, and expect APIs and schemas to change.
+
+The engine is checked in three ways. A [simulator](docs/simulation.md) runs it against lost messages, dead workers and altered replies. A [formal model](formal/MODEL.md) covers its core rules in TLA+ and Lean. The examples run against a real Materialize in CI.
+
+An earlier engine did the same work in SQL alone. It is on the [`sql-runtime`](https://github.com/sjwiesman/mz-agents/tree/sql-runtime) branch, and [this comparison](docs/sql-comparison.md) lists the differences.
+
+## Try it locally
+
+You need Python 3.13, [uv](https://docs.astral.sh/uv/), Docker, and Rust with Cargo to build the [vendored DDIR server](vendor/README.md).
+
+```sh
+docker run -d --name mz-workflows-dev -p 16875:6875 materialize/materialized:v26.47.0
+scripts/enable_repeat_row.sh mz-workflows-dev
+uv sync --locked
+scripts/build_ddir.sh
+uv run python -m examples.workflows.invoices.demo
+```
+
+The demo runs the [invoice app](examples/workflows/invoices/app.py) above with a scripted provider. It creates a database, runs a worker in another process, checks which requests reached the provider and drops the database. Set `MZ_URL` to use another Materialize. The default is `postgresql://materialize@localhost:16875/materialize`.
+
+`scripts/build_ddir.sh` makes a debug build, which the runtime finds by itself in a checkout. For an optimized one add `--release` and paste the printed export into your shell.
+
+For your own workflow, create a new database with your views and replace `my_app:app` with your Python module and `App`. Run the last two commands in separate terminals.
 
 ```sh
 uv run mz-workflows-sdk build my_app:app --out app.pb
@@ -62,81 +104,7 @@ uv run mz-workflows run
 uv run mz-workflows-sdk serve my_app:app
 ```
 
-Only `mz-workflows-sdk` imports your code. `mz-workflows` needs the artifact and the database. They come from different packages, so the two sides can be installed apart. `uv sync` installs all of them in this checkout.
-
-| Package | What it has | Depends on |
-| --- | --- | --- |
-| [`mz-workflows`](src/mz_workflows/) | The Python SDK, its worker and `mz-workflows-sdk` | Contracts, mz-workflows-host |
-| [`mz-workflows-runtime`](packages/runtime/) | The engine and `mz-workflows` | Contracts |
-| [`mz-workflows-host`](sdk-core/python/) | PyO3 extension with the shared Rust core, used by `mz-workflows` | Contracts |
-| [`com.materialize:workflows`](sdk-java/) | Java 27 SDK with a platform jar | Shared core via FFM |
-| [`@materialize/workflows`](sdk-typescript/) | TypeScript SDK for Node 24.2 or later | Shared core as a Wasm module |
-| [`mz-workflows-contracts`](packages/contracts/) | The [artifact](docs/contracts.md) and the [worker protocol](docs/protocol.md) | |
-
-Java applications start with the [Java guide](sdk-java/README.md), and TypeScript applications with the [TypeScript guide](sdk-typescript/README.md). [SDK parity](docs/sdk-parity.md) compares them with Python. Each SDK owns the network connection and executes user code, and the shared [Rust core](sdk-core/README.md) accepts and returns bytes. To write an SDK in another language, follow the [binding guide](docs/sdk-core.md#write-a-binding).
-
-The runtime also needs a DDIR server. Outside a checkout, set `MZ_WORKFLOWS_DDIR_SERVER` to its path. Run `scripts/check_wheels.sh` to build every package and check each one in an environment of its own.
-
-The [Materialize introspection reference](docs/introspection.md) covers every table and view in `mw`, what writes it and what each row means. Query `mw.workflow_outputs` for live results and `mw.decision_status` for the last completed result and its validity. Read permanent results from `mw.final_outputs`, open reviews from `mw.pending_decisions`, current limits from `mw.pool_balances` and reasons for admission and service waits from `mw.waiting_requests`. Run `uv run mz-workflows maintain` to reclaim superseded mirror rows.
-
-For monitoring and autoscaling, start with [worker capacity and progress](docs/introspection.md#worker-capacity-and-progress). Install in a fresh database. Check freshness and session identity before acting. A missing row is unknown capacity. The [design](docs/plans/2026-12-27-introspection.md) gives a scaling policy and describes further diagnostics.
-
-```sql
-SELECT session, fingerprint, published_through, admitted, busy, free,
-       queued, oldest_wait_ms, isolated_queue
-FROM mw_introspection.capacity;
-```
-
-To learn the SDK, start with `help(mz_workflows)` and `help(mz_workflows.agents)`. The doc comments say when to use each part, what it needs and how it fails. [Tests](tests/sdk/test_docs.py) register and type-check every example in them.
-
-## Read the dataflow
-
-Start with the [shared types](packages/runtime/src/mz_workflows_runtime/ddp/types.ddp). An `Owner` identifies a workflow and its driver key. A `NodeKey` adds the question that the owner asked. A worker receives an `AssignmentId` that pairs its slot with the epoch when it took the job. The [runtime](packages/runtime/src/mz_workflows_runtime/engine.py) keeps the rules below installed as one program. For a wait with multiple members, a [temporary query](docs/ddir-ephemeral-queries.md) joins those positions to the same receipt index at the assignment timestamp.
-
-1. [Check source revisions](packages/runtime/src/mz_workflows_runtime/ddp/program/resolver.ddp) and [identify ready rows](packages/runtime/src/mz_workflows_runtime/ddp/program/inputs.ddp).
-2. [Reconcile stock](packages/runtime/src/mz_workflows_runtime/ddp/program/samples.ddp) and [bind permanent decisions](packages/runtime/src/mz_workflows_runtime/ddp/program/admission.ddp).
-3. [Attach nodes](packages/runtime/src/mz_workflows_runtime/ddp/program/nodes.ddp), [compare receipts](packages/runtime/src/mz_workflows_runtime/ddp/program/receipts.ddp) and [find the first stale read](packages/runtime/src/mz_workflows_runtime/ddp/program/graph.ddp).
-4. [Find authorized operations](packages/runtime/src/mz_workflows_runtime/ddp/program/providers.ddp), [apply local changes](packages/runtime/src/mz_workflows_runtime/ddp/program/allocations.ddp), [decide which calls can start](packages/runtime/src/mz_workflows_runtime/ddp/program/calls.ddp) and [say why the rest wait](packages/runtime/src/mz_workflows_runtime/ddp/program/waiting.ddp). All of them read [one set of balances](packages/runtime/src/mz_workflows_runtime/ddp/program/ledger.ddp).
-5. [Assign free workers](packages/runtime/src/mz_workflows_runtime/ddp/program/assignment.ddp). The [intake](packages/runtime/src/mz_workflows_runtime/ddp/program/intake.ddp) stages facts until a fenced finish. [Dispatch](packages/runtime/src/mz_workflows_runtime/ddp/program/dispatch.ddp) emits evaluation, service and delivery commands.
-
-To trace a read, follow the `read` input from [the worker relay](packages/runtime/src/mz_workflows_runtime/stream.py) through `intake.ddp`. The relay sends a tuple in `ReadInput` field order. Once [validation](packages/runtime/src/mz_workflows_runtime/ddp/program/validation.ddp) accepts the reply, `wire_evidence` carries the read into `nodes.ddp`. The dataflow turns it into `Present`, `Missing` or `Blocked`. In `graph.ddp`, `same_absence` matches only a saved `Missing` read whose key remains unoccupied. A JSON `null` is a present value.
-
-A [collection function](packages/runtime/src/mz_workflows_runtime/ddp/functions/) names a calculation inside this program. For example, [`decide`](packages/runtime/src/mz_workflows_runtime/ddp/functions/decide.ddp) works out who goes ahead when several requests share the same balances. A [small caller](tests/ddir/functions/ddp/ledger.ddp) gives it a ledger of its own, so [the test](tests/ddir/functions/test_ledger.py) can compare every cut with a serial interpreter without running a workflow.
-
-When changing these types, preserve field order at the Python boundary and check variant order wherever `min` chooses a winner. To check the [Python field order and planner round trips](tests/ddir/test_program.py), build the planner alongside the debug server and run the tests.
-
-```sh
-cargo build --locked --manifest-path vendor/differential-dataflow/Cargo.toml -p interactive --bin ddir-plan
-uv run pytest -q tests/ddir/functions tests/ddir/test_program.py
-```
-
-## SQL reference guide
-
-The [SQL guide and examples](https://github.com/sjwiesman/mz-agents/tree/a63416b7f4b2678349b2f11915764d234c78bd30#readme) cover the full SDK. The [interactive guide](docs/workflows.html) explains that engine. The application examples here serve as parity scenarios while each capability moves to DDIR.
-
-<details>
-<summary>Full SDK reference for the SQL checkout</summary>
-
-A row in a Materialize view drives an async Python function. Its return is published in an indexed materialized view. Other workflows can read that output, and SQL tracks when the evidence behind it changes.
-
-The SDK supports keyed reads, reactive computes, incremental loops, frozen answers, external observations, absolute timers and actions with two lifecycles. Use `maintain` for a state that should last while declared. Use `commit` for a permanent business obligation. Both return awaitable handles. The [runtime](docs/protocol.md#worker-concurrency) streams each invocation under a pinned assignment. DDIR decides which proofs remain valid and which effects may run.
-
-**Research scope.** Start one uninterrupted runtime per installation and connect as many stateless workers as needed. Workers may fail and [new code can take over](#deploy-new-code) while it runs. Restarting the runtime and resuming its subscription are outside the model.
-
-| Use | Meaning | Available in |
-| --- | --- | --- |
-| `ctx.read(source, key)` | A row of a view, or another workflow's result, at the current pin. `None` if absent. | Everything |
-| `await ctx.call(fn, *args)` | The current answer of a compute, observable or agent | Workflows, computes, loops |
-| `await ctx.loop(fn, init=, inputs=)` | The final state of a loop | Workflows, computes, loops |
-| `await ctx.all(...)` | Several answers or receipts at once | Workflows, computes, loops |
-| `await ctx.freeze(fn, *args)` | The first valid answer, kept from then on | Workflows, computes, loops |
-| `await ctx.maintain(action, target)` | True for as long as the workflow says so | Workflows, computes, loops |
-| `await ctx.commit(action, target)` | Done once, for good | Workflows, computes, loops |
-| `await ctx.sleep_until(when)` | Publish the reached declarations and wake at a deadline | Workflows, computes, loops |
-
-**A workflow is a compute that starts from a row of a view.** The runtime assigns each row to a worker, and the worker runs the function. So a compute can do whatever a workflow can: read, call, hold, commit, sleep and freeze. The engine tracks its evidence separately. A change reruns the compute, and its caller only if the answer differs. What a compute asks for belongs to the row of the workflow. A hold ends when the compute no longer asks for it, or when nothing calls the compute. Everything takes `Ctx` except a decision, which only reads and takes `ReadCtx`.
-
-**`uses=` lists everything a function reads**, including views, computes, observables, loops, agents and other workflows. A compute brings what it uses itself. `maintain=` and `commit=` list actions. Whoever uses a compute, loop or agent that acts lists its actions too, so the header of a workflow names everything it can change. Registration checks this.
+[Run an application](#run-an-application) explains each step.
 
 ## Explore the examples
 
@@ -179,39 +147,24 @@ The [coordination plan](docs/plans/2026-12-13-materialize-coordination.md) separ
 
 Read the [usage contracts](docs/coordination.md) before choosing a pattern. Claims awards the seat to the first valid proposal in resolver order. If source order matters, supply it through an indexed view.
 
-## Try it locally
+## Write a workflow
 
-Use Python 3.13, uv and a local Materialize. The demo uses `MZ_URL`, defaulting to `postgresql://materialize@localhost:16875/materialize`. It creates a fresh database, runs a worker in another process and drops that database on exit.
+`help(mz_workflows)` and `help(mz_workflows.agents)` say when to use each part, what it needs and how it fails. [Tests](tests/sdk/test_docs.py) register and type-check every example in them.
 
-```sh
-docker run -d --name mz-workflows-dev -p 16875:6875 materialize/materialized:v26.47.0
-scripts/enable_repeat_row.sh mz-workflows-dev
-uv sync --locked
-uv run python -m examples.workflows.invoices.demo
-```
+| Use | Meaning | Available in |
+| --- | --- | --- |
+| `ctx.read(source, key)` | A row of a view, or another workflow's result, at the current pin. `None` if absent. | Everything |
+| `await ctx.call(fn, *args)` | The current answer of a compute, observable or agent | Workflows, computes, loops |
+| `await ctx.loop(fn, init=, inputs=)` | The final state of a loop | Workflows, computes, loops |
+| `await ctx.all(...)` | Several answers or receipts at once | Workflows, computes, loops |
+| `await ctx.freeze(fn, *args)` | The first valid answer, kept from then on | Workflows, computes, loops |
+| `await ctx.maintain(action, target)` | True for as long as the workflow says so | Workflows, computes, loops |
+| `await ctx.commit(action, target)` | Done once, for good | Workflows, computes, loops |
+| `await ctx.sleep_until(when)` | Publish the reached declarations and wake at a deadline | Workflows, computes, loops |
 
-The [invoice app](examples/workflows/invoices/app.py) reads totals per purchase order. The following functions work with its registered projections.
+**A workflow is a compute that starts from a row of a view.** The runtime assigns each row to a worker, and the worker runs the function. So a compute can do whatever a workflow can: read, call, hold, commit, sleep and freeze. The engine tracks its evidence separately. A change reruns the compute, and its caller only if the answer differs. What a compute asks for belongs to the row of the workflow. A hold ends when the compute no longer asks for it, or when nothing calls the compute. Everything takes `Ctx` except a decision, which only reads and takes `ReadCtx`.
 
-```python
-@app.compute(uses=[receipts])
-async def fully_received(ctx: Ctx, po: str, qty: int) -> bool:
-    receipt = ctx.read(receipts, po)
-    return receipt is not None and receipt.qty >= qty
-
-
-@app.workflow(over=invoices, uses=[fully_received, terms], maintain=[hold], commit=[remind])
-async def review(ctx: Ctx, invoice: Invoice) -> str:
-    if await ctx.call(fully_received, invoice.po, invoice.qty):
-        return "matched"
-    ctx.maintain(hold, invoice.id)
-    await ctx.sleep_until(invoice.remind_at)
-    permission = ctx.read(terms, invoice.id)
-    if permission and permission.allowed:
-        return await ctx.commit(remind, invoice.id)
-    return "short"
-```
-
-At four units out of ten the invoice is short. Sleeping publishes the hold. Deliver one more unit and only the compute runs. At ten the decision returns `"matched"` and releases the hold. If the invoice stays short until the deadline, the workflow checks permission and awaits a reminder receipt. The demo uses scripted providers and verifies their request log across withdrawal and reappearance.
+**`uses=` lists everything a function reads**, including views, computes, observables, loops, agents and other workflows. A compute brings what it uses itself. `maintain=` and `commit=` list actions. Whoever uses a compute, loop or agent that acts lists its actions too, so the header of a workflow names everything it can change. Registration checks this.
 
 ## Reuse a loop across changes
 
@@ -242,7 +195,7 @@ The missing page is a tracked read. When it appears, the loop resumes there. A c
 - A loop that lists actions in `maintain=` or `commit=` can act. Whoever runs it lists them too. A reused step keeps its declarations. A complete decision that stops earlier releases omitted holds. Give each declaration a unique business key across the decision.
 - Keep workflow code deterministic. Use only SDK operations to suspend. A fetched row resumes the current Python call at the same snapshot. A wait for an external answer ends the invocation and the affected code runs again when ready.
 
-See the [nested receipt example](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_loop_waits.py) and [work budget](docs/protocol.md#loops-and-the-work-budget).
+See the [work budget](docs/protocol.md#loops-and-the-work-budget).
 
 ## Choose which evidence stays live
 
@@ -312,7 +265,7 @@ def screen(ctx: ReadCtx, orders: OrderPage) -> list[bool]:
     return [rule is not None and order.qty <= rule.maximum for order in orders.orders]
 ```
 
-Here `ctx.read(screen, order_id)` returns one boolean. A region can drive many pages. Exclude completed keys in SQL **before** applying the ordered limit. The engine waits while any member has already been published. The [two-worker example](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_finalize.py) defines such a page view over `mw.final_outputs`. Call `prepare(db)` to create the `mw` schema, then create the view, then call `install(db, app.build_artifact())`. Both functions are in `mz_workflows_runtime.deployment`.
+Here `ctx.read(screen, order_id)` returns one boolean. A region can drive many pages. Exclude completed keys in SQL **before** applying the ordered limit. The engine waits while any member has already been published. The page view can find the completed keys in `mw.final_outputs`. Call `prepare(db)` to create the `mw` schema, then create the view, then call `install(db, app.build_artifact())`. Both functions are in `mz_workflows_runtime.deployment`.
 
 Keep decisions pure. They can use the driver, direct view reads, other final results and ordinary deterministic Python. Put timers, computes, incremental loops, observations and actions in other workflows. A plain decision uses nothing shared. Give it [rules](#decide-against-shared-balances) when the decision and what it takes must win together.
 
@@ -944,6 +897,37 @@ You can go back to any earlier build, with one exception. If a later build stopp
 
 Every live output runs again after an activation, so activate when the providers and workers can take that load. Observations keep their answers.
 
-The [protocol](docs/protocol.md) explains the transaction boundaries and current limits. See [PLAN.md](PLAN.md) for tests and measurements.
+The [protocol](docs/protocol.md) explains the transaction boundaries and current limits.
 
-</details>
+## Query and monitor
+
+The [Materialize introspection reference](docs/introspection.md) covers every table and view in `mw`, what writes it and what each row means. Query `mw.workflow_outputs` for live results and `mw.decision_status` for the last completed result and its validity. Read permanent results from `mw.final_outputs`, open reviews from `mw.pending_decisions`, current limits from `mw.pool_balances` and reasons for admission and service waits from `mw.waiting_requests`. Run `uv run mz-workflows maintain` to reclaim superseded mirror rows.
+
+For monitoring and autoscaling, start with [worker capacity and progress](docs/introspection.md#worker-capacity-and-progress). Install in a fresh database. Check freshness and session identity before acting. A missing row is unknown capacity. The [design](docs/plans/2026-12-27-introspection.md) gives a scaling policy and describes further diagnostics.
+
+```sql
+SELECT session, fingerprint, published_through, admitted, busy, free,
+       queued, oldest_wait_ms, isolated_queue
+FROM mw_introspection.capacity;
+```
+
+## Packages
+
+`uv sync` installs all the Python packages in this checkout. Only `mz-workflows-sdk` imports your code. `mz-workflows` needs the [artifact](docs/contracts.md), a file with every declaration and no code, and the database. The two sides can be installed apart.
+
+| Package | What it has | Depends on |
+| --- | --- | --- |
+| [`mz-workflows`](src/mz_workflows/) | The Python SDK, its worker and `mz-workflows-sdk` | Contracts, mz-workflows-host |
+| [`mz-workflows-runtime`](packages/runtime/) | The engine and `mz-workflows` | Contracts |
+| [`mz-workflows-host`](sdk-core/python/) | PyO3 extension with the shared Rust core, used by `mz-workflows` | Contracts |
+| [`com.materialize:workflows`](sdk-java/) | Java 27 SDK with a platform jar | Shared core via FFM |
+| [`@materialize/workflows`](sdk-typescript/) | TypeScript SDK for Node 24.2 or later | Shared core as a Wasm module |
+| [`mz-workflows-contracts`](packages/contracts/) | The [artifact](docs/contracts.md) and the [worker protocol](docs/protocol.md) | |
+
+Java applications start with the [Java guide](sdk-java/README.md), and TypeScript applications with the [TypeScript guide](sdk-typescript/README.md). [SDK parity](docs/sdk-parity.md) compares them with Python. Each SDK owns the network connection and executes user code, and the shared [Rust core](sdk-core/README.md) accepts and returns bytes. To write an SDK in another language, follow the [binding guide](docs/sdk-core.md#write-a-binding).
+
+Outside a checkout, set `MZ_WORKFLOWS_DDIR_SERVER` to the path of a DDIR server. Run `scripts/check_wheels.sh` to build every package and check each one in an environment of its own.
+
+## Work on the engine
+
+Start with [the tour of the dataflow](docs/engine.md). [PLAN.md](PLAN.md) has the tests and measurements, and [CLAUDE.md](CLAUDE.md) the rules for changes.

@@ -22,7 +22,7 @@ These are observed gaps and past fixes. Classify each new report from its trace 
 
 ## Define what must finish
 
-Use the [protocol](../protocol.md) and [branch semantics](../../README.md#where-ddir-differs-from-sql) as the contract. A *cut* closes a source timestamp. Progress through frontier F closes times strictly below F. A single frontier jump can cause multiple dispatches and mirror transactions. Check each logical transition, including transient violations.
+Use the [protocol](../protocol.md) and [branch semantics](../sql-comparison.md) as the contract. A *cut* closes a source timestamp. Progress through frontier F closes times strictly below F. A single frontier jump can cause multiple dispatches and mirror transactions. Check each logical transition, including transient violations.
 
 For each owner, assignment, operation and outstanding read, track its identity, creation cut, next required transition, enabling conditions and last relevant change. Derive obligations from test inputs and observed acceptances. Never let the implementation's own waiting list define which work exists. Reconcile the following states at every checkpoint.
 
