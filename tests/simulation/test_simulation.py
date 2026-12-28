@@ -82,7 +82,7 @@ def test_workload_and_replay(family, tmp_path):
         "links": "a worker left on a slow connection",
         "packets": "a worker sent a multi-piece frame",
         "proposals": "accepted an altered reply",
-        "builds": "an earlier build came back",
+        "builds": "refused a worker with another digest",
         "supplies": "a request waited for a missing number",
         "settlements": "a person settled a call",
         "keys": "similar keys had accounts of their own",
