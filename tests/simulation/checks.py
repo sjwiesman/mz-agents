@@ -184,6 +184,10 @@ def complete(world: "World", blocked: set[str]):
         from . import accounting
 
         accounting.check(world)
+    if world.schedule.workload == "supplies":
+        from . import supplies
+
+        supplies.check(world)
     if world.schedule.workload == "keys":
         from . import keys
 

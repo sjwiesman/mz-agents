@@ -17,8 +17,10 @@ def test_reporting_across_shards_and_runs(tmp_path, monkeypatch):
     monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.com")
     plan = explore(0)
     result = Result(broken=[("one effect", "duplicate payment"), ("progress", "missing answer")])
+    first = Result(broken=[("one effect", "three payments"), ("progress", "five answers")])
+    first.reached["accepted an altered reply"] += 1
     for name in result.properties:
-        save_minimized(tmp_path, plan, name, result)
+        save_minimized(tmp_path, plan, name, result, first)
     save_minimized(tmp_path, replace(plan, note="another seed"), "progress", result)
     save_minimized(tmp_path, replace(plan, tick=plan.tick + 1), "progress", result)
     archive = tmp_path / "schedules.zip"
@@ -68,6 +70,8 @@ def test_reporting_across_shards_and_runs(tmp_path, monkeypatch):
         assert digest[:16] in issue["title"]
         assert commit in body and "search replay schedule.json" in body
         assert "/runs/100/attempts/2" in body
+        if "duplicate payment" in body:
+            assert "one effect: three payments" in body and "trigger: accepted an altered reply" in body
         schedule = Schedule.load(body.split("```json\n")[1].split("```")[0])
         assert schedule in (plan, replace(plan, tick=plan.tick + 1))
         assert ("duplicate payment" in body) == ("one effect" in issue["title"])

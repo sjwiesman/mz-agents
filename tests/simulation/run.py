@@ -17,6 +17,7 @@ always
   retry delay    an evaluation waits out the pause after a loss, even when its inputs change
   connected      a process that reads keeps its connection, however slow that is
   admitted       a worker gets a slot exactly if its build is deployed, its digest fits and there is room
+  waits          a request that waits names what it lacks, and passes only once that is there
   explained      the balances, grants and refusals follow from the proposals that the runtime accepted
   published      each commit has exactly the keys, amounts and operations of the ledger at its epoch
 once the faults stop
@@ -49,13 +50,13 @@ from mz_workflows_runtime.inputs import ANSWERED, Completion, Greeting, Lost, Se
 from mz_workflows_runtime.registry import load
 from mz_workflows_runtime.replay import Fingerprint
 
-from . import checks
+from . import checks, supplies
 from .builds import Builds, Refusal
 from .clock import START, Jitter, direct, execute, now, sleep
 from .line import PROBES, Line
 from .materialize import Materialize
 from .network import Network
-from .proposals import PROBES as PROPOSALS, Frame, Proposals
+from .proposals import PROBES as PROPOSALS, Frame, Proposals, absent
 from .publication import Publication
 from .schedule import Schedule
 from .shop import THINGS, Call, Provider, expected, shop
@@ -121,6 +122,8 @@ SOMETIMES = frozenset(
         "a changed proposal took something else",
         "an unchanged proposal followed a changed one",
         "rejected a changed message",
+        "a request waited for a missing number",
+        "a request passed once its number was there",
         "refused a worker with another digest",
         "a matching worker followed a refused one",
         "a build with a worker became active again",
@@ -699,7 +702,15 @@ class World:
 
     def end(self):
         self.result.blocked = {}
-        if self.builds.served(self.db.active):
+        served = self.builds.served(self.db.active)
+        for row in self.db.outputs("waiting").values():
+            owner = ":".join(row["owner"])
+            if row["reason"] == "missing" and not absent(self.db.tables, row["name"]):
+                self.result.broke("waits", f"{owner} waits for {row['name']}, which is there")
+            elif row["reason"] == "worker" and served:
+                self.result.broke("waits", f"{owner} waits for a worker, and there is one")
+            self.result.blocked[owner] = f"{row['reason']} {row['name']}"
+        if served:
             self.answered()
         else:
             self.waited()
@@ -745,6 +756,12 @@ class World:
             if f"fulfil:{key}" in blocked or self.proposals.changed(("fulfil", key)):
                 continue
             actual, stuck = answers.get(("fulfil", key)), ("fulfil", key) in failed
+            order = tables["app.orders"][key]
+            limit = f"app.stock.units/{order['sku']}"
+            # Nobody can say yes or no to a hold without the limit of its pool.
+            waits = actual is None and not stuck and order["kind"] == "hold"
+            if waits and supplies.missing(self, ("fulfil", key), [limit]):
+                continue
             if (actual is None) != stuck:
                 broke("progress", f"{key} is {actual!r} and has {'a' if stuck else 'no'} failure")
             action = tables["app.orders"][key]["kind"]

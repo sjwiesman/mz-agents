@@ -122,6 +122,13 @@ def total(demands: Iterable[Demand]) -> Counter[str]:
     return found
 
 
+def absent(tables: dict, name: str) -> bool:
+    """Whether nobody supplies this number, such as app.stock.units/a."""
+    source, _, key = name.partition("/")
+    table, _, field = source.rpartition(".")
+    return not isinstance(tables.get(table, {}).get(key, {}).get(field), int)
+
+
 class Proposals:
     def __init__(self, world: "World"):
         self.world = world
@@ -255,6 +262,10 @@ class Proposals:
             return SEATS
         return self.world.at(epoch)[1].get("app.stock", {}).get(key, {}).get("units", 0)
 
+    def unknown(self, name: str, epoch: int) -> bool:
+        pool, _, key = name.partition("/")
+        return pool == "stock" and absent(self.world.at(epoch)[1], f"app.stock.units/{key}")
+
     def replay(self):
         """Compare one publication with the proposals that it names. It has one epoch for both tables."""
         db = self.world.db
@@ -320,6 +331,8 @@ class Proposals:
             if n and after[name] > self.limit(name, epoch):
                 broke("explained", f"{name} went from {before[name]} to {after[name]} of {self.limit(name, epoch)}")
         for who, wanted in lost:
+            if any(self.unknown(name, epoch) for name in wanted):
+                broke("explained", f"{who} was refused {wanted} at {epoch - START} while a limit was missing")
             # A refusal needs a pool that is short, at most by what everybody else took in the same cut.
             if all(before[name] + taken[name] + n <= self.limit(name, epoch) for name, n in wanted.items()):
                 broke("explained", f"{who} was refused {wanted} at {epoch - START} with {dict(before)} in use")

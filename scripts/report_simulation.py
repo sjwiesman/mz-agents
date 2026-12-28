@@ -28,6 +28,8 @@ class Finding:
     details: list[str]
     commit: str
     link: str
+    # What the first run showed before the schedule was reduced.
+    original: list[str]
 
     def digest(self):
         # The note records the generator and seed. It has no effect on replay.
@@ -36,6 +38,10 @@ class Finding:
 
     def body(self):
         detail = "\n".join(self.details)[:2000] or "The final replay did not repeat the failure."
+        first = ""
+        if self.original:
+            text = indent("\n".join(self.original)[:2000], "    ")
+            first = f"\nBefore the reduction the run showed this.\n\n{text}\n"
         # Keep artifact text inside its code block even for an untrusted PR.
         schedule = json.dumps(self.schedule, indent=1).replace("`", r"\u0060")
         return f"""<!-- simulation-failure:{self.digest()} -->
@@ -44,7 +50,7 @@ class Finding:
 The search found a **{self.name}** failure. The final replay produced this result.
 
 {indent(detail, "    ")}
-
+{first}
 ### Reproduce
 
 Review the tested commit before running its code. Save the JSON below as `schedule.json` in the repository root.
@@ -83,7 +89,10 @@ def read_archive(archive, commit, link):
         schedule = read(path.removesuffix(".finding") + ".json")
         if not isinstance(schedule.get("edits"), list) or not isinstance(schedule.get("workers"), list):
             raise ValueError("Invalid minimized schedule")
-        yield Finding(name, schedule, report["details"], commit, link)
+        seen = report.get("original", {})
+        original = [f"{prop}: {detail}" for prop, detail in seen.get("broken", [])]
+        original += [f"trigger: {what}" for what in seen.get("triggers", [])]
+        yield Finding(name, schedule, report["details"], commit, link, original)
 
 
 def findings(run, attempt):

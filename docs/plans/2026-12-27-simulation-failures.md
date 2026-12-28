@@ -79,8 +79,8 @@ Use one commit per step. Generate histories and faults for the class of errors. 
 
 ### 4. Distinguish legitimate waits from stalled work
 
-- [ ] Generate absent, late, withdrawn and restored inputs for prices and pool limits. Infer blockers independently from the workload and accepted rules. Require the correct waiting reason, no premature grant, and eventual completion or visible failure once inputs return. A missing input for one owner cannot excuse a stall elsewhere.
-- [ ] Keep the original report and identify any new properties introduced by shrinking. Where possible, preserve the original trigger and avoid introducing unrelated violations. Include both original and reduced observations in diagnostics without changing the existing issue identity.
+- [x] Generate absent, late, withdrawn and restored inputs for prices and pool limits. Infer blockers independently from the workload and accepted rules. Require the correct waiting reason, no premature grant, and eventual completion or visible failure once inputs return. A missing input for one owner cannot excuse a stall elsewhere.
+- [x] Keep the original report and identify any new properties introduced by shrinking. Where possible, preserve the original trigger and avoid introducing unrelated violations. Include both original and reduced observations in diagnostics without changing the existing issue identity.
 
 ### 5. Exercise settlement withdrawal on every shard
 

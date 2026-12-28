@@ -50,6 +50,7 @@ THINGS = {
     "book": "ticket",
     "pack": "box",
     "stamp": "seal",
+    "buy": "lot",
 }
 
 

@@ -49,6 +49,7 @@ A search saves the original schedule and a diagnostic report for every failure i
 | `keys` | Accounts, leases and receipts whose keys differ in one control character, separator, prefix or normalization form. Older workers send U+0000. Compare the exact key and amount of every grant with the public balances. |
 | `proposals` | Claims and holds compete while faults change what some of them ask for, and their owners try again. Work out every grant, refusal and balance from the rules that arrived. |
 | `builds` | The first digest of a build is wrong, missing, early or that of a worker that leaves, while builds take turns. Compare every admission with a model of the protocol. |
+| `supplies` | Limits of pools and prices in conditions are absent, late, withdrawn or restored. Each request that waits has to name exactly what it lacks, pass only once that is there, and hold up nobody else. |
 | `links`, `packets` | Shared slow connections, departures, full buffers and large round trips near 64 KiB and 1 MiB alongside a short quote. |
 
 `pairs` runs a first loss, observes the events that follow it and uses those positions to place the next fault. It includes the single-loss controls. It tries both separate processes and workers sharing one connection.
@@ -91,6 +92,8 @@ The [application](../tests/simulation/shop.py) has a path for each kind of reque
 
 **Workers and builds.** [A separate model](../tests/simulation/builds.py) keeps the first digest of each build and language, and says whether a worker gets a slot, has the wrong code or finds no room. Answers are compared with the code that the workers of a build really run, whatever their digest says. If no worker that stays fits the active build, its missing answers wait and the report names them. All other checks still apply, and the full ones do again once a build with a worker is active.
 
+**Missing numbers.** A request may wait at the end only for a number that its rows or its accepted rules need and nobody supplies. `waiting_requests` has to give that reason and no other. A refusal while the number is missing is wrong too, because it could never be taken back.
+
 **Recovery timing.** The simulator reads each outstanding evaluation's loss time and counts at the input cut. It calculates the earliest retry using the [protocol](protocol.md#who-is-to-blame) and checks each assignment against that time. A repair can prevent a failure from appearing while the pause still applies. The simulator allows its usual 90 seconds for progress after a retry becomes eligible, with at most five minutes of extra time per run. It returns as soon as the work settles.
 
 **Connections are slow.** Every process has one connection for all of its workers. In about a third of shop schedules it carries only a few bytes in a millisecond and has room for 256. Whoever writes then waits until the other side has read, as at a real socket. Two sides that wait for each other would lose the connection, and the property `connected` notices that. The packet workload also sends long frames. [test_packets.py](../tests/runtime/test_packets.py) checks packet framing directly and [test_connections.py](../tests/runtime/test_connections.py) covers real sockets.
@@ -99,7 +102,7 @@ When a clerk is present, they settle unknown outcomes from the provider record, 
 
 ## When a search finds something
 
-A search shrinks what it found for five minutes. `shrink FILE` makes a schedule smaller that is still long.
+A search shrinks what it found for five minutes. A smaller schedule has to break the same property with the same unusual events, such as an accepted change, and may not break another property or wait for something new. The `.finding` file has the observations of the original and of the reduced run. `shrink FILE` makes a schedule smaller that is still long.
 
 CI and nightly searches file [simulation-failure issues](https://github.com/sjwiesman/mz-agents/issues?q=is%3Aissue+label%3Asimulation-failure) for minimized schedules. Each issue contains the schedule, the violated property, the final replay result, the tested commit and commands to reproduce it. The title shows the first 16 digits of a SHA-256 hash of the property and the schedule. The hash ignores JSON key order and the descriptive `note` that carries the seed. It includes every replay input, including jitter and timing.
 

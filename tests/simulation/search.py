@@ -86,22 +86,57 @@ def shrink(schedule: Schedule, still: Callable[[Result], bool], budget: int = 40
     return schedule
 
 
-def breaks(name: str) -> Callable[[Result], bool]:
-    return lambda result: name in result.properties
+# What can explain a failure, so that a smaller schedule has to show it too. Without that, dropping the row that a
+# request needs gives a shorter schedule with the same property and another cause.
+TRIGGERS = (
+    "accepted an altered reply",
+    "a changed proposal took something else",
+    "refused a worker with another digest",
+    "the active build had no worker that fits",
+    "a request waited for a missing number",
+    "a key with NUL was refused",
+    "a person took an answer back",
+    "a call took effect after the runtime had given up on it",
+)
 
 
-def _shrink(job: tuple[Schedule, str, float]) -> tuple[Schedule, str]:
-    schedule, name, end = job
-    return shrink(schedule, breaks(name), end=end), name
+def triggers(result: Result) -> list[str]:
+    return [what for what in TRIGGERS if result.reached.get(what)]
 
 
-def save_minimized(out: Path, schedule: Schedule, name: str, result: Result) -> Path:
+def alike(original: Result, name: str) -> Callable[[Result], bool]:
+    """Whether a run still breaks this property with the triggers of the original, and breaks no other one."""
+    cause = set(triggers(original))
+    # The unusual waits must not appear either. They would be another reason for the same property.
+    waits = {"the active build had no worker that fits", "a request waited for a missing number"} - cause
+
+    def still(result: Result) -> bool:
+        here = set(triggers(result))
+        return name in result.properties <= original.properties and cause <= here and not waits & here
+
+    return still
+
+
+def _shrink(job: tuple[Schedule, Result, str, float]) -> tuple[Schedule, Result, str]:
+    schedule, original, name, end = job
+    return shrink(schedule, alike(original, name), end=end), original, name
+
+
+def observed(result: Result) -> dict:
+    # The reporter refuses a large finding. The report of the original has everything.
+    return dict(broken=result.broken[:50], triggers=triggers(result), blocked=result.blocked, ended=result.ended)
+
+
+def save_minimized(out: Path, schedule: Schedule, name: str, result: Result, original: Result | None = None) -> Path:
     """Pair a replayable schedule with the property it was reduced for and the evidence from replay."""
     text = schedule.dump()
     path = out / f"{name.replace(' ', '-')}-{sha256(text.encode()).hexdigest()[:8]}.json"
     path.write_text(text + "\n")
-    details = [detail for prop, detail in result.broken if prop == name]
-    path.with_suffix(".finding").write_text(json.dumps({"property": name, "details": details}) + "\n")
+    report: dict = {"property": name, "details": [detail for prop, detail in result.broken if prop == name]}
+    if original:
+        introduced = sorted(result.properties - original.properties)
+        report |= dict(original=observed(original), reduced=observed(result), introduced=introduced)
+    path.with_suffix(".finding").write_text(json.dumps(report) + "\n")
     return path
 
 
@@ -135,7 +170,7 @@ def search(
     begun, runs, bad = time.monotonic(), 0, 0
     told = begun
     reached: Counter[str] = Counter()
-    found: dict[str, list[Schedule]] = {}
+    found: dict[str, list[tuple[Schedule, Result]]] = {}
     by_workload: dict[str, Counter[str]] = {}
     out.mkdir(parents=True, exist_ok=True)
     with ProcessPoolExecutor(jobs) as pool:
@@ -156,6 +191,7 @@ def search(
                             broken=result.broken,
                             reached=result.reached,
                             fingerprint=result.fingerprint,
+                            triggers=triggers(result),
                             ended=result.ended,
                             **result.evidence,
                         ),
@@ -169,7 +205,7 @@ def search(
                 told = time.monotonic()
                 print(f"{runs} runs in {told - begun:.0f} s", flush=True)
             for name in result.properties:
-                found.setdefault(name, []).append(schedule)
+                found.setdefault(name, []).append((schedule, result))
         print(f"{runs} runs in {time.monotonic() - begun:.0f} s, {bad} broke a property")
         for what, n in sorted(reached.items()):
             print(f"  reached in {n:5} runs: {what}")
@@ -182,14 +218,14 @@ def search(
         )
         end = time.time() + shrink_seconds
         work = [
-            (schedule, name, end)
+            (schedule, original, name, end)
             for name, broken in found.items()
             if shrink_seconds
-            for schedule in sorted(broken, key=lambda s: len(s.dump()))[:most]
+            for schedule, original in sorted(broken, key=lambda run: len(run[0].dump()))[:most]
         ]
-        for schedule, name in pool.map(_shrink, work):
+        for schedule, original, name in pool.map(_shrink, work):
             result = attempt(schedule)[1]
-            path = save_minimized(out, schedule, name, result)
+            path = save_minimized(out, schedule, name, result, original)
             print(f"\n{name} broke in {len(found[name])} runs. The smallest is {path}")
             describe(schedule, result)
     return bad + (len(missed) if sometimes else 0)
@@ -251,8 +287,9 @@ def main() -> int:
         )
     schedule = Schedule.load(opts.file.read_text())
     if opts.command == "shrink":
-        name = opts.property or sorted(run(schedule).properties)[0]
-        schedule = shrink(schedule, breaks(name))
+        original = run(schedule)
+        name = opts.property or sorted(original.properties)[0]
+        schedule = shrink(schedule, alike(original, name))
         print(schedule.dump())
     result = run(schedule, opts.journal)
     describe(schedule, result)

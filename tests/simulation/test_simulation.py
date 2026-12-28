@@ -4,6 +4,7 @@ import asyncio
 import os
 import subprocess
 import sys
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
@@ -12,9 +13,9 @@ import pytest
 from mz_workflows_runtime.replay import Fingerprint, replay
 
 from .generate import FAMILIES, PATHS, explore, healthy, healthy_control, scenario
-from .run import run
+from .run import Result, run
 from .schedule import Fault, Schedule, Switch, Worker
-from .search import shrink
+from .search import alike, shrink
 
 REGRESSIONS = sorted(Path(__file__).parent.glob("regressions/*.json"))
 ROOT = Path(__file__).parents[2]
@@ -82,6 +83,7 @@ def test_workload_and_replay(family, tmp_path):
         "packets": "a worker sent a multi-piece frame",
         "proposals": "accepted an altered reply",
         "builds": "an earlier build came back",
+        "supplies": "a request waited for a missing number",
         "keys": "similar keys had accounts of their own",
     }[family]
     assert any(event.startswith(witness) for event in result.reached), schedule.note
@@ -135,3 +137,19 @@ def test_shrinking_keeps_only_what_matters():
     small = shrink(replace(healthy(4), faults=faults), lambda result: result.reached["repeat at send"] > 0)
     assert small.faults == (Fault(0, "send", 1, "repeat"),)
     assert len(small.workers) == 1 and not small.edits
+
+
+def result(*broken: str, reached: tuple[str, ...] = ()) -> Result:
+    return Result(broken=[(name, "") for name in broken], reached=Counter(reached))
+
+
+def test_shrinking_keeps_the_cause():
+    """The same property can break for another reason, or together with others."""
+    lie, wait = "accepted an altered reply", "a request waited for a missing number"
+    still = alike(result("progress", "balanced", reached=(lie, "a page bound")), "progress")
+    assert still(result("progress", reached=(lie,)))
+    assert still(result("progress", "balanced", reached=(lie,)))
+    assert not still(result("balanced", reached=(lie,)))
+    assert not still(result("progress"))
+    assert not still(result("progress", reached=(lie, wait)))
+    assert not still(result("progress", "same end", reached=(lie,)))

@@ -176,6 +176,15 @@ def replacing():
         yield
 
 
+FIRST = engine.Engine.rows
+
+
+def early(self, cut):
+    """Miss every number that comes after the start."""
+    started, self.started = getattr(self, "started", False), True
+    return [c for c in FIRST(self, cut) if not (started and c[0] == "facts" and c[1].diff > 0)]
+
+
 async def believe(self, greeting: Greeting):
     return await ADMIT(self, replace(greeting, code=""))
 
@@ -345,6 +354,10 @@ RETURN = replace(
     switches=(Switch(300, 2, 300), Switch(600, 1)),
 )
 
+# A hold without the limit of its pool, which comes later. Another one has all that it needs.
+BARE = Schedule((order("x", "hold"), order("y", "hold", sku="b"), stock(3, "b"), stock(3, at=500)))
+UNKNOWN = "output unknown = (unquoted | map((_, i) -> (i, ()))) + blocked | distinct;"
+
 MUTANTS = {
     "send a lost action again": Mutant(silent(NOTHING), once("ship", ACTED), "one effect"),
     "take a lost action for refused": Mutant(silent(REFUSED), once("ship", ACTED), "no silent call"),
@@ -446,6 +459,21 @@ MUTANTS = {
     ),
     "forget the digest of a build that comes back": Mutant(
         patch.object(engine.Engine, "close", forgetful), RETURN, "admitted"
+    ),
+    "take a missing limit for zero": Mutant(
+        program((UNKNOWN, "output unknown = blocked | distinct;")), BARE, "explained"
+    ),
+    "miss a limit that comes late": Mutant(patch.object(engine.Engine, "rows", early), BARE, "waits"),
+    "wait without a reason": Mutant(
+        program(
+            (
+                "let missing_number = numbers_cited(",
+                "let missing_number = numbers_cited | filter((_, _) -> (0, 1) eq) | map((n, p) -> ((p, n), ()));\n"
+                "let unused_number = numbers_cited(",
+            )
+        ),
+        replace(BARE, edits=BARE.edits[:-1]),
+        "waits",
     ),
     "leave failures alone after an activation": Mutant(
         program(("let activation = activated + (", "let activation = activated | filter((_, _) -> (0, 1) eq) + (")),

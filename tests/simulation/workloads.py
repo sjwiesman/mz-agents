@@ -67,6 +67,10 @@ def extend(app: App, provider: Provider, build: int):
             from . import timers
 
             timers.register(app, provider)
+        case "supplies":
+            from . import supplies
+
+            supplies.register(app, provider)
         case "keys":
             from . import keys
 

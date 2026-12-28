@@ -375,6 +375,7 @@ FAMILIES = (
     "keys",
     "proposals",
     "builds",
+    "supplies",
 )
 
 
@@ -689,6 +690,10 @@ def explore(seed: int, family: str | None = None) -> Schedule:
             from . import keys
 
             edits.extend(keys.edits(rng))
+        case "supplies":
+            from . import supplies
+
+            edits.extend(supplies.edits(rng))
         case "timers":
             from . import timers
 
