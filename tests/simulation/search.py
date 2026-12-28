@@ -229,7 +229,10 @@ def main() -> int:
             if opts.command == "explore":
                 schedules = (explore(seed, opts.family) for seed in seeds)
             else:
-                schedules = (explore(seed) if seed % 5 == 0 else scenario(seed) for seed in seeds)
+                schedules = (
+                    explore(seed, FAMILIES[(seed // 5) % len(FAMILIES)]) if seed % 5 == 0 else scenario(seed)
+                    for seed in seeds
+                )
         if opts.count is not None:
             schedules = islice(schedules, opts.count)
         if opts.healthy:

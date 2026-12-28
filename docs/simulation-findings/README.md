@@ -92,3 +92,11 @@ The [audit probes](../plans/2026-12-27-simulation-coverage.md#reproduce-the-audi
 - A follow-up search with `random --start 201 -n 80 --shrink-seconds 0` found the same departure failure at seed 236. The remaining 79 passed. The search saved the original schedule and a report with 52 publication versions and eight provider calls.
 
 These are bounded samples. The simulator uses a model of Materialize and the Python SDK. The [plan](../plans/2026-12-27-simulation-coverage.md) still has open work on real SQL projection comparisons, duplicate and null keys, process signals and multiple SDKs, incompatible deployments, conflicting simultaneous settlements, agent tool calls, and tracking retained state after long churn. Freezing a connection only blocks worker traffic. Nightly automation is deferred.
+
+## Extended simulation campaigns
+
+For the named workload families below, run `uv run python -m tests.simulation.search explore --family NAME --start 1 -n 16 --shrink-seconds 0`. Each campaign covers seeds 1 through 16. The replay and publication mutation checks use the family index as an additional seed.
+
+### Agents and tools (`agents`)
+
+All 16 schedules passed. Each exercised delegation, acting and proposing tools, recovery from invalid arguments and a model that exhausts its turn budget. The random search now rotates across all families even when their number shares a factor with the sampling interval of five.

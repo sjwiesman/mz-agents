@@ -51,6 +51,10 @@ def extend(app: App, provider: Provider, build: int):
     match provider.workload:
         case "booking" | "lookup" | "market":
             bookings(app, provider)
+        case "agents":
+            from . import agents
+
+            agents.register(app, provider)
         case "graph":
             baskets(app, provider, build)
         case "packets":

@@ -71,6 +71,7 @@ def test_workload_and_replay(family, tmp_path):
         "market": "a sale bound",
         "tour": "a saga was ",
         "decisions": "a page bound",
+        "agents": "an agent called a tool",
         "graph": "a grouped observation reached a reader",
         "recovery": "a worker was lost during a run",
         "links": "a worker left on a slow connection",

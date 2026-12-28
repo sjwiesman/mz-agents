@@ -21,7 +21,7 @@ uv run python -m tests.simulation.search faults            # strike once at ever
 uv run python -m tests.simulation.search switches          # activate and go back throughout every path
 uv run python -m tests.simulation.search random -s 600     # random schedules for ten minutes
 uv run python -m tests.simulation.search random --healthy  # the same workloads without a fault
-uv run python -m tests.simulation.search explore -n 90     # rotate through the nine workload families
+uv run python -m tests.simulation.search explore -n 90     # rotate through the workload families
 uv run python -m tests.simulation.search explore --family market -n 20
 uv run python -m tests.simulation.search pairs -n 100      # strike during recovery on either worker
 uv run python -m tests.simulation.search replay FILE       # one saved schedule
@@ -39,6 +39,7 @@ A search saves the original schedule and a diagnostic report for every failure i
 | `market` | Actions, allocations, promotions and decisions draw from one pool. Reconstruct occupancy from starts, receipts and bindings. |
 | `tour` | A three-step saga races a second workflow for charge and packing receipts. Check ownership, the failed action, and reverse compensation order even while an undo is unresolved. |
 | `decisions` | Overlapping pages bind atomically. The earliest eligible vote or timeout determines a review. |
+| `agents` | Scripted agents delegate, propose purchases, recover from invalid requests and commit through tools. Check the provider against the approved cases. |
 | `graph` | A frozen price, a loop, grouped versioned observations with expiry and a downstream reader agree with the pinned inputs. |
 | `recovery` | Repair crashing inputs across retry delays with nobody to force retries. |
 | `links`, `packets` | Shared slow connections, departures, full buffers and large round trips near 64 KiB and 1 MiB alongside a short quote. |

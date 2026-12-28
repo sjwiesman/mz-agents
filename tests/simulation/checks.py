@@ -172,6 +172,10 @@ def bookings(world: "World"):
 
 def complete(world: "World", blocked: set[str]):
     """Check every driver, including rows the engine may never have scheduled."""
+    if world.schedule.workload == "agents":
+        from . import agents
+
+        agents.check(world)
     db, broke = world.db, world.result.broke
     answers = db.outputs()
     for key in db.tables.get("app.bookings", {}):

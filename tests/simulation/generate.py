@@ -332,7 +332,7 @@ def upgraded(plan: Schedule, rng: Random, span: int) -> Schedule:
 
 # A rotation makes even a short search visit each family. The seed chooses the
 # business history independently of the network and the placement of workers.
-FAMILIES = ("booking", "lookup", "tour", "market", "decisions", "graph", "recovery", "links", "packets")
+FAMILIES = ("booking", "lookup", "tour", "market", "decisions", "graph", "recovery", "links", "packets", "agents")
 
 
 def explore(seed: int, family: str | None = None) -> Schedule:
@@ -415,6 +415,10 @@ def explore(seed: int, family: str | None = None) -> Schedule:
                     order(sku, "price", sku=sku),
                     price(rng.randint(1, 8), sku, rng.choice([600, 1300, 11000, 14000]) + rng.randrange(500)),
                 ]
+        case "agents":
+            from . import agents
+
+            edits.extend(agents.edits(rng))
         case "packets":
             # Keep large frames in flight beside a short quote on the same socket.
             rate = rng.choice([8192, 16384, 32768])
