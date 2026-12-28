@@ -76,6 +76,12 @@ After the changes all 37 schedules pass with their original event still present,
 
 The search then ran with fresh seeds and with the ranges that had failed. No property broke in 2,965 random schedules from seed 61000000, 3,200 from seed 2470000, every single fault, all 1,232 switches of builds and 320 healthy controls.
 
+## A refused replacement
+
+[#65](https://github.com/sjwiesman/mz-agents/issues/65) has no injected fault. An order held one unit and changed to three. The local grant moved to three, the provider refused to change its reservation, and the workflow answered `short`. The reservation of one unit stays, as [documented](../../README.md#declare-actions).
+
+**Checker error.** The simulator allowed for a refused undo only. It now replays the delivery log. A reservation can differ from the grant if the provider refused what the grant is for and no change succeeded since. The `replacements` family reached this in 289 of 400 schedules, and a mutant that takes the refusal for a success breaks `balanced`.
+
 ## Other observations
 
 | Observation | Classification and evidence |

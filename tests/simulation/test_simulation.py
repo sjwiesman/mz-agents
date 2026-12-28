@@ -105,6 +105,7 @@ def test_workload_and_replay(family, tmp_path):
         "supplies": "a request waited for a missing number",
         "settlements": "a person settled a call",
         "copies": "a second row stayed",
+        "replacements": "a refused replacement left what was there",
         "keys": "similar keys had accounts of their own",
     }[family]
     assert any(event.startswith(witness) for event in result.reached), schedule.note

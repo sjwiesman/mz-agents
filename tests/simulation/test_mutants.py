@@ -18,7 +18,7 @@ from mz_workflows.sdk.process import Process
 from mz_workflows_contracts import ContractError, rules
 from mz_workflows_runtime import connections, engine, listener
 from mz_workflows_runtime.inputs import DONE, NOTHING, OBSERVE, REFUSED, SAMPLE, Greeting, ProviderReply, Slot
-from mz_workflows_runtime.providers import request, silence
+from mz_workflows_runtime.providers import request, settle, silence
 from mz_workflows_runtime.registration import registration
 
 from .clock import execute
@@ -48,6 +48,14 @@ def silent(success: int):
         return ProviderReply(success, '"nobody knows"' if success == DONE else reason, -1)
 
     return patch.object(engine, "silence", broken)
+
+
+def agreeable(deployed, command, outcome):
+    """Take a refused replacement for done, with the receipt from before."""
+    reply = settle(deployed, command, outcome)
+    if command.receipt and command.target and isinstance(reply, ProviderReply) and reply.success == REFUSED:
+        return reply._replace(success=DONE, value=command.receipt)
+    return reply
 
 
 def queued(keep: Callable[[Any], bool]):
@@ -222,6 +230,10 @@ ACTED = Fault(0, "acted", 1, "kill")
 FIRST_REPLY = Fault(0, "send", 2, "kill")
 POISON = Schedule((price(-2), order("x", "price")), clerk=0)
 UNDO = Schedule(PATHS["hold"], moods=(Mood("undo reserve", "x", "refuse"),))
+# The order changes once and stays. The provider keeps what it has.
+SHORT = Schedule(
+    (stock(3), order("x", "hold"), order("x", "hold", 3, at=400)), moods=(Mood("update reserve", "x", "refuse"),)
+)
 # The first letter is lost. Check for the retry every 5 ms after its one-second pause.
 # The slow link keeps the repeat in transit when the person reports no effect.
 HASTY = Schedule(
@@ -382,6 +394,12 @@ MUTANTS = {
     ),
     "send a lost action again": Mutant(silent(NOTHING), once("ship", ACTED), "one effect"),
     "take a lost action for refused": Mutant(silent(REFUSED), once("ship", ACTED), "no silent call"),
+    "take a refused replacement for done": Mutant(
+        patch.object(engine, "settle", agreeable),
+        SHORT,
+        "balanced",
+        requires=("a refused replacement left what was there",),
+    ),
     "forget that a slot has closed": Mutant(
         queued(lambda event: not (isinstance(event, Slot) and not event.open)),
         once("price", FIRST_REPLY),
