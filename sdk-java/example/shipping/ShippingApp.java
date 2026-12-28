@@ -37,7 +37,8 @@ public final class ShippingApp {
     }
 
     static long quote(WorkflowContext ctx, Order order) {
-        var rate = ctx.read(RATES, order.zone()).orElseThrow();
+        // An order in a zone without a rate waits until there is one.
+        var rate = ctx.read(RATES, order.zone()).orElseWait();
         return Math.multiplyExact(rate.price(), order.boxes());
     }
 

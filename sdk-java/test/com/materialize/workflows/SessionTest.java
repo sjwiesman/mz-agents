@@ -197,6 +197,7 @@ final class SessionTest {
         var app = Application.builder(DEFINITION);
         app.bind(PRICE).handle(price);
         app.bind(TOTAL).handle(total);
+        app.bind(Traces.NEED).handle((_, _) -> 0L);
         return app.build();
     }
 

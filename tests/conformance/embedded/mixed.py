@@ -44,6 +44,8 @@ WORKERS = {
 }
 MAX_FRAME = 8 << 20
 HISTORY = "SELECT operation, owner, action, subkey, result, status FROM mw.operation_history ORDER BY subkey"
+RATES = "INSERT INTO app.rates VALUES ('West', 4), ('East', 8)"
+MISSING = "SELECT workflow || ':' || row_key, name, source, key FROM mw.missing_rows ORDER BY 1"
 
 type Processes = dict[str, asyncio.subprocess.Process]
 # The command of each of the two workers, by its name.
@@ -67,6 +69,8 @@ class Scenario(NamedTuple):
     # assignment, and its last worker gets every later one.
     routes: list[tuple[str, ...]]
     orders: list[Order]
+    # Whether the rates come only after both languages could have asked for them.
+    late: bool = False
 
 
 def scenarios(commands: Commands) -> dict[str, Scenario]:
@@ -75,6 +79,9 @@ def scenarios(commands: Commands) -> dict[str, Scenario]:
     return {
         f"{first} then {second}": Scenario([(first, second)], [WEST]),
         f"{second} then {first}": Scenario([(second, first)], [WEST]),
+        # The first worker reports that there is no rate, and the second goes on once there is one.
+        f"{first} waits for {second}": Scenario([(first, second)], [WEST], late=True),
+        f"{second} waits for {first}": Scenario([(second, first)], [WEST], late=True),
         # The runtime alone decides which worker gets a job. Together the orders fill the trucks.
         "two slots": Scenario([(first,), (second,)], [WEST, EAST]),
     }
@@ -236,6 +243,12 @@ async def serve_orders(
             async with asyncio.TaskGroup() as group:
                 for route in scenario.routes:
                     group.create_task(relay(address, [hosts[name] for name in route], jobs))
+                if scenario.late:
+                    missing = [(f"ship:{o.id}", "quote", "app.rates", o.zone) for o in scenario.orders]
+                    await until(
+                        lambda: db.execute(MISSING).fetchall() == missing, processes, START, f"missing rows {missing}"
+                    )
+                    db.execute(RATES)
                 await until(lambda: db.execute(OUTPUT).fetchall() == outputs, processes, START, f"outputs {outputs}")
                 # An interrupt lets the runtime close its connections with code 1001, which ends the relays.
                 runtime.send_signal(signal.SIGINT)
@@ -269,7 +282,9 @@ def verify(scenario: Scenario, jobs: list[Job], logs: dict[str, Path], db: psyco
     trace = [(job.host, job.work, job.outcome) for job in jobs]
     if len(scenario.routes) == 1:
         [(first, second)] = scenario.routes
-        expected = [(first, "ship", "suspended"), (second, "book", "result"), (second, "ship", "result")]
+        # A late rate wakes the quote that needs it, and its answer wakes the workflow.
+        woken = [(second, "quote", "result"), (second, "ship", "suspended")] if scenario.late else []
+        expected = [(first, "ship", "suspended"), *woken, (second, "book", "result"), (second, "ship", "result")]
         assert trace == expected, f"expected the jobs {expected}, got {trace}"
     else:
         # Both slots are free when the two orders arrive, so each worker starts one of them.
@@ -283,7 +298,8 @@ async def check(scenario: Scenario, commands: Commands, artifact: Path) -> None:
         # The orders of the other check have no boxes.
         db.execute("DROP TABLE app.orders")
         db.execute("CREATE TABLE app.orders (id text, boxes int, zone text)")
-        db.execute("INSERT INTO app.rates VALUES ('West', 4), ('East', 8)")
+        if not scenario.late:
+            db.execute(RATES)
         # The orders wait in the runtime until the relays connect, which is after both workers are up.
         for order in scenario.orders:
             db.execute("INSERT INTO app.orders VALUES (%s, %s, %s)", (order.id, order.boxes, order.zone))

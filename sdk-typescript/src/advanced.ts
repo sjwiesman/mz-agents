@@ -465,7 +465,7 @@ export type AdvancedImplementation<D> = D extends AnyLoop
         ? AgentHandlers<D>
         : never;
 
-/** What `ctx.read` returns for a saga or an agent over a view, if there is a result. */
+/** What `ctx.rows` returns for a saga or an agent over a view, if there is a result. */
 export type AdvancedOutput<D> = D extends AnySaga
   ? SagaResult<Infer<D["output"]>>
   : D extends AnyViewAgent

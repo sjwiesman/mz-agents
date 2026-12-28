@@ -29,5 +29,13 @@
       {"end": {"suspended": true}}
     ]}}},
     {"worker": {"assignment": {"slot": 1, "epoch": 10}, "finish": {"count": 3}}}
+  ],
+  "missing row": [
+    {"worker": {"hello": {"manifest": "$fingerprint", "version": 8}}},
+    {"runtime": {"assignment": {"slot": 1, "epoch": 10}, "invoke": {"owner": "need:A", "fn": "need", "args": "{\"zone\":\"West\"}"}}},
+    {"worker": {"assignment": {"slot": 1, "epoch": 10}, "batch": {"first": 1, "facts": [{"fetch": {"fn": "need", "source": "app.rates", "key": "West"}}]}}},
+    {"runtime": {"assignment": {"slot": 1, "epoch": 10}, "values": {"read_id": 1}}},
+    {"worker": {"assignment": {"slot": 1, "epoch": 10}, "batch": {"first": 2, "facts": [{"reread": 1}, {"end": {"missing": true}}]}}},
+    {"worker": {"assignment": {"slot": 1, "epoch": 10}, "finish": {"count": 3}}}
   ]
 }

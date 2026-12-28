@@ -34,6 +34,8 @@ WORKERS = {
     "java": ["sdk-java/run.sh"],
     "wasm": ["node", "sdk-typescript/build/examples/traces.js"],
 }
+# The traces that every worker can replay. The others are about an action, which the Java worker does not have.
+RECORDED = ("nested call and repeat", "missing row")
 # The first start of a worker can compile its host code.
 START = 120
 # From the hello frame to the end of the trace, for one change to reach the output, and for a clean exit.
@@ -58,8 +60,12 @@ async def launched(name: str, artifact: Path, address: str) -> AsyncGenerator[as
 
 
 async def check_recorded(name: str, directory: Path) -> None:
+    for trace in RECORDED:
+        await replay(name, directory, traces.traces()[trace])
+
+
+async def replay(name: str, directory: Path, trace: traces.Trace) -> None:
     """Give the worker the runtime's side of the trace, and compare every frame that it sends."""
-    trace = traces.traces()["nested call and repeat"]
     expected = [frame for side, frame in trace if side == "worker"]
     artifact = directory / f"recorded-{name}.pb"
     artifact.write_bytes(traces.app.build_artifact())

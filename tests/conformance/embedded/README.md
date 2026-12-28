@@ -48,7 +48,7 @@ uv run --locked python -m tests.conformance.embedded.check --stage recorded pyth
 
 Without a name it runs `python` and `java`. The Python worker is [traces.py](traces.py). Without `--stage` both stages run. Workers replay the trace concurrently and take turns in the live stage.
 
-- **Recorded.** A scripted server sends the runtime's frames of `nested call and repeat` from [tests/protocol/traces.py](../../protocol/traces.py). The worker has to open one connection and send exactly the worker's frames, compared as messages. The artifact also declares `ship` and `book`, which the trace never uses.
+- **Recorded.** A scripted server sends the runtime's frames of `nested call and repeat` and `missing row` from [tests/protocol/traces.py](../../protocol/traces.py). The worker has to open one connection and send exactly the worker's frames, compared as messages. The artifact also declares `ship` and `book`, which neither trace uses.
 - **Live.** Each worker gets a scratch database, a runtime and the prebuilt artifact of [pricing](../../../examples/workflows/pricing/app.py). An order in a zone with price 4 has the total 8, and an order in a zone without a rate has 0. After the price changes to 5, the first total becomes 10. The check then interrupts the runtime, so a `KeyboardInterrupt` traceback from the runtime is expected.
 
 ## Share one application between two languages
@@ -73,6 +73,8 @@ Both workers connect to a relay in the check. The relay requires hellos that nam
 | --- | --- | --- |
 | `python then java` | One | Python runs `ship` until it suspends. Java applies `book` and runs `ship` again |
 | `java then python` | One | The reverse |
+| `python waits for java` | One | The rates come late. Python reports that `quote` needs one. After the rates arrive, Java answers `quote`, runs `ship` until it suspends, applies `book` and runs `ship` again |
+| `java waits for python` | One | The reverse |
 | `two slots` | One for each worker | The runtime decides. Two orders arrive together, and each worker has to start one |
 
 A separate lookup check shares a carrier log between the workers. Each asks about the other worker’s operation before and after the write. Both must discover the booking without repeating it.

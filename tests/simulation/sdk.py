@@ -42,14 +42,16 @@ def history(seed: int):
     deadline = 1_800_000_000_000 + rng.randrange(10000)
     for now in (deadline - 1, deadline, deadline + 1, deadline + rng.randint(2, 1000)):
         due = rng.choice(["absent", "pending", deadline, deadline, deadline + 1])
+        workflow = rng.choice(["wake", "need"])
         match due:
             case "pending":
                 outcome = "waiting"
             case "absent":
-                outcome = "absent"
+                # One workflow goes on without the alarm, and the other waits for it.
+                outcome = "absent" if workflow == "wake" else f"missing/app.alarms/{key}"
             case _:
                 outcome = f"sleeping/{due}" if now < int(due) else f"awake/{now}"
-        yield f"{key} {now} {due}", f"read/{key} {outcome}"
+        yield f"{key} {now} {due} {workflow}", f"read/{key} {outcome}"
 
     replies = list("pppppp")
     while True:

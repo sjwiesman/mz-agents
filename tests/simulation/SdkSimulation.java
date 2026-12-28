@@ -30,11 +30,17 @@ public class SdkSimulation {
         var sell = Saga.builder("sell", orders, String.class).commits(pick, pack, send).build();
         var alarms = View.of("app.alarms", Alarm.class, "id");
         var wake = Workflow.builder("wake", orders, String.class).reads(alarms).build();
-        var app = Application.builder(ApplicationDefinition.of("campaign", sell, wake));
+        var need = Workflow.builder("need", orders, String.class).reads(alarms).build();
+        var app = Application.builder(ApplicationDefinition.of("campaign", sell, wake, need));
         app.bind(wake).handle((ctx, order) -> {
             var alarm = ctx.read(alarms, order.id());
             if (alarm.isEmpty()) return "absent";
-            ctx.sleepUntil(Instant.ofEpochMilli(alarm.get().due()));
+            ctx.sleepUntil(Instant.ofEpochMilli(alarm.orElseThrow().due()));
+            return "awake/" + ctx.readAt().toEpochMilli();
+        });
+        app.bind(need).handle((ctx, order) -> {
+            var due = ctx.read(alarms, order.id()).map(Alarm::due).orElseWait();
+            ctx.sleepUntil(Instant.ofEpochMilli(due));
             return "awake/" + ctx.readAt().toEpochMilli();
         });
         app.bind(sell).handle((saga, order) -> {
@@ -51,18 +57,20 @@ public class SdkSimulation {
         while ((line = input.readLine()) != null) {
             var fields = line.split(" ");
             var order = new Order(fields[0]);
-            if (fields.length == 3) {
+            if (fields.length == 4) {
                 var now = Instant.ofEpochMilli(Long.parseLong(fields[1]));
                 var alarm = kit.at(now).answering(request -> switch (fields[2]) {
                     case "pending" -> Reply.pending();
                     case "absent" -> Reply.absent();
                     default -> Reply.of(new Alarm(order.id(), Long.parseLong(fields[2])));
-                }).run(wake, order);
+                }).run(fields[3].equals("need") ? need : wake, order);
                 if (!alarm.requests().equals(List.of(new Request.Read(alarms, order.id())))) {
                     throw new AssertionError(alarm.requests());
                 }
                 var status = switch (alarm.end()) {
-                    case End.Waiting<?> w -> "waiting";
+                    case End.Waiting<?> w -> w.missing()
+                            .map(read -> "missing/" + read.source().name() + "/" + read.key())
+                            .orElse("waiting");
                     case End.Sleeping<?> s -> "sleeping/" + s.until().toEpochMilli();
                     case End.Finished<?> f -> alarm.result();
                     default -> throw new AssertionError(alarm.end());

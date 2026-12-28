@@ -7,7 +7,7 @@ import com.materialize.workflows.View;
 import com.materialize.workflows.Workflow;
 import com.materialize.workflows.WorkflowContext;
 
-/** The price and total functions of tests/protocol/traces.py. */
+/** The price, total and need functions of tests/protocol/traces.py. */
 public final class Traces {
     public record Order(String zone) {}
 
@@ -23,7 +23,10 @@ public final class Traces {
     public static final Workflow<Order, Long> TOTAL =
             Workflow.builder("total", ORDERS, Long.class).calls(PRICE).build();
 
-    public static final ApplicationDefinition DEFINITION = ApplicationDefinition.of("traces", TOTAL);
+    public static final Workflow<Order, Long> NEED =
+            Workflow.builder("need", ORDERS, Long.class).reads(RATES).build();
+
+    public static final ApplicationDefinition DEFINITION = ApplicationDefinition.of("traces", TOTAL, NEED);
 
     private Traces() {}
 
@@ -31,11 +34,17 @@ public final class Traces {
         var app = Application.builder(DEFINITION);
         app.bind(PRICE).handle(Traces::price);
         app.bind(TOTAL).handle(Traces::total);
+        app.bind(NEED).handle(Traces::need);
         return app.build();
     }
 
     static long price(WorkflowContext ctx, String zone) {
         return ctx.read(RATES, zone).map(Rate::price).orElse(0L);
+    }
+
+    /** Waits for the rate. Every read of this SDK looks first. */
+    static long need(WorkflowContext ctx, Order order) {
+        return ctx.read(RATES, order.zone()).orElseWait().price();
     }
 
     /** Asks the same question twice. The core answers the second from memory. */

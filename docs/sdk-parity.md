@@ -61,9 +61,10 @@ All three SDKs have each feature in these tables. The evidence column gives the 
 
 | Feature | Python | Java | TypeScript | Mixed evidence |
 | --- | --- | --- | --- | --- |
-| Read a view | `ctx.read` | `ctx.read` | `ctx.read` | Live in `mixed` |
-| Read the result of a workflow | `ctx.read` | `ctx.read` | `ctx.read` | Live in `live_providers` |
-| Read a decision, saga or view agent | `ctx.read` | `ctx.read`, `ctx.readItem` | `ctx.read`, `ctx.readItem` | Separate |
+| Read a view | `ctx.rows(v).get(k)` | `ctx.read(v, k)` | `ctx.rows(v).get(k)` | Recorded in `check` |
+| Wait for a row | `ctx.rows(v)[k]` | `ctx.read(v, k).orElseWait()` | `ctx.rows(v).getOrWait(k)` | Live in `mixed` |
+| Read the result of a workflow | `ctx.rows` | `ctx.read` | `ctx.rows` | Live in `live_providers` |
+| Read a decision, saga or view agent | `ctx.rows` | `ctx.read`, `ctx.readItem` | `ctx.rows`, `ctx.items` | Separate |
 | Call a compute | `ctx.call` | `ctx.call` | `ctx.call` | Live in `mixed` |
 | Ask an observable | `ctx.call` | `ctx.observe` | `ctx.observe` | Live in `live_providers` |
 | Keep the first answer of a compute or agent | `ctx.freeze` | `ctx.freeze` | `ctx.freeze` | Separate |

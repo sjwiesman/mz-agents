@@ -22,7 +22,7 @@
 --
 --   @app.workflow(over=orders, uses=[rates])
 --   async def quote(ctx: Ctx, order: Order) -> int:
---       rate = ctx.read(rates, order.zone)
+--       rate = ctx.rows(rates).get(order.zone)
 --       return order.boxes * rate.price if rate else 0
 --
 -- The @app.workflow line tells the engine to run quote for each row in orders.

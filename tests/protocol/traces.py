@@ -45,6 +45,13 @@ async def total(ctx: Ctx, order: Order) -> int:
     return first + await ctx.call(price, order.zone)
 
 
+@app.workflow(over=orders, uses=[rates])
+async def need(ctx: Ctx, order: Order) -> int:
+    """Look first and then wait, so that the frames are the same in every language."""
+    found = ctx.rows(rates).get(order.zone)
+    return (found or ctx.rows(rates)[order.zone]).price
+
+
 @app.action(key="self")
 async def book(zone: str) -> str:
     raise AssertionError("no trace asks for the provider")

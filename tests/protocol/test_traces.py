@@ -15,7 +15,7 @@ from tests.protocol.traces import Trace, app, traces
 from tests.wire import serve
 
 TRACES = traces()
-# What DDIR has at the pin of every trace. There is no receipt.
+# What DDIR has at the pin of a trace. There is no receipt, and the trace of a missing row has no rate.
 PINNED = {("rows", ("app.rates", "West")): (0, '{"price":4}')}
 
 
@@ -52,8 +52,9 @@ def test_the_worker_sends_the_frames_of_the_trace(name):
 def test_the_runtime_gives_the_answers_of_the_trace(name):
     _, (_, pin), *exchange = TRACES[name]
     relay = Relay(app, pin.invoke, epoch=pin.assignment.epoch)
+    pinned = {} if name == "missing row" else PINNED
     relay.db.peek.side_effect = lambda index, _, key: (
-        [Update(key, PINNED[index, key])] if (index, key) in PINNED else []
+        [Update(key, pinned[index, key])] if (index, key) in pinned else []
     )
 
     async def run():

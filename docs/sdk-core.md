@@ -216,7 +216,7 @@ The [contracts](contracts.md#values) define the one text of each value. The host
 - **Integers have 64 bits.** A language whose numbers are doubles needs another type for them.
 - **Text length counts code points**, and object keys sort by code point. That is the order of UTF-8 bytes and not of UTF-16.
 - **A schema is structural.** It has no patterns, no multiples, no bounds on numbers or decimals and no optional fields. The host enforces the first three and always writes every field. A union does not say which option matched.
-- **Absence has a meaning.** After a `read`, a `Resume` without a `value` is a missing row, and the text `null` is a value. Absent and zero usage differ. Keep the presence of each optional field and oneof.
+- **Absence has a meaning.** After a `read`, a `Resume` without a `value` is a missing row, and the text `null` is a value. A `read` with `required` never resumes without a value. The core ends the call as `missing` and unwinds the host as it does for any wait. Absent and zero usage differ. Keep the presence of each optional field and oneof.
 
 | Limit | Value | Who enforces it |
 | --- | --- | --- |

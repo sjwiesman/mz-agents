@@ -54,8 +54,8 @@ export function shipping(log: string) {
   return definition
     .bindings()
     .bind(quote, async (ctx, order) => {
-      const rate = await ctx.rows(rates).get(order.zone);
-      if (!rate) throw new Error("the zone has no rate");
+      // An order in a zone without a rate waits until there is one.
+      const rate = await ctx.rows(rates).getOrWait(order.zone);
       return rate.price * order.boxes;
     })
     .bind(ship, async (ctx, order) => {

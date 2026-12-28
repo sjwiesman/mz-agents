@@ -3,7 +3,8 @@
 //     node sdk-typescript/build/examples/traces.js ARTIFACT WS_URL
 //
 // It serves two artifacts. examples/workflows/pricing/app.py builds the live one, and
-// tests/protocol/traces.py builds the recorded one, which also declares a workflow with an action.
+// tests/protocol/traces.py builds the recorded one, which also declares a
+// workflow that needs a row and one with an action.
 import { readFile } from "node:fs/promises";
 import { action, application, compute, serve, t, view, workflow } from "../src/index.js";
 import { main } from "./cli.js";
@@ -21,8 +22,11 @@ const total = workflow("total", { over: orders, output: t.integer, calls: [price
 const book = action("book", { target: t.text, receipt: t.text, key: "self", timeoutMs: 10_000 });
 const ship = workflow("ship", { over: orders, output: t.text, commits: [book] });
 
+// It looks first and then waits, so that the frames are the same in every language.
+const need = workflow("need", { over: orders, output: t.integer, reads: [rates] });
+
 export const live = application("traces", total);
-export const recorded = application("traces", total, ship);
+export const recorded = application("traces", total, need, ship);
 
 /** Bind the code that both applications share. */
 function bindTotal(definition: typeof live) {
@@ -43,6 +47,10 @@ export function applicationFor(artifact: Buffer) {
   if (artifact.equals(live.build().artifact)) return bindTotal(live);
   if (artifact.equals(recorded.build().artifact)) {
     return bindTotal(recorded)
+      .bind(need, async (ctx, order) => {
+        const found = await ctx.rows(rates).get(order.zone);
+        return (found ?? (await ctx.rows(rates).getOrWait(order.zone))).price;
+      })
       .bind(ship, (ctx, order) => ctx.commit(book, order.zone))
       .bind(book, {
         apply: () => {
