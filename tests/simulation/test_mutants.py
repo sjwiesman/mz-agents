@@ -22,7 +22,7 @@ from mz_workflows_runtime.providers import request, silence
 from mz_workflows_runtime.registration import registration
 
 from .clock import execute
-from .generate import FAMILIES, PATHS, explore, healthy_control, order, price, stock
+from .generate import FAMILIES, PATHS, explore, healthy_control, order, price, request as ask, stock
 from .keys import MARK
 from .run import Result, World, run
 from .schedule import Edit, Fault, Mood, Schedule, Switch, Worker
@@ -148,6 +148,18 @@ def renamed(change: Callable[[str], str]):
 
     def broken(epoch, changes):
         return [(*row[:2], change(row[2]), *row[3:]) for row in MIRROR(epoch, changes)]
+
+    return patch.object(engine, "mirror_rows", broken)
+
+
+def another(old: str, new: str):
+    """Publish another answer for one row."""
+
+    def broken(epoch, changes):
+        return [
+            (*row[:4], new, *row[5:]) if row[:3] == ("live", "fulfil", "x") and row[4] == old else row
+            for row in MIRROR(epoch, changes)
+        ]
 
     return patch.object(engine, "mirror_rows", broken)
 
@@ -293,6 +305,16 @@ FORBIDDEN = replace(
     edits=tuple(
         Edit(0, "app.tickets", f"t{i}", {"key": f"a{end}", "units": 1}) for i, end in enumerate((MARK, "\ufffd"))
     ),
+)
+
+# Three requests for two seats, and one of them asks for something else than its worker wrote.
+ASKED = "batch.facts.end.final.rules.rules.take.units.constant replaced 1"
+CONTEST = Schedule((ask("x"), ask("y"), ask("z")), faults=(Fault(0, "send", 1, "corrupt", field=ASKED),))
+USED = '(used_close | map((a, n) -> (("used", a), n)))\n'
+# The first answer is wrong because of a fault, and the second is not.
+AGAIN = Schedule(
+    (price(3), order("x", "price"), order("x", "price", 2, at=500)),
+    faults=(Fault(0, "send", 1, "corrupt", field="batch.facts.fetch.key replaced 1"),),
 )
 
 MUTANTS = {
@@ -503,6 +525,25 @@ MUTANTS = {
         patch.object(engine.Engine, "close", hurry), SWAP, "clean leave"
     ),
     "read only while there is nothing to write": Mutant(politeness(), NARROW, "connected"),
+    "lose a charge": Mutant(
+        program((USED, '(used_close | filter((_, n) -> (n, 2) lt) | map((a, n) -> (("used", a), n)))\n')),
+        replace(CONTEST, faults=()),
+        "balanced",
+    ),
+    "charge twice beside a changed request": Mutant(
+        program((USED, '(used_close | map((a, n) -> (("used", a), (n, n) add)))\n')), CONTEST, "balanced"
+    ),
+    "grant one more than there is": Mutant(
+        program(
+            (
+                "opening + seen::shift | sum | filter((_, n) -> (n, 0) gt)",
+                "opening + seen::shift | sum | filter((_, n) -> (n, 1) gt)",
+            )
+        ),
+        CONTEST,
+        "explained",
+    ),
+    "change a clean answer after a fault": Mutant(another('"6"', '"7"'), AGAIN, "same end"),
     "publish two keys as one": Mutant(renamed(lambda key: unicodedata.normalize("NFC", key)), ALIKE, "published"),
     "replace the NUL of a key": Mutant(replacing(), FORBIDDEN, "published", 60_000),
     "keep the slot of a leaving worker": Mutant(

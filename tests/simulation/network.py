@@ -9,7 +9,7 @@ runtime sees the same closed connection in both cases. A supervisor starts eithe
 """
 
 import asyncio
-from collections import deque
+from collections import defaultdict, deque
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -24,12 +24,13 @@ from mz_workflows import App
 from mz_workflows.sdk.process import Process, Seat, Tasks
 from mz_workflows.sdk.worker import _work
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
-from mz_workflows_contracts.protocol.session import SUBPROTOCOL
+from mz_workflows_contracts.protocol.session import LEAVE, SUBPROTOCOL
 from mz_workflows_host import host_pb2 as host
 from mz_workflows_runtime.journal import Connected
 
 from .clock import Jitter, now, sleep
-from .corrupt import corrupt
+from .corrupt import choices, corrupt
+from .proposals import Frame
 from .schedule import Fault, Schedule, Worker
 
 # The worker for which the current code runs.
@@ -213,9 +214,14 @@ class Network:
         # The workers that were asked to leave, had no fault of their own and still lost something.
         self.rude: list[str] = []
         self.calm = False
-        # A frame may never arrive, or be rejected before it contributes any facts.
+        # Each lane of the listener, by the number that the listener gave it.
+        self.chairs: dict[int, Chair] = {}
+        # The frames that a fault changed. Each says how far it got.
+        self.altered: list[Frame] = []
+        self.fired: set[tuple[int, Fault]] = set()
+        # What each worker wanted to write, over all its lives.
+        self.sent: defaultdict[int, list[bytes]] = defaultdict(list)
         self.points: list[tuple[int, str, int]] = []
-        self.changed: set[bytes] = set()
         self.forged: set[tuple[str, str]] = set()
 
     @asynccontextmanager
@@ -237,7 +243,10 @@ class Network:
             await wire.client.close()
 
     def connected(self, worker: int, process: int) -> Connected:
-        self.homes[worker] = LIFE.get().number
+        # Lanes open in one order on both sides.
+        life = LIFE.get()
+        self.homes[worker] = life.number
+        self.chairs[worker] = life.opened.popleft()
         return Connected(worker, process)
 
     async def _accept(self, handler, life: "Life", wire: Wire):
@@ -320,6 +329,14 @@ class Life(Process):
         self.dead = asyncio.Event()
         # Whether a fault hit the process.
         self.hurt = False
+        # The lanes of which the runtime has not heard yet.
+        self.opened: deque[Chair] = deque()
+
+    def open(self, seat: Seat, hello: bytes, goodbye: bytes):
+        super().open(seat, hello, goodbye)
+        if seat.number:
+            assert isinstance(seat, Chair)
+            self.opened.append(seat)
 
     async def employ(self, seat: Seat):
         assert isinstance(seat, Chair)
@@ -384,18 +401,34 @@ class Chair(Seat):
         super().__init__(life, initial)
         self.life, self.peer = life, peer
         self.dead = False
+        # What it wrote and the runtime has not read.
+        self.written: deque[Frame] = deque()
 
     async def open(self, hello: bytes, goodbye: bytes):
         first, *others = await self.peer.send(hello)
-        await super().open(first, goodbye)
+        self.written.append(first)
+        await super().open(first.data, goodbye)
         for frame in others:
-            await super().send(frame)
+            await self._write(frame)
         self.peer.follow()
 
     async def send(self, message: bytes, /):
         for frame in await self.peer.send(message):
-            await super().send(frame)
+            await self._write(frame)
         self.peer.follow()
+
+    async def _write(self, frame: Frame):
+        self.written.append(frame)
+        await super().send(frame.data)
+
+    def heard(self, data: bytes) -> Frame | None:
+        """Which message the runtime has read. The process itself says goodbye."""
+        if data == LEAVE:
+            return None
+        frame = self.written.popleft()
+        assert frame.data == data, "the simulator took one lane for another"
+        frame.outcome = "ignored"
+        return frame
 
     async def recv(self) -> bytes:
         data = await super().recv()
@@ -418,7 +451,7 @@ class Peer:
         # Whether a fault hit it in this place.
         self.hurt = False
         self.counts: dict[str, int] = {}
-        self.sent: list[bytes] = []
+        self.sent = self.network.sent[number]
 
     async def leave(self):
         """Go for good at the time of the schedule. Nobody starts it again."""
@@ -477,7 +510,8 @@ class Peer:
         n = self.counts[event] = self.counts.get(event, 0) + 1
         if not self.network.calm:
             self.network.points.append((self.number, event, n))
-        due = [] if self.network.calm else [f for f in self.faults if (f.event, f.nth) == (event, n)]
+        due = [] if self.network.calm else [f for f in self.faults if (f.event, f.nth) == (event, n) and not f.field]
+        self.network.fired.update((self.number, fault) for fault in due)
         for fault in due:
             self.act(fault)
             if fault.action == "kill":
@@ -489,7 +523,18 @@ class Peer:
             await wire.client.thaw()
         return due
 
-    async def send(self, data: bytes) -> list[bytes]:
+    def named(self, data: bytes) -> list[Fault]:
+        """The faults that name a change, once this is the nth message that allows it."""
+        wanted = [] if self.network.calm else [fault for fault in self.faults if fault.field]
+        found = []
+        possible = choices(data) if wanted else {}
+        for field in {fault.field for fault in wanted} & possible.keys():
+            n = self.counts[field] = self.counts.get(field, 0) + 1
+            found += [replace(f, ms=possible[field]) for f in wanted if (f.field, f.nth) == (field, n)]
+            self.network.fired.update((self.number, f) for f in wanted if (f.field, f.nth) == (field, n))
+        return found
+
+    async def send(self, data: bytes) -> list[Frame]:
         if self.network.schedule.workload == "keys":
             from .keys import old_worker
 
@@ -501,9 +546,10 @@ class Peer:
             self.network.reached("a worker sent a multi-piece frame")
         if len(data) > 1 << 20:
             self.network.reached("a worker exceeded its initial credit")
-        frames = [data]
+        frames, label = [data], ""
         due = await self.strike("send")
-        for fault in due:
+        self.sent.append(data)
+        for fault in [*due, *self.named(data)]:
             match fault.action:
                 case "garbage":
                     frames = [b"\xff\xff\xff\xff"]
@@ -512,18 +558,28 @@ class Peer:
                 case "truncate":
                     frames = [data[: len(data) // 2]]
                 case "corrupt":
-                    frames = [corrupt(data, fault.ms)]
+                    changed, label = corrupt(data, fault.ms)
+                    frames = [changed]
                 case "repeat":
                     frames = [data, data]
-                case "previous" if self.sent:
-                    frames = [self.sent[-1], data]
-        if frames != [data]:
-            self.network.reached("altered a frame")
-            if any(f.action == "corrupt" for f in due):
-                self.network.changed.update(frame for frame in frames if frame != data)
-                if pb.Frame.FromString(data).HasField("hello") and len(frames) == 1:
-                    hello = pb.Frame.FromString(frames[0]).hello
-                    if hello.code and hello.code != str(self.worker.code):
-                        self.network.forged.add((hello.manifest, hello.code))
-        self.sent.append(data)
-        return frames
+                case "previous" if len(self.sent) > 1:
+                    frames = [self.sent[-2], data]
+                case _:
+                    continue
+            label = label if fault.action == "corrupt" else fault.action
+            if frames == [data]:
+                self.network.reached("a fault left the bytes alone")
+        if frames == [data]:
+            return [Frame(data, data, self.counts["send"])]
+        self.network.reached("altered a frame")
+        if label not in ("garbage", "empty", "truncate", "repeat", "previous"):
+            hello, sent = pb.Frame.FromString(frames[0]).hello, pb.Frame.FromString(data)
+            if sent.HasField("hello") and hello.code and hello.code != str(self.worker.code):
+                self.network.forged.add((hello.manifest, hello.code))
+        written = []
+        for i, frame in enumerate(frames):
+            # The good copy of a pair stays good. The other one is what the fault added.
+            extra = len(frames) == 1 or i == (1 if label == "repeat" else 0)
+            written.append(Frame(data, frame, self.counts["send"], label if extra else ""))
+        self.network.altered.extend(frame for frame in written if frame.change)
+        return written

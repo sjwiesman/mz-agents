@@ -34,6 +34,8 @@ class Fault:
     after ms. stall pauses one worker. freeze pauses all lanes on its connection for ms.
     The other actions change what is sent.
     corrupt changes one field of the message, and ms says which and how.
+
+    A corrupt fault can name the change instead, as corrupt.changes does. Then nth counts the messages that allow it.
     """
 
     worker: int
@@ -41,6 +43,7 @@ class Fault:
     nth: int
     action: str
     ms: int = 0
+    field: str = ""
 
 
 @dataclass(frozen=True)
@@ -126,7 +129,12 @@ class Schedule:
     publish_ms: int = 0
 
     def dump(self) -> str:
-        return json.dumps(asdict(self), indent=1)
+        raw = asdict(self)
+        # An unused field would give an old schedule another digest, and so another issue.
+        for fault in raw["faults"]:
+            if not fault["field"]:
+                del fault["field"]
+        return json.dumps(raw, indent=1)
 
     @classmethod
     def load(cls, text: str) -> "Schedule":

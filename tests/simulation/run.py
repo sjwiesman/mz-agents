@@ -16,6 +16,7 @@ always
   own fault      a job is given up for three losses that were its own, or for one of a process that it had alone
   retry delay    an evaluation waits out the pause after a loss, even when its inputs change
   connected      a process that reads keeps its connection, however slow that is
+  explained      the balances, grants and refusals follow from the proposals that the runtime accepted
   published      each commit has exactly the keys, amounts and operations of the ledger at its epoch
 once the faults stop
   progress       every row reaches an answer, a visible failure or an unknown outcome
@@ -52,6 +53,7 @@ from .clock import START, Jitter, direct, execute, now, sleep
 from .line import PROBES, Line
 from .materialize import Materialize
 from .network import Network
+from .proposals import PROBES as PROPOSALS, Frame, Proposals
 from .publication import Publication
 from .schedule import Schedule
 from .shop import THINGS, Call, Provider, expected, shop
@@ -114,6 +116,9 @@ SOMETIMES = frozenset(
         "a hold was promoted",
         "a key with NUL was refused",
         "similar keys had accounts of their own",
+        "a changed proposal took something else",
+        "an unchanged proposal followed a changed one",
+        "rejected a changed message",
     }
 )
 
@@ -130,6 +135,8 @@ class Result:
     events: list[dict[str, int]] = field(default_factory=list)
     points: list[tuple[int, str, int]] = field(default_factory=list)
     fingerprint: str = ""
+    # How far each changed message got, by the name of the change.
+    changes: Counter[tuple[str, str]] = field(default_factory=Counter)
     # Diagnostics travel back to the search process only for a failure.
     evidence: dict[str, Any] = field(default_factory=dict)
 
@@ -176,8 +183,6 @@ class World:
         # Whether the session ended because its work was over.
         self.ended = False
         self.used: Counter[str] = Counter()
-        self.untrusted: set[tuple[str, str]] = set()
-        self.altered: dict[tuple[int, int], tuple[str, str]] = {}
         self.seals: dict[tuple[str, str], str] = {}
         for fault in schedule.faults:
             self.reach(f"scheduled {fault.action} at {fault.event}")
@@ -185,20 +190,17 @@ class World:
         self.fingerprint = Fingerprint()
         self.line = Line(self.result.broke, self.reach)
         self.publication = Publication(self)
+        self.proposals = Proposals(self)
 
     def reach(self, what: str):
         self.result.reached[what] += 1
 
     def watch(self, event: object):
         """Note the situations in SOMETIMES that the dataflow is told about."""
-        if (isinstance(event, Completion) or (isinstance(event, Settlement) and event.fate == ANSWERED)) and (
-            owner := self.altered.pop(event.id, None)
-        ):
-            self.untrusted.add(owner)
-            self.reach("accepted an altered reply")
         match event:
             case Lost(id, fate) | Settlement(id, _, fate):
                 self.line.outcomes[tuple(id)] = fate
+                self.proposals.drop((id.slot, id.epoch))
             case Completion(id):
                 self.line.outcomes[tuple(id)] = ANSWERED
         match event:
@@ -254,12 +256,16 @@ class World:
         if not self.past or self.past[-1][1:] != now:
             self.past.append((self.db.oracle, *now))
 
+    def at(self, epoch: int) -> tuple[int, dict[str, dict[str, Any]], str]:
+        """The rows and the active build that a cut at this epoch shows."""
+        return next(past for past in reversed(self.past) if past[0] <= epoch)
+
     def judge(self):
         """Compare each new answer with the rows and the build at its epoch."""
         new, self.judged = self.db.versions[self.judged :], len(self.db.versions)
         for row in new:
             kind, workflow, key, epoch, encoded, *rest = row
-            _, tables, active = next(past for past in reversed(self.past) if past[0] <= epoch)
+            _, tables, active = self.at(epoch)
             if kind == "balances" and workflow == "used" and key.startswith("stock/"):
                 sku = key.removeprefix("stock/")
                 used = rest[-1] or 0
@@ -270,7 +276,9 @@ class World:
                         "in stock", f"{sku} went from {self.used[sku]} to {used} with {limit} at {epoch - START}"
                     )
                 self.used[sku] = used
-            if kind not in ("live", "bindings") or encoded is None or (workflow, key) in self.untrusted:
+            if kind not in ("live", "bindings") or encoded is None:
+                continue
+            if self.proposals.bound(row) if kind == "bindings" else self.proposals.changed((workflow, key), epoch):
                 continue
             code, value = self.code(active), json.loads(encoded)
             if kind == "live" and workflow == "wake":
@@ -336,10 +344,11 @@ class World:
         for key, value in bindings.items():
             if self.decided.setdefault(key, value) != value:
                 self.result.broke("stable", f"{key} was {self.decided[key]} and is {value}")
+        self.proposals.replay()
         winners = sum(str(value).startswith("won ") for value in bindings.values())
-        if winners > 2 or self.db.balance("used", "seats/all") != winners:
+        # A changed claim can take another number of seats, or other seats. The replay says what it should have.
+        if self.asked_alike() and (winners > 2 or self.db.balance("used", "seats/all") != winners):
             self.result.broke("balanced", f"{winners} bindings for {self.db.balance('used', 'seats/all')} of 2 seats")
-        self.rooms()
         if self.db.unknown():
             if self.db.outputs().get(("fulfil", "quote")):
                 self.reach("an independent quote was visible during doubt")
@@ -361,6 +370,13 @@ class World:
             if self.schedule.clerk and self.retried[cause] < RETRIES:
                 self.retried[cause] += 1
                 self.tasks.append(asyncio.create_task(self.retry(*owner)))
+
+    def asked_alike(self) -> bool:
+        """Whether every claim that is bound asked for what the application says."""
+        return not any(
+            kind == "bindings" and workflow == "claim" and self.proposals.bound(row)
+            for (kind, workflow, _), row in self.db.heads.items()
+        )
 
     async def clerk(self, operation: str):
         """A person finds out what became of a call that can no longer arrive, until their answer counts."""
@@ -464,10 +480,16 @@ class World:
             self.publication.end()
         self.result.events = [peer.counts for peer in sorted(self.network.peers, key=lambda peer: peer.number)]
         self.result.points = self.network.points
+        self.result.changes = Counter((frame.change, frame.outcome) for frame in self.network.altered)
+        if self.network.fired < {(f.worker, f) for f in self.schedule.faults if f.event not in ("at", "sent")}:
+            self.reach("a fault never fired")
         self.result.fingerprint = str(self.fingerprint)
         if self.result.broken:
             self.result.evidence = dict(
-                calls=[asdict(c) for c in self.provider.calls], history=self.db.log, versions=self.db.versions
+                calls=[asdict(c) for c in self.provider.calls],
+                history=self.db.log,
+                versions=self.db.versions,
+                proposals=self.proposals.reports,
             )
         for task in self.tasks + self.network.tasks:
             task.cancel()
@@ -489,13 +511,15 @@ class World:
 
         @asynccontextmanager
         async def followed(program: str, *args):
-            async with direct(program + PROBES, *args) as db:
+            async with direct(program + PROBES + PROPOSALS, *args) as db:
                 await self.line.follow(db)
+                await self.proposals.follow(db)
                 advance = db.advance
 
                 async def advanced(*args) -> int:
                     epoch = await advance(*args)
                     self.line.check(epoch)
+                    self.proposals.check(epoch)
                     return epoch
 
                 with patch.object(db, "advance", advanced):
@@ -503,18 +527,23 @@ class World:
 
         step, queue, admit, batches = Engine.step, Engine.queue, Engine.admit, runtime.output_batches
 
-        hear = Engine.hear
+        hear, receive, close = Engine.hear, Engine.receive, Engine.close
+        reading: Frame | None = None
+
+        async def received(engine: Engine, peer: int, data: bytes):
+            nonlocal reading
+            reading = self.network.chairs[peer].heard(data)
+            await receive(engine, peer, data)
+
+        async def closed(engine: Engine, cut: Cut, replies: list):
+            self.proposals.close(cut.time, replies)
+            await close(engine, cut, replies)
 
         async def heard(engine: Engine, worker: runtime.Worker, data: bytes):
-            # Rejected frames raise before a completion or settlement can count.
-            if data in self.network.changed:
+            assert reading is not None and reading.data == data
+            if reading.change:
                 self.reach("received an altered frame")
-                match worker.exchange:
-                    case runtime.Stream() as stream:
-                        self.altered[stream.job.id] = stream.job.owner
-                    case runtime.Call(id, runtime.Command() as command):
-                        self.altered[id] = command.owner
-            await hear(engine, worker, data)
+            await self.proposals.hear(worker, reading, lambda: hear(engine, worker, data))
 
         async def stepped(engine: Engine, entry: Any):
             self.watch(entry)
@@ -549,7 +578,9 @@ class World:
             ),
             patch.object(runtime, "output_batches", lambda *args: self.publication.follow(batches(*args))),
             patch.object(Engine, "__init__", watched),
-            patch.multiple(Engine, step=stepped, queue=queued, admit=admitted, hear=heard),
+            patch.multiple(
+                Engine, step=stepped, queue=queued, admit=admitted, hear=heard, receive=received, close=closed
+            ),
         ):
             async with listener.listen(
                 "sim", workers=self.schedule.slots, timeout=LEASE / 1000, drain=drain, journal=self.journal
@@ -643,7 +674,7 @@ class World:
         # A refused undo is about a hold that nobody wants any more. The row has its answer all the same.
         failed = {tuple(failure["owner"]) for failure in self.db.failures() if failure["kind"] != "refused"}
         for key, right in expected(tables, self.schedule.moods, code, self.provider.told).items():
-            if f"fulfil:{key}" in blocked or ("fulfil", key) in self.untrusted:
+            if f"fulfil:{key}" in blocked or self.proposals.changed(("fulfil", key)):
                 continue
             actual, stuck = answers.get(("fulfil", key)), ("fulfil", key) in failed
             if (actual is None) != stuck:
@@ -671,11 +702,11 @@ class World:
         requests = tables.get("app.requests", {})
         won = [key for (_, key), value in self.db.outputs("bindings").items() if value.startswith("won")]
         able = [key for key in requests if ("claim", key) not in failed]
-        if len(won) > 2 or len(won) < min(2, len(able)):
+        if self.asked_alike() and (len(won) > 2 or len(won) < min(2, len(able))):
             broke("same end", f"{won} won one of 2 seats")
         for workflow, table in (("travel", "app.trips"), ("claim", "app.requests")):
             for key in tables.get(table, {}):
-                if (workflow, key) in self.untrusted:
+                if self.proposals.changed((workflow, key)):
                     continue
                 stuck = (workflow, key) in failed
                 if (workflow, key) not in {**answers, **self.db.outputs("bindings")} and not stuck:
@@ -714,20 +745,11 @@ class World:
         return json.loads(ends[-1]["target"]) != {"order": key, "sku": order["sku"], "units": order["units"]}
 
     def rooms(self) -> dict[str, dict]:
-        """Each local grant and its balance must become visible in one transaction."""
+        """What each local grant is for, by its order. The replay compares the rules of a grant with its balance."""
         rooms = {}
         for row in self.db.log:
             if row["action"] == "room" and row["status"] == "result":
                 rooms[row["subkey"]] = json.loads(row["target"]) if row["target"] else {}
-        totals: Counter[str] = Counter()
-        for room in rooms.values():
-            if room:
-                totals[room["sku"]] += room["units"]
-        for sku in sorted(self.used.keys() | totals.keys()):
-            if self.used[sku] != totals[sku]:
-                self.result.broke(
-                    "balanced", f"stock of {sku} is {self.used[sku]} and the grants add up to {totals[sku]}"
-                )
         return rooms
 
     def holds(self, blocked: set[str]):
@@ -746,7 +768,7 @@ class World:
                     shelves[call.key] = (call.sku, call.units)
         for key in sorted(orders.keys() | shelves.keys() | rooms.keys()):
             owner = ("fulfil", key)
-            if f"fulfil:{key}" in blocked or owner in self.untrusted:
+            if f"fulfil:{key}" in blocked or self.proposals.changed(owner):
                 continue
             order = orders.get(key)
             shelf = shelves.get(key)

@@ -4,7 +4,9 @@ from collections.abc import Iterator
 from dataclasses import replace
 from random import Random
 
-from .run import run
+from .clock import execute
+from .corrupt import choices
+from .run import World, run
 from .schedule import FRAME, Edit, Fault, Mood, Schedule, Switch, Worker
 
 
@@ -47,8 +49,32 @@ PATHS = {
 }
 
 
+def written(plan: Schedule) -> list[bytes]:
+    """Every message of the first worker."""
+
+    async def main():
+        world = World(plan, None)
+        await world.run()
+        return world.network.sent[0]
+
+    return execute(main)
+
+
+def enumerate_changes(plain: Schedule, seen: set[str]) -> Iterator[Schedule]:
+    """Change each field of each kind of message in every way, once in all paths and again in a later message."""
+    count: dict[str, int] = {}
+    for data in written(plain):
+        for field in choices(data):
+            count[field] = count.get(field, 0) + 1
+    for field, n in count.items():
+        for nth in sorted({1, n} if field not in seen else {n}):
+            yield replace(plain, faults=(Fault(0, "send", nth, "corrupt", field=field),))
+    seen.update(count)
+
+
 def enumerate_faults(workers: int = 1) -> Iterator[Schedule]:
     """Strike once, at every event of every path, in every way."""
+    seen: set[str] = set()
     for path, edits in PATHS.items():
         plain = Schedule(edits, tuple(Worker() for _ in range(workers)), slots=workers, note=path)
         yield plain
@@ -62,8 +88,7 @@ def enumerate_faults(workers: int = 1) -> Iterator[Schedule]:
                 if event == "send":
                     for action in FRAME[:-1]:
                         yield replace(plain, faults=(Fault(0, event, nth, action),))
-                    for choice in range(8):
-                        yield replace(plain, faults=(Fault(0, event, nth, "corrupt", choice),))
+        yield from enumerate_changes(plain, seen)
         for at in (150, 250, 299, 301):
             yield replace(plain, faults=(Fault(0, "at", at, "kill"),))
             yield replace(plain, faults=(Fault(0, "at", at, "cut", 200),))
@@ -348,6 +373,7 @@ FAMILIES = (
     "timers",
     "isolation",
     "keys",
+    "proposals",
 )
 
 
@@ -416,10 +442,86 @@ def isolation(seed: int) -> Schedule:
     )
 
 
+# Changes that leave a message valid, so that the runtime has to work with what they say.
+RULES = [
+    f"batch.facts.{site}.{change}"
+    for site in ("end.final.rules", "declare.rules")
+    for change in (
+        "rules doubled",
+        "rules shortened",
+        "rules.take cleared",
+        "rules.take.key cleared",
+        "rules.take.key replaced 1",
+        "rules.take.key replaced 2",
+        "rules.take.key replaced 4",
+        "rules.take.units cleared",
+        "rules.take.units.constant replaced 0",
+        "rules.take.units.constant replaced 1",
+        "rules.take.units.constant replaced 2",
+    )
+] + [f"batch.facts.end.final.{name} replaced {n}" for name in ("result", "otherwise") for n in (0, 1)]
+# Changes of what a price was computed from. Nothing in the rows tells the runtime to compute it again.
+READS = ["batch.facts.fetch.key cleared", *(f"batch.facts.fetch.key replaced {n}" for n in range(5))]
+# Changes that the runtime has to refuse, with everything else that the job said.
+WRONG = ["assignment cleared", "batch.first replaced 1", "batch.facts doubled", "finish.count replaced 1"]
+
+
+def proposals(seed: int) -> Schedule:
+    """Let requests compete while faults change what some of them ask for, and let their owners try again."""
+    rng = Random(f"proposals {seed}")
+    edits = [price(3), order("quote", "price", at=rng.randint(100, 300))]
+    edits += [stock(rng.randint(2, 5), sku) for sku in "ab"]
+    edits += [request(f"c{i}", rng.choice([0, 0, rng.randrange(400)])) for i in range(rng.randint(2, 5))]
+    for i in range(rng.randint(2, 4)):
+        key, at = f"h{i}", rng.choice([0, 0, rng.randrange(300)])
+        edits.append(order(key, "hold", rng.randint(1, 3), rng.choice("aab"), at))
+        for _ in range(rng.randint(0, 2)):
+            # A clean attempt after a changed one, for more, for less or for something else.
+            at += rng.randint(100, 600)
+            edits.append(order(key, "hold", rng.randint(1, 3), rng.choice("aab"), at))
+        if rng.random() < 0.3:
+            edits.append(Edit(at + rng.randint(50, 400), "app.orders", key))
+    for _ in range(rng.randint(0, 2)):
+        edits.append(stock(rng.randint(1, 6), rng.choice("ab"), rng.randrange(100, 900)))
+    # Several orders with one price, which changes. Then a worker computes it again for each of them.
+    edits += [order(f"p{i}", "price", at=rng.randrange(200)) for i in range(rng.randint(0, 3))]
+    edits += [price(rng.randint(1, 9), at=rng.randrange(300, 1200)) for _ in range(rng.randint(0, 2))]
+    workers = tuple(Worker(process=rng.randint(1, 2)) for _ in range(rng.randint(1, 3)))
+    faults = [
+        Fault(rng.randrange(len(workers)), "send", rng.randint(1, 3), "corrupt", field=rng.choice(RULES + READS))
+        for _ in range(rng.randint(1, 4))
+    ]
+    match rng.randrange(4):
+        case 0:
+            field = rng.choice(WRONG)
+            faults.append(Fault(rng.randrange(len(workers)), "send", rng.randint(1, 6), "corrupt", field=field))
+        case 1:
+            action = rng.choice(["repeat", "previous", "kill", "cut"])
+            faults.append(Fault(rng.randrange(len(workers)), "send", rng.randint(2, 12), action, 50))
+        case 2:
+            choice = rng.randrange(1000)
+            faults.append(Fault(rng.randrange(len(workers)), "send", rng.randint(2, 12), "corrupt", choice))
+    return Schedule(
+        tuple(sorted(edits, key=lambda edit: edit.at)),
+        workers,
+        tuple(faults),
+        slots=len(workers),
+        jitter=rng.randrange(1, 1 << 30),
+        tick=rng.choice([20, 100, 500]),
+        batch=rng.choice([1, 2, 128]),
+        publish_ms=rng.choice([0, 10]),
+        calm=max(2500, max(edit.at for edit in edits) + 1000),
+        workload="proposals",
+        note=f"proposals {seed}",
+    )
+
+
 def explore(seed: int, family: str | None = None) -> Schedule:
     family = family or FAMILIES[seed % len(FAMILIES)]
     if family == "isolation":
         return isolation(seed)
+    if family == "proposals":
+        return proposals(seed)
     rng = Random(f"{family} {seed}")
     edits = [price(3), order("quote", "price", at=rng.randint(120, 500))]
     moods: list[Mood] = []
