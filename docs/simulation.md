@@ -74,7 +74,7 @@ The [application](../tests/simulation/shop.py) has a path for each kind of reque
 
 **Published scheduler state.** The simulator reconstructs the [queues and assignments](introspection.md#worker-capacity-and-progress) from the writer’s batches. After every cut it checks queue membership, eligibility times, isolation flags, running jobs and active slots against its independent model.
 
-[Mutants](../tests/simulation/test_mutants.py) show that the properties can fail. Each one breaks the runtime in one way, such as sending a lost action again, and names the property that has to notice. The generated controls also perturb final values, retract bindings and change balances one at a time. Restoring the publication must restore a clean result.
+[Mutants](../tests/simulation/test_mutants.py) show that the properties can fail. Each one breaks the runtime in one way, such as sending a lost action again, and names the property that has to notice. Timing-sensitive cases also list the events the healthy run must reach in `requires`. For example, a stall during registration cannot test expiry of an evaluation lease. A missing event identifies a schedule that missed its target before the test injects the defect. The generated controls also perturb final values, retract bindings and change balances one at a time. Restoring the publication must restore a clean result.
 
 `SOMETIMES` in `run.py` lists what a search has to come across, such as a call that takes effect after the runtime has given up on it. `random --sometimes` fails if one of them never came up, because then the search proves little.
 

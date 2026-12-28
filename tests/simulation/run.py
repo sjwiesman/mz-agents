@@ -202,8 +202,10 @@ class World:
                     self.reach("a worker left " + ("without a job" if slot.epoch is None else "during a job"))
             case Lost(fate=None):
                 self.reach("a run was assigned to a worker that had left")
-            case Lost():
+            case Lost() as loss:
                 self.reach("a worker was lost during a run")
+                if loss.timed_out:
+                    self.reach("an evaluation lease expired")
             case Cut(rows=rows):
                 if self.left and any(channel == "rows" for channel, _ in rows):
                     self.reach("a worker left in the cut of a change")
@@ -375,6 +377,7 @@ class World:
 
     def answer(self, operation: str):
         if not self.provider.happened(operation):
+            self.reach("a person reported no effect")
             self.db.settle(operation, refusal=NEVER)
             return
         [call] = [call for call in self.provider.calls if call.operation == operation][:1]

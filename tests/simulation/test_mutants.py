@@ -148,6 +148,8 @@ class Mutant:
     breaks: str
     # A healthy runtime is done by then. The unit is a virtual millisecond.
     patience: int = 20_000
+    # Events the healthy control must reach for the defect to be observable.
+    requires: tuple[str, ...] = ()
 
 
 def once(path: str, *faults: Fault, **changes) -> Schedule:
@@ -158,16 +160,18 @@ ACTED = Fault(0, "acted", 1, "kill")
 FIRST_REPLY = Fault(0, "send", 2, "kill")
 POISON = Schedule((price(-2), order("x", "price")), clerk=0)
 UNDO = Schedule(PATHS["hold"], moods=(Mood("undo reserve", "x", "refuse"),))
-# The first letter is lost. A person sees that, and writes it down just after the next one has left.
+# The first letter is lost. Check for the retry every 5 ms after its one-second pause.
+# The slow link keeps the repeat in transit when the person reports no effect.
 HASTY = Schedule(
     PATHS["mail"][:1],
     workers=(Worker(), Worker()),
     slots=2,
     moods=(Mood("mail", "x", "hang", 1),),
     jitter=0,
-    clerk=1006,
+    clerk=1010,
     calm=3000,
-    tick=20,
+    tick=5,
+    rate=10,
 )
 
 # That letter arrives, but nobody hears of it. The person sees it on the next day and takes the note back.
@@ -196,8 +200,8 @@ CROWD = Schedule(
     tick=20,
 )
 
-# The first worker is asked to leave during its job, and the second one stays.
-SWAP = replace(CROWD, workers=(Worker(until=25), Worker()))
+# Keep the first job in flight across the request to leave. The second worker stays.
+SWAP = replace(CROWD, workers=(Worker(until=37), Worker()), rate=10)
 
 # Two processes with two workers each, which get their slots in this order. One order comes while another runs, and
 # then two come at once.
@@ -313,7 +317,10 @@ MUTANTS = {
         patch.object(engine, "request", anew), once("mail", ACTED, clerk=0), "one effect"
     ),
     "believe a person while a repeat is out": Mutant(
-        program((" * !under_way(op, _) |-", " |-")), HASTY, "no silent call"
+        program((" * !under_way(op, _) |-", " |-")),
+        HASTY,
+        "no silent call",
+        requires=("a person reported no effect", "an idempotent action went out again"),
     ),
     "count an answer that a person took back": Mutant(
         program(
@@ -325,14 +332,18 @@ MUTANTS = {
         ),
         REGRET,
         "no silent call",
+        requires=("a person took an answer back",),
     ),
     "hide a hold that cannot be undone": Mutant(
         program((" + undo_failures + stuck_failures | min", " + stuck_failures | min")), UNDO, "balanced"
     ),
     "wait forever for a silent worker": Mutant(
         program(('output "overdue" = leases_now |', 'output "overdue" = leases_now | filter((_, _) -> (0, 1) eq) |')),
-        once("price", Fault(0, "send", 2, "stall", 10_000_000), workers=(Worker(), Worker())),
+        # Worker zero gets the only slot before its replacement arrives. Its second send
+        # is a job reply. A rejected worker would stall on a second hello instead.
+        once("price", Fault(0, "send", 2, "stall", 10_000_000), workers=(Worker(), Worker(at=100))),
         "progress",
+        requires=("an evaluation lease expired",),
     ),
     "keep the answers of the last build": Mutant(
         program(("driver_reads + code_reads +", "driver_reads +")), upgrade("price", 200), "same end"
@@ -468,7 +479,7 @@ MUTANTS = {
         "own fault",
     ),
     "close on a leaving worker before its job ends": Mutant(
-        patch.object(engine.Engine, "close", hurry), SWAP, "clean leave"
+        patch.object(engine.Engine, "close", hurry), SWAP, "clean leave", requires=("a worker left during a job",)
     ),
     "read only while there is nothing to write": Mutant(politeness(), NARROW, "connected"),
     "keep the slot of a leaving worker": Mutant(
@@ -481,7 +492,10 @@ MUTANTS = {
 def test_a_defect_breaks_a_property(name):
     mutant = MUTANTS[name]
     with patch("tests.simulation.run.PATIENCE", mutant.patience):
-        assert not run(mutant.schedule).broken
+        control = run(mutant.schedule)
+        assert not control.broken, control.broken
+        missing = set(mutant.requires) - control.reached.keys()
+        assert not missing, (name, missing, control.reached)
     with mutant.defect, patch("tests.simulation.run.PATIENCE", mutant.patience):
         assert mutant.breaks in run(mutant.schedule).properties
 
