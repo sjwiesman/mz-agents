@@ -43,6 +43,7 @@ def prepare(conn: psycopg.Connection):
     conn.execute("CREATE SCHEMA mw")
     conn.execute("SET search_path=mw")
     _script(conn, "bridge.sql")
+    _script(conn, "introspection.sql")
 
 
 def install(conn: psycopg.Connection, artifact: bytes):

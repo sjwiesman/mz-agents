@@ -17,12 +17,14 @@ async def connect(url: str) -> AsyncConnection:
         raise
 
 
-async def _insert(db: AsyncConnection, table: str, rows: Iterable[tuple]) -> int:
+async def insert_rows(db: AsyncConnection, table: str, rows: Iterable[tuple], *, schema: str | None = None) -> int:
     """Bind payloads outside the SQL text inside the caller's transaction."""
     count = 0
     for batch in batched(rows, 512, strict=False):
         group = sql.SQL("({})").format(sql.SQL(",").join(sql.Placeholder() for _ in batch[0]))
-        statement = sql.SQL("INSERT INTO {} VALUES ").format(sql.Identifier(table))
+        statement = sql.SQL("INSERT INTO {} VALUES ").format(
+            sql.Identifier(schema, table) if schema else sql.Identifier(table)
+        )
         await db.execute(statement + sql.SQL(",").join([group] * len(batch)), [v for row in batch for v in row])
         count += len(batch)
     return count
@@ -30,4 +32,4 @@ async def _insert(db: AsyncConnection, table: str, rows: Iterable[tuple]) -> int
 
 async def append(db: AsyncConnection, table: str, rows: Iterable[tuple]) -> int:
     async with db.transaction():
-        return await _insert(db, table, rows)
+        return await insert_rows(db, table, rows)

@@ -342,6 +342,9 @@ struct AssignmentId = { slot: int, epoch: Epoch };
 --   bindings, releases         permanent decisions and review alternatives
 --   balances, history          limits, use and operation records
 --   allocations                local results due to enter the next epoch
+--   evaluation_queue, service_queue   eligible jobs left after matching
+--   evaluation_starts, service_starts   queue age and job at assignment
+--   isolation, lease_starts, evaluation_ends   capacity and attempt outcomes
 --   overdue                    workers that take too long
 --   failures                   what the engine has given up on
 --   invalid                    replies that contradict themselves

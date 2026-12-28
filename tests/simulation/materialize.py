@@ -40,6 +40,7 @@ LOG = (
 class Materialize:
     def __init__(self, artifact: bytes, live: Iterable[tuple[str, str]], jitter: Jitter, schedule: Schedule):
         self.live, self.jitter = tuple(live), jitter
+        self.activation = 0
         self.active = application_id(artifact)
         # Every build that somebody has deployed, by its fingerprint.
         self.builds = {self.active: artifact}
@@ -54,6 +55,7 @@ class Materialize:
         # The newest version of each key, as in mirror_heads.
         self.heads: dict[tuple[str, str, str], tuple] = {}
         self.versions: list[tuple] = []
+        self.sample = 0
         self.oracle = START
         self.changes: list[tuple[int, int, Event]] = []
         self.seen: Counter[Event] = Counter()
@@ -107,7 +109,7 @@ class Materialize:
                     yield "labels", source, key, payload, row["outcome"], None, None
         for fingerprint, artifact in self.builds.items():
             yield "builds", fingerprint, "", b64encode(artifact).decode(), None, None, None
-        yield "active", self.active, "", "", None, None, None
+        yield "active", self.active, "", "", None, self.activation, None
         for workflow, key in self.retries:
             yield "retries", workflow, key, "", None, None, None
         unknown = self.unknown()
@@ -188,13 +190,17 @@ class Materialize:
         return fingerprint
 
     def activate(self, fingerprint: str):
+        self.activation += 1
         self.active = fingerprint
         self.commit()
 
     # What the runtime reads and writes
 
-    async def insert(self, db: Any, rows: list[tuple], history: list[tuple]):
+    async def insert(self, db: Any, rows: list[tuple], history: list[tuple], diagnostics: dict[str, list[tuple]]):
         await sleep(self.schedule.publish_ms + self.jitter.ms("insert", 1, 20))
+        [(_, sample, received, published, activation)] = diagnostics["samples"]
+        assert sample == self.sample + 1 and published <= received and activation <= self.activation
+        self.sample = sample
         # Text in PostgreSQL has no NUL, and one bad jsonb value makes a whole view fail.
         assert not any(isinstance(value, str) and "\0" in value for row in rows + history for value in row)
         for row in rows:

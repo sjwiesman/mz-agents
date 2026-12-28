@@ -45,7 +45,7 @@ FROM settlements JOIN unknown_outcomes USING (operation)
 UNION ALL
 SELECT 'builds', fingerprint, '', encode(artifact, 'base64'), NULL, NULL::bigint, NULL::bigint FROM deployment
 UNION ALL
-SELECT 'active', fingerprint, '', '', NULL, NULL::bigint, NULL::bigint FROM installed
+SELECT 'active', fingerprint, '', '', NULL, n, NULL::bigint FROM activation
 UNION ALL
 SELECT 'retries', workflow, row_key, '', NULL, NULL::bigint, NULL::bigint FROM retries
 UNION ALL

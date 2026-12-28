@@ -96,8 +96,13 @@ def test_a_deploy_under_load_loses_nothing_and_repeats_nothing():
             async with serving(two, demo.address, 2):
                 await ready(demo, two.fingerprint, 2)
                 # There, back again, and there.
-                for app in (two, one, two):
+                for ordinal, app in enumerate((two, one, two), 1):
                     activate(demo.db, app.fingerprint)
+                    await until(
+                        demo,
+                        "SELECT activation_n, fingerprint FROM mw_introspection.capacity",
+                        [(ordinal, app.fingerprint)],
+                    )
                     await asyncio.sleep(2)
                 busy = False
                 await load
@@ -200,6 +205,12 @@ def test_a_worker_that_leaves_ends_its_action_and_makes_room():
             await acting.wait()
             stop.set()
             await ready(demo, app.fingerprint, 0)
+            assert demo.rows("SELECT admitted, busy FROM mw_introspection.capacity") == [(0, 0)]
+            assert demo.rows("""
+                SELECT s.draining_at IS NOT NULL, a.handler, a.driver_key
+                FROM mw_introspection.slots s JOIN mw_introspection.running USING (session, slot)
+                JOIN mw_introspection.service_attempts a USING (session, slot, assigned_at)
+            """) == [(True, "ship", "B")]
             async with serving(app, demo.address):
                 await ready(demo, app.fingerprint)
                 assert not old.done()

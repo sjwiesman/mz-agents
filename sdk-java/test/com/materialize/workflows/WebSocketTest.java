@@ -97,16 +97,29 @@ final class WebSocketTest {
                 });
     }
 
+    // Dropping the TCP connection immediately can deliver a transport error before the JDK
+    // dispatches the frame. The client closes its socket after checking the expected event.
+    private static Peer awaitClose(Peer peer) {
+        return (in, out) -> {
+            peer.run(in, out);
+            equal(CLOSE, in.readUnsignedByte() & 0xf);
+        };
+    }
+
     private static void closes() throws Exception {
-        connected((_, seen) -> seen.next("normal: the connection closed with code 1000"), (_, out) -> close(out, 1000));
-        connected((_, seen) -> seen.next("failed: the connection closed with code 1008"), (_, out) -> close(out, 1008));
+        connected(
+                (_, seen) -> seen.next("normal: the connection closed with code 1000"),
+                awaitClose((_, out) -> close(out, 1000)));
+        connected(
+                (_, seen) -> seen.next("failed: the connection closed with code 1008"),
+                awaitClose((_, out) -> close(out, 1008)));
         connected((_, seen) -> seen.next("failed: the connection was lost"), (_, _) -> {});
     }
 
     private static void errors() throws Exception {
         connected(
                 (_, seen) -> seen.next("failed: expected a binary message"),
-                (_, out) -> frame(out, FINAL | TEXT, "hello".getBytes(StandardCharsets.UTF_8)));
+                awaitClose((_, out) -> frame(out, FINAL | TEXT, "hello".getBytes(StandardCharsets.UTF_8))));
         int port;
         try (var unused = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             port = unused.getLocalPort();

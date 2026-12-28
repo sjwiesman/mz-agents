@@ -156,7 +156,9 @@ def test_exact_completion():
             worker.epoch = worker.exchange = None
             await engine.dispatch(epoch, {"service": [Update((1, epoch), "r")]})
             await engine.dispatch(epoch + 1, {disposition: [Update((1, epoch))]})
-            assert engine.replies.waiting[-1].event == Settlement(AssignmentId(1, epoch))
+            assert engine.replies.waiting[-1].event == Settlement(
+                AssignmentId(1, epoch), disposition={"skip": "skipped", "transfer": "transferred"}[disposition]
+            )
         # The answer to a call that is overdue no longer counts. One that is already in line does.
         worker.epoch = None
         await engine.dispatch(9, {"service": [Update((1, 9), "r")]})

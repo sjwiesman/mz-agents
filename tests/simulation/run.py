@@ -25,6 +25,7 @@ once the faults stop
   same end       answers equal those of the final rows, whatever happened on the way
   no silent call every effect is in the history, or an unknown outcome says that it may exist
   balanced       the balance equals what the provider holds
+  introspection  published queues, occupied slots and active workers match the scheduler after each cut
   capacity       replaying booking starts and settlements never overdraws the limit
   no leaks       no job is open, and every healthy worker has a slot
   clean leave    a worker that is asked to leave ends its job first and then goes
@@ -226,8 +227,10 @@ class World:
                     self.reach("a worker left " + ("without a job" if slot.epoch is None else "during a job"))
             case Lost(fate=None):
                 self.reach("a run was assigned to a worker that had left")
-            case Lost():
+            case Lost() as loss:
                 self.reach("a worker was lost during a run")
+                if loss.timed_out:
+                    self.reach("an evaluation lease expired")
             case Cut(rows=rows):
                 if self.left and any(channel == "rows" for channel, _ in rows):
                     self.reach("a worker left in the cut of a change")
@@ -437,6 +440,7 @@ class World:
 
     def answer(self, operation: str):
         if not self.provider.happened(operation):
+            self.reach("a person reported no effect")
             self.db.settle(operation, refusal=NEVER)
             return
         [call] = [call for call in self.provider.calls if call.operation == operation][:1]
@@ -546,6 +550,8 @@ class World:
 
             async def seen(effect):
                 nonlocal refusal
+                if isinstance(effect, runtime.Publish):
+                    self.line.publication(effect.diagnostics)
                 self.fingerprint.see(effect)
                 if isinstance(effect, runtime.Close):
                     refusal = Refusal(effect.cause, effect.reason)
@@ -583,8 +589,13 @@ class World:
             await receive(engine, peer, data)
 
         async def closed(engine: Engine, cut: Cut, replies: list):
+            for name, row in cut.rows:
+                if name == "active" and row.diff > 0:
+                    assert isinstance(row.key, tuple) and isinstance(row.key[0], str)
+                    self.line.build = row.key[0]
             self.proposals.close(cut.time, replies)
             await close(engine, cut, replies)
+            self.line.check_publication(cut.time)
 
         async def heard(engine: Engine, worker: runtime.Worker, data: bytes):
             assert reading is not None and reading.data == data

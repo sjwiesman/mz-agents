@@ -77,7 +77,6 @@ def test_a_waiting_decision_reruns_only_for_what_it_read(mz):
         app = App("limit")
         orders = app.view("app.orders", "id", Order)
         rates = app.view("app.rates", "zone", LiveRate)
-        stop = datetime.now(UTC) + timedelta(seconds=6)
         calls = []
 
         def cheap(order: Order):
@@ -89,6 +88,8 @@ def test_a_waiting_decision_reruns_only_for_what_it_read(mz):
             return Proposal(f"bought {order.boxes}", otherwise="late", deadline=stop)
 
         async with running(mz, app) as db:
+            # Start the clock after installation, before yielding to the worker.
+            stop = datetime.now(UTC) + timedelta(seconds=6)
             db.execute("INSERT INTO app.orders VALUES ('B9',1,'East')")
             while len(calls) < 2:
                 await asyncio.sleep(0.05)
@@ -104,10 +105,10 @@ def test_a_waiting_decision_reruns_only_for_what_it_read(mz):
             assert db.execute("SELECT count(*) FROM mw.final_outputs").fetchall() == [(0,)]
             db.execute("UPDATE app.rates SET price=3 WHERE zone='West'")
             query = "SELECT row_key,value FROM mw.final_outputs ORDER BY row_key"
-            await wait(db, query, [("A17", "bought 2")])
-            assert datetime.now(UTC) < stop
             await wait(db, query, [("A17", "bought 2"), ("B9", "late")])
-            assert datetime.now(UTC) >= stop
+            # Both results can be visible in a single poll. Compare their admission times.
+            [(bought,), (late,)] = db.execute("SELECT epoch FROM mw.final_outputs ORDER BY row_key").fetchall()
+            assert bought < worker.epoch_ms(stop) <= late
             assert db.execute(why).fetchall() == []
             assert sorted(calls) == [("East", 1), ("West", 2), ("West", 3)]
 

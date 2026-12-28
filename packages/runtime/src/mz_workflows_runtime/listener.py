@@ -124,8 +124,8 @@ async def transact(mirror: AsyncConnection, outbox: asyncio.Queue[Effect], inbox
         match effect:
             case Fence(number):
                 inbox.put(Fenced(number, await database_time(mirror)))
-            case Publish(_, rows, history):
-                await insert(mirror, rows, history)
+            case Publish(_, rows, history, diagnostics):
+                await insert(mirror, rows, history, diagnostics)
             case Settled(token) if drain is not None:
                 drain.waiting.pop(token).set_result(None)
 
