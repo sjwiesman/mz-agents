@@ -1,0 +1,41 @@
+name: Report simulation failures
+on:
+  workflow_call:
+  # Forks and Dependabot cannot write issues from a pull_request run.
+  workflow_run:
+    workflows: [Materialized workflows]
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: read
+  issues: write
+
+jobs:
+  report:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'failure' &&
+       (github.event.workflow_run.head_repository.full_name != github.repository ||
+        github.event.workflow_run.actor.login == 'dependabot[bot]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Serialize lookup and creation across CI and nightly without replacing a pending report.
+    concurrency:
+      group: simulation-issues
+      queue: max
+    env:
+      RUN_ID: ${{ github.event.workflow_run.id || github.run_id }}
+      ATTEMPT: ${{ github.event.workflow_run.run_attempt || github.run_attempt }}
+    steps:
+      # Only the reporter runs with issue permissions. Never execute PR code or files from an artifact.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/report_simulation.py
+          sparse-checkout-cone-mode: false
+      - name: Open, update or reopen simulation issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/report_simulation.py

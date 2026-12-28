@@ -219,9 +219,22 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: schedules
+          name: schedules-${{ github.run_attempt }}-ci-${{ github.sha }}
           path: found/
           if-no-files-found: ignore
+
+  simulation-issues:
+    needs: simulation
+    # Read-only PRs use the workflow_run entry point on the default branch.
+    if: >-
+      !cancelled() && needs.simulation.result == 'failure' &&
+      (github.event_name != 'pull_request' ||
+       (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'))
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    uses: ./.github/workflows/simulation-issues.yml
 
   formal:
     runs-on: ubuntu-latest

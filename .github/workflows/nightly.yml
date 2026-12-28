@@ -53,6 +53,15 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: schedules-${{ strategy.job-index }}
+          name: schedules-${{ github.run_attempt }}-${{ strategy.job-index }}-${{ needs.build-ddir.outputs.commit }}
           path: found/
           if-no-files-found: ignore
+
+  simulation-issues:
+    needs: search
+    if: ${{ !cancelled() && needs.search.result == 'failure' }}
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    uses: ./.github/workflows/simulation-issues.yml

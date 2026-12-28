@@ -87,6 +87,12 @@ When a clerk is present, they settle unknown outcomes from the provider record, 
 
 A search shrinks what it found for five minutes. `shrink FILE` makes a schedule smaller that is still long.
 
+CI and nightly searches file [simulation-failure issues](https://github.com/sjwiesman/mz-agents/issues?q=is%3Aissue+label%3Asimulation-failure) for minimized schedules. Each issue contains the schedule, the violated property, the final replay result, the tested commit and commands to reproduce it. The title shows the first 16 digits of a SHA-256 hash of the property and the schedule. The hash ignores JSON key order and the descriptive `note` that carries the seed. It includes every replay input, including jitter and timing.
+
+The [reporter](../scripts/report_simulation.py) groups duplicates across shards in one run attempt. A later occurrence adds a comment linking to the new run and artifact, reopening the issue if necessary. The full hash in the issue body keeps the match intact when the title changes. Original schedules, missed coverage and unrelated job failures do not create issues.
+
+To investigate a finding, follow these steps.
+
 1. Read the shrunk schedule. `replay FILE --journal LOG` records the session, and `mz-workflows replay LOG` prints every frame and row.
 2. Decide which side is wrong. A property or the stand-in for Materialize can have a bug too. `random --healthy` checks those.
 3. Record the evidence in the [findings log](simulation-findings/README.md). Keep diagnostic schedules outside the pytest collection.
@@ -105,6 +111,12 @@ The simulator trusts its [model of Materialize](../tests/simulation/materialize.
 - **Before a new DDIR server.** Set `MZ_WORKFLOWS_DDIR_SERVER` to the new binary and run the same commands.
 
 The seeds come from the number of the CI run, so no two searches try the same schedules.
+
+### Reporting from Actions
+
+Search jobs keep read-only permissions. Upload the search directory on failure as `schedules-ATTEMPT-SHARD-COMMIT` using the run attempt, a numeric shard or `ci`, and the full SHA of the tested checkout. Each minimized JSON has a matching `.finding` file. Call [simulation-issues.yml](../.github/workflows/simulation-issues.yml) once after the search jobs finish, as in the nightly workflow. Its job serializes issue updates across workflows and creates the label on first use.
+
+For scheduled searches, the default branch needs the nightly workflow, the reporting workflow and `scripts/report_simulation.py`. The nightly workflow tests the checkout of `ddir-runtime`. Fork and Dependabot pull requests also need the reporting workflow and script on the default branch. Their read-only CI runs upload artifacts and the reporting workflow reads them after completion, without running pull request code.
 
 ## Deployment histories
 

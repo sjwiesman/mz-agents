@@ -95,6 +95,16 @@ def _shrink(job: tuple[Schedule, str, float]) -> tuple[Schedule, str]:
     return shrink(schedule, breaks(name), end=end), name
 
 
+def save_minimized(out: Path, schedule: Schedule, name: str, result: Result) -> Path:
+    """Pair a replayable schedule with the property it was reduced for and the evidence from replay."""
+    text = schedule.dump()
+    path = out / f"{name.replace(' ', '-')}-{sha256(text.encode()).hexdigest()[:8]}.json"
+    path.write_text(text + "\n")
+    details = [detail for prop, detail in result.broken if prop == name]
+    path.with_suffix(".finding").write_text(json.dumps({"property": name, "details": details}) + "\n")
+    return path
+
+
 def attempts(pool: Executor, schedules: Iterable[Schedule], jobs: int, seconds: float | None):
     """Run schedules as they are generated. A generator can be endless."""
     end = time.monotonic() + seconds if seconds else None
@@ -178,11 +188,10 @@ def search(
             for schedule in sorted(broken, key=lambda s: len(s.dump()))[:most]
         ]
         for schedule, name in pool.map(_shrink, work):
-            text = schedule.dump()
-            path = out / f"{name.replace(' ', '-')}-{sha256(text.encode()).hexdigest()[:8]}.json"
-            path.write_text(text + "\n")
+            result = attempt(schedule)[1]
+            path = save_minimized(out, schedule, name, result)
             print(f"\n{name} broke in {len(found[name])} runs. The smallest is {path}")
-            describe(schedule, attempt(schedule)[1])
+            describe(schedule, result)
     return bad + (len(missed) if sometimes else 0)
 
 
