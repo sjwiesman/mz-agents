@@ -365,12 +365,12 @@ final class ContextTest {
         app.bind(CLAIM).handle((_, _) -> Proposal.of(""));
         app.bind(SCREEN).handle((_, _) -> Proposal.of(new Boolean[0]));
         app.bind(main).handle((ctx, order) -> {
-            long price = ctx.read(PRICE, order.id()).orElseThrow();
+            long price = ctx.read(PRICE, order.id()).toOptional().orElseThrow();
             Lookup<String> claim = ctx.read(CLAIM, order.id());
             // Each record of a page has its own result under its own key.
-            boolean passed = ctx.readItem(SCREEN, order.id()).orElseThrow();
+            boolean passed = ctx.readItem(SCREEN, order.id()).toOptional().orElseThrow();
             fails(IllegalArgumentException.class, "use readItem", () -> ctx.read(SCREEN, order.id()));
-            return price + " " + claim.isPresent() + " " + passed;
+            return price + " " + claim.toOptional().isPresent() + " " + passed;
         });
         new Script()
                 .on(reads("@price", "A"), Resume.newBuilder().setValue("7"))

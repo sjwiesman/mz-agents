@@ -116,14 +116,14 @@ final class WorkerTestKitTest {
         var app = Application.builder(DEFINITION);
         app.bind(QUOTE)
                 .handle((ctx, order) ->
-                        ctx.read(RATES, order.zone()).orElseThrow().price() * order.boxes());
+                        ctx.read(RATES, order.zone()).toOptional().orElseThrow().price() * order.boxes());
         app.bind(SHIP).handle(WorkerTestKitTest::ship);
         app.bind(AGREE).handle((ctx, order) -> ctx.freeze(QUOTE, order) + 1);
         app.bind(NEED).handle((ctx, order) -> {
             var rate = ctx.read(RATES, order.zone());
             // The wait is for the first of two reads.
-            var vote = ctx.read(VOTES, order.id()).map(Vote::outcome);
-            return rate.map(Rate::price).orElseWait() + " " + vote.orElse("open");
+            var vote = ctx.read(VOTES, order.id()).toOptional().map(Vote::outcome);
+            return rate.orElseWait().price() + " " + vote.orElse("open");
         });
         app.bind(REMIND).handle((ctx, order) -> {
             ctx.maintain(BOOK, order);

@@ -109,9 +109,9 @@ final class CompileTest {
         accepts(tests, "nothing added", "run", "");
         accepts(tests, "a charge bound to a service", "bind", "app.bind(CHARGE).apply(payments::charge);");
         accepts(tests, "typed results", "run",
-                "long price = ctx.call(QUOTE, order); long rate = ctx.read(RATES, order.zone()).orElseThrow().price();");
+                "long price = ctx.call(QUOTE, order); long rate = ctx.read(RATES, order.zone()).toOptional().orElseThrow().price();");
         accepts(tests, "a row that has to exist and one that need not", "run",
-                "long rate = ctx.read(RATES, order.zone()).map(Rate::price).orElseWait(); "
+                "long rate = ctx.read(RATES, order.zone()).orElseWait().price(); "
                         + "java.util.Optional<Rate> other = ctx.read(RATES, \"east\").toOptional();");
         accepts(tests, "time, a frozen answer and a grouped wait", "run",
                 "ctx.sleepUntil(ctx.readAt().plusSeconds(60)); long agreed = ctx.freeze(QUOTE, order); "
@@ -186,7 +186,7 @@ final class CompileTest {
                         + "stopped.proposed(BOOK); }",
                 ABSENT);
         rejects(tests, "a row used as another type", "run",
-                "Order row = ctx.read(RATES, order.zone()).orElseThrow();", INCOMPATIBLE);
+                "Order row = ctx.read(RATES, order.zone()).toOptional().orElseThrow();", INCOMPATIBLE);
         rejects(tests, "a read of an action", "run", "ctx.read(CHARGE, \"A\");", MISMATCH);
 
         rejects(tests, "a refusal without a fallback", "bind",

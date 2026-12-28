@@ -183,7 +183,7 @@ app.bind(DISPATCHER)
 
 [Dispatch](example/shipping/Dispatch.java) is a complete version with a scripted model.
 
-Another workflow lists the agent in `reads` and switches over how its [run](api/com/materialize/workflows/AgentRun.java) ended. The compiler checks that both outcomes are covered. `ctx.read` returns a [Lookup](api/com/materialize/workflows/Lookup.java), which is empty if there is no such row. `orElseWait` suspends the function until there is one.
+Another workflow lists the agent in `reads` and switches over how its [run](api/com/materialize/workflows/AgentRun.java) ended. The compiler checks that both outcomes are covered. `ctx.read` returns a [Lookup](api/com/materialize/workflows/Lookup.java). `orElseWait` suspends the function until there is such a row, and `toOptional` is empty without one.
 
 ```java
 return switch (ctx.read(DISPATCHER, load.id()).orElseWait()) {

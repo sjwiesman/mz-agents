@@ -39,7 +39,7 @@ public final class Traces {
     }
 
     static long price(WorkflowContext ctx, String zone) {
-        return ctx.read(RATES, zone).map(Rate::price).orElse(0L);
+        return ctx.read(RATES, zone).toOptional().map(Rate::price).orElse(0L);
     }
 
     /** Waits for the rate. Every read of this SDK looks first. */

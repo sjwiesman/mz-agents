@@ -768,11 +768,10 @@ final class Session {
                 throw new IllegalArgumentException(from + ": a key is valid Unicode");
             }
             Resume answer = fetch(source, key, false);
-            return new Lookup<>(
-                    answer.hasValue(),
-                    answer.hasValue() ? decode.apply(answer.getValue()) : null,
+            return answer.hasValue()
+                    ? Lookup.found(decode.apply(answer.getValue()))
                     // The core remembers that there is none and unwinds the handler.
-                    () -> decode.apply(fetch(source, key, true).getValue()));
+                    : Lookup.missing(() -> decode.apply(fetch(source, key, true).getValue()));
         }
 
         private Resume fetch(String source, String key, boolean required) {

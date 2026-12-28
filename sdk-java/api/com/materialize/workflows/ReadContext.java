@@ -38,7 +38,7 @@ public interface ReadContext {
      * Reads what a decision over a {@link Page} decided about one record.
      *
      * {@snippet :
-     * boolean passed = ctx.readItem(SCREEN, order.id()).orElse(false);
+     * boolean passed = ctx.readItem(SCREEN, order.id()).toOptional().orElse(false);
      * }
      *
      * @param decision a decision that the definition lists in reads

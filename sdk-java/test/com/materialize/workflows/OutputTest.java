@@ -163,7 +163,7 @@ final class OutputTest {
     private static void sagas() throws Exception {
         var app = app((ctx, order) -> {
             equal(Optional.empty(), ctx.read(SELL, "gone").toOptional());
-            return switch (ctx.read(SELL, order.id()).orElseThrow()) {
+            return switch (ctx.read(SELL, order.id()).toOptional().orElseThrow()) {
                 case SagaResult.Succeeded<String>(var value) -> value;
                 case SagaResult.Compensated<String>(var action, var reason) -> action + ": " + reason;
                 case SagaResult.Blocked<String> blocked -> blocked.compensation();
@@ -180,7 +180,7 @@ final class OutputTest {
         var app = app((ctx, order) -> {
             equal(Optional.empty(), ctx.read(TRIAGE, "gone").toOptional());
             equal(Optional.of(new AgentRun.Stopped<Advice>(StopReason.LIMIT, "")), ctx.read(TRIAGE, "slow").toOptional());
-            return switch (ctx.read(TRIAGE, order.id()).orElseThrow()) {
+            return switch (ctx.read(TRIAGE, order.id()).toOptional().orElseThrow()) {
                 case AgentRun.Answered<Advice> answered -> answered.output().text();
                 case AgentRun.Stopped<Advice>(var reason, var detail) -> reason + detail;
             };

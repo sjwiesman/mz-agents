@@ -33,13 +33,13 @@ public class SdkSimulation {
         var need = Workflow.builder("need", orders, String.class).reads(alarms).build();
         var app = Application.builder(ApplicationDefinition.of("campaign", sell, wake, need));
         app.bind(wake).handle((ctx, order) -> {
-            var alarm = ctx.read(alarms, order.id());
+            var alarm = ctx.read(alarms, order.id()).toOptional();
             if (alarm.isEmpty()) return "absent";
             ctx.sleepUntil(Instant.ofEpochMilli(alarm.orElseThrow().due()));
             return "awake/" + ctx.readAt().toEpochMilli();
         });
         app.bind(need).handle((ctx, order) -> {
-            var due = ctx.read(alarms, order.id()).map(Alarm::due).orElseWait();
+            var due = ctx.read(alarms, order.id()).orElseWait().due();
             ctx.sleepUntil(Instant.ofEpochMilli(due));
             return "awake/" + ctx.readAt().toEpochMilli();
         });

@@ -120,7 +120,7 @@ public final class Providers {
     }
 
     private static String invoice(WorkflowContext ctx, Request request) throws EffectUnknownException {
-        var cents = ctx.read(PRICE, request.id());
+        var cents = ctx.read(PRICE, request.id()).toOptional();
         if (cents.isEmpty()) {
             return "unpriced";
         }

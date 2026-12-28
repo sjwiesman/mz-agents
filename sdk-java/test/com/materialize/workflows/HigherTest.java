@@ -272,6 +272,7 @@ final class HigherTest {
     /** Advises on an order with these replies, and keeps what the model saw. */
     private static Peer advice(List<ModelRequest> seen, ModelHandler model) {
         return advice(seen, model, (ctx, _, zone) -> ctx.read(RATES, zone.zone())
+                .toOptional()
                 .orElseThrow(() -> new ToolException("There is no zone " + zone.zone() + ".")));
     }
 

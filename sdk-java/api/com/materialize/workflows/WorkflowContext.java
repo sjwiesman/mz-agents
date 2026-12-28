@@ -32,7 +32,7 @@ public interface WorkflowContext extends ReadContext {
      * for a result that is not there yet.
      *
      * {@snippet :
-     * String state = switch (ctx.read(SELL, order.id()).orElseThrow()) {
+     * String state = switch (ctx.read(SELL, order.id()).orElseWait()) {
      *     case SagaResult.Succeeded<String>(var receipt) -> "sold: " + receipt;
      *     case SagaResult.Compensated<String>(var action, var reason) -> action + " refused: " + reason;
      *     case SagaResult.Blocked<String> blocked -> "needs a person: " + blocked.compensation();

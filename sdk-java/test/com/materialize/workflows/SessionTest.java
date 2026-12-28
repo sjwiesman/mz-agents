@@ -329,7 +329,7 @@ final class SessionTest {
         var app = app(
                 (ctx, zone) -> {
                     cancelled[0] = true;
-                    return ctx.read(RATES, zone).orElseThrow().price();
+                    return ctx.read(RATES, zone).toOptional().orElseThrow().price();
                 },
                 (ctx, order) -> ctx.call(PRICE, order.zone()));
         var script = inside().on(CANCEL, CLOSED);
