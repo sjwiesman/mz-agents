@@ -712,6 +712,7 @@ pub(crate) fn identify(
 pub(crate) fn identity_key(fields: &[String], target: &Value) -> Result<String, String> {
     let part = |value: &Value| match value {
         Value::String(s) if s.is_empty() => Err("a key cannot be empty".to_string()),
+        Value::String(s) if s.contains('\0') => Err("a key cannot contain NUL".to_string()),
         Value::String(s) => Ok(s.clone()),
         Value::Number(n) if n.is_i64() => Ok(n.to_string()),
         _ => Err("expected text or an integer in the key".to_string()),

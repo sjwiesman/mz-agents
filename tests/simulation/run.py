@@ -16,6 +16,7 @@ always
   own fault      a job is given up for three losses that were its own, or for one of a process that it had alone
   retry delay    an evaluation waits out the pause after a loss, even when its inputs change
   connected      a process that reads keeps its connection, however slow that is
+  published      each commit has exactly the keys, amounts and operations of the ledger at its epoch
 once the faults stop
   progress       every row reaches an answer, a visible failure or an unknown outcome
   same end       answers equal those of the final rows, whatever happened on the way
@@ -51,6 +52,7 @@ from .clock import START, Jitter, direct, execute, now, sleep
 from .line import PROBES, Line
 from .materialize import Materialize
 from .network import Network
+from .publication import Publication
 from .schedule import Schedule
 from .shop import THINGS, Call, Provider, expected, shop
 
@@ -110,6 +112,8 @@ SOMETIMES = frozenset(
         "a review was expired",
         "a grouped observation reached a reader",
         "a hold was promoted",
+        "a key with NUL was refused",
+        "similar keys had accounts of their own",
     }
 )
 
@@ -169,6 +173,8 @@ class World:
         self.tasks: list[asyncio.Task] = []
         self.decided: dict[tuple[str, str], object] = {}
         self.left = False
+        # Whether the session ended because its work was over.
+        self.ended = False
         self.used: Counter[str] = Counter()
         self.untrusted: set[tuple[str, str]] = set()
         self.altered: dict[tuple[int, int], tuple[str, str]] = {}
@@ -178,6 +184,7 @@ class World:
         self.engine: Engine
         self.fingerprint = Fingerprint()
         self.line = Line(self.result.broke, self.reach)
+        self.publication = Publication(self)
 
     def reach(self, what: str):
         self.result.reached[what] += 1
@@ -319,6 +326,7 @@ class World:
                         self.result.broke("right then", f"{key} was {value!r} at {epoch - START}, expected {right!r}")
 
     def check(self):
+        self.publication.check()
         self.judge()
         bindings = {
             k: v for k, v in self.db.outputs("bindings").items() if self.db.heads[("bindings", *k)][11] != "pending"
@@ -452,6 +460,8 @@ class World:
         self.result.answers = {**self.db.outputs(), **self.db.outputs("bindings")}
         self.effects()
         self.review()
+        if self.ended:
+            self.publication.end()
         self.result.events = [peer.counts for peer in sorted(self.network.peers, key=lambda peer: peer.number)]
         self.result.points = self.network.points
         self.result.fingerprint = str(self.fingerprint)
@@ -491,7 +501,7 @@ class World:
                 with patch.object(db, "advance", advanced):
                     yield db
 
-        step, queue, admit = Engine.step, Engine.queue, Engine.admit
+        step, queue, admit, batches = Engine.step, Engine.queue, Engine.admit, runtime.output_batches
 
         hear = Engine.hear
 
@@ -537,6 +547,7 @@ class World:
                 PAUSE=self.schedule.restart / 1000,
                 FULL=self.schedule.restart / 1000,
             ),
+            patch.object(runtime, "output_batches", lambda *args: self.publication.follow(batches(*args))),
             patch.object(Engine, "__init__", watched),
             patch.multiple(Engine, step=stepped, queue=queued, admit=admitted, hear=heard),
         ):
@@ -552,6 +563,7 @@ class World:
                 # Long pauses follow, and a cut every few milliseconds would only slow the run down.
                 self.db.tick = max(self.schedule.tick, 1000)
                 await self.settle(drain)
+                self.ended = True
 
     async def settle(self, drain: listener.Drain):
         """Wait until nothing is left to do and what came of it is right.

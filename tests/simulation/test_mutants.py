@@ -5,6 +5,7 @@ A property that no defect can break proves nothing. Each case names the defect, 
 
 import asyncio
 import json
+import unicodedata
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -14,6 +15,7 @@ from unittest.mock import patch
 import pytest
 
 from mz_workflows.sdk.process import Process
+from mz_workflows_contracts import ContractError, rules
 from mz_workflows_runtime import connections, engine, listener
 from mz_workflows_runtime.inputs import DONE, NOTHING, OBSERVE, REFUSED, SAMPLE, Greeting, ProviderReply, Slot
 from mz_workflows_runtime.providers import request, silence
@@ -21,6 +23,7 @@ from mz_workflows_runtime.registration import registration
 
 from .clock import execute
 from .generate import FAMILIES, PATHS, explore, healthy_control, order, price, stock
+from .keys import MARK
 from .run import Result, World, run
 from .schedule import Edit, Fault, Mood, Schedule, Switch, Worker
 
@@ -135,6 +138,30 @@ def anew(deployed, id, command):
 def unguarded(*args):
     """Leave the code out of what a final decision depends on."""
     return (change for change in registration(*args) if change[1].key != "@code")
+
+
+MIRROR = engine.mirror_rows
+
+
+def renamed(change: Callable[[str], str]):
+    """Publish balances under other keys."""
+
+    def broken(epoch, changes):
+        return [(*row[:2], change(row[2]), *row[3:]) for row in MIRROR(epoch, changes)]
+
+    return patch.object(engine, "mirror_rows", broken)
+
+
+def nonempty(key: str):
+    if not key:
+        raise ContractError("a key cannot be empty")
+
+
+@contextmanager
+def replacing():
+    """Take a key with U+0000, and replace the character where PostgreSQL has none."""
+    with patch.object(rules, "_key", nonempty), renamed(lambda key: key.replace("\0", "\ufffd")):
+        yield
 
 
 async def believe(self, greeting: Greeting):
@@ -254,6 +281,18 @@ NARROW = Schedule(
     slots=8,
     rate=2,
     tick=20,
+)
+
+# Each account gets one unit, so that a reader who finds one of them for both sees the right number.
+ALIKE = Schedule(
+    tuple(Edit(0, "app.tickets", f"t{i}", {"key": key, "units": 1}) for i, key in enumerate(("e\u0301", "\xe9"))),
+    workload="keys",
+)
+FORBIDDEN = replace(
+    ALIKE,
+    edits=tuple(
+        Edit(0, "app.tickets", f"t{i}", {"key": f"a{end}", "units": 1}) for i, end in enumerate((MARK, "\ufffd"))
+    ),
 )
 
 MUTANTS = {
@@ -464,6 +503,8 @@ MUTANTS = {
         patch.object(engine.Engine, "close", hurry), SWAP, "clean leave"
     ),
     "read only while there is nothing to write": Mutant(politeness(), NARROW, "connected"),
+    "publish two keys as one": Mutant(renamed(lambda key: unicodedata.normalize("NFC", key)), ALIKE, "published"),
+    "replace the NUL of a key": Mutant(replacing(), FORBIDDEN, "published", 60_000),
     "keep the slot of a leaving worker": Mutant(
         queued(lambda event: not (isinstance(event, Slot) and not event.open)), SWAP, "clean leave", 3_000
     ),
@@ -489,6 +530,8 @@ def test_publication_checks(family):
         control = await world.run()
         assert not control.broken, control.broken
         db = world.db
+        # It would notice every change here. The other checks have to see them without it.
+        world.publication.check = lambda: None
         tested = set()
         for key, row in list(db.heads.items()):
             kind, name, _ = key
@@ -507,7 +550,19 @@ def test_publication_checks(family):
                 kind == "balances"
                 and name == "used"
                 and row[2].split("/")[0]
-                in ("stock", "booked", "places", "seats", "inventory", "credit", "tokens", "slots")
+                in (
+                    "stock",
+                    "booked",
+                    "places",
+                    "seats",
+                    "inventory",
+                    "credit",
+                    "tokens",
+                    "slots",
+                    "desks",
+                    "shelves",
+                    "granted",
+                )
             ):
                 changed = (*row[:14], (row[14] or 0) + 1)
             else:

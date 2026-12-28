@@ -38,7 +38,7 @@ from mz_workflows_contracts.protocol.packet_pb2 import Cause
 from mz_workflows_contracts.protocol.session import LEAVE, VERSION, ProtocolError, decode, reply
 from mz_workflows_contracts.values import digest
 
-from .bridge import Cut, mirror_rows, storable
+from .bridge import Cut, mirror_rows
 from .codec import Change, Update, checked
 from .inputs import (
     ANSWERED,
@@ -579,7 +579,7 @@ class Engine:
             await self.dispatch(stamp, delta)
             changed = delta.pop("allocations", []) + delta.get("bindings", [])
             news = stamp == epoch and any(row.diff > 0 for row in changed)
-            history = [storable(history_row(row)) for row in delta.pop("history", []) if row.diff > 0]
+            history = [history_row(row) for row in delta.pop("history", []) if row.diff > 0]
             rows = mirror_rows(stamp, delta)
             if history or rows:
                 self.published += 1

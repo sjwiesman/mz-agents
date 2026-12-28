@@ -285,6 +285,8 @@ def identify(identity: pb.Identity, target: Any) -> str:
     parts = [str(target[name]) for name in identity.fields] or [str(target)]
     if not all(parts):
         raise ContractError("a key cannot be empty")
+    if any("\0" in part for part in parts):
+        raise ContractError("a key cannot contain NUL")
     if len(parts) == 1:
         return parts[0]
     # The escapes of JSON Pointer keep a/b and c apart from a and b/c.

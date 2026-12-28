@@ -43,6 +43,9 @@
     ]}
   },
   "invalid": [
+    {"error": "cannot contain NUL", "rule": {"take": {"pool": "stock", "key": "a\u0000"}}},
+    {"error": "cannot contain NUL", "rule": {"add": {"counter": "bought", "key": "\u0000a"}}},
+    {"error": "cannot contain NUL", "rule": {"check": {"on_failure": "WAIT", "amount": {"terms": [{"times": 1, "used": {"name": "stock", "key": "a\u0000b"}}]}}}},
     {"error": "expected a check", "rule": {}},
     {"error": "unknown pool", "rule": {"take": {"pool": "other", "key": "a", "units": {"constant": 1}}}},
     {"error": "unknown pool", "rule": {"take": {"pool": "bought", "key": "a", "units": {"constant": 1}}}},

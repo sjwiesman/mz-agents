@@ -275,3 +275,7 @@ that lane. A busy purchase or a later settlement invalidates the whole
 sample. A usable sample retires each covered charge once, at the amount that was
 booked. Permanent
 acquisition identity remains separate from the transient charge.
+
+### Publication keys
+
+[Publication](spec/Publication.tla) models grants, replacements and releases on independent keys. Zero denotes an absent head. Rejecting NUL before admission and publishing accepted keys unchanged preserves the ledger at every cut. The two mutants admit a NUL or rewrite a legal key. [Ledger](lean/Ledger.lean) proves that two accepted keys with the same public spelling coincide, for arbitrary sequences of code points.

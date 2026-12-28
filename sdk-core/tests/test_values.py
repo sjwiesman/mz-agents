@@ -63,7 +63,7 @@ def test_no_canonical_text(host, ask, text):
     assert canonicalize(host, ask, text).error
 
 
-@pytest.mark.parametrize("group", ["valid", "empty", "invalid"])
+@pytest.mark.parametrize("group", ["valid", "empty", "nul", "invalid"])
 def test_shared_identities(host, ask, group):
     for case in IDENTITIES[group]:
         of = schema(IDENTITIES["schemas"][case["schema"]]).SerializeToString()
@@ -72,7 +72,8 @@ def test_shared_identities(host, ask, group):
         if group == "valid":
             assert result == host.ValueResult(value=case["key"])
         else:
-            assert ("a key cannot be empty" if group == "empty" else "an identity") in result.error, case
+            error = {"empty": "a key cannot be empty", "nul": "a key cannot contain NUL"}.get(group, "an identity")
+            assert error in result.error, case
 
 
 def test_checks_need_canonical_text(host, ask):

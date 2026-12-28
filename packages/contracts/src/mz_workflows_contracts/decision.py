@@ -21,7 +21,8 @@ def allows_pending(views: Mapping[str, View], fn: Function, pending: Until) -> b
         and pending.source in fn.views
         and _has_outcome(views[pending.source])
         and bool(pending.accept.strip())
-        and all(label.strip() and label != pending.accept for label in pending.release)
+        and "\0" not in pending.accept
+        and all("\0" not in label and label.strip() and label != pending.accept for label in pending.release)
         and (
             not pending.HasField("timeout_ms") or (0 < pending.timeout_ms <= MAX_NUMBER and EXPIRED in pending.release)
         )

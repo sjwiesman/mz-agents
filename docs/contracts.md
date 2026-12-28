@@ -42,6 +42,12 @@ The worker evaluates a policy and sends the result as `Rules`, with exact keys a
 
 `check_rules` covers names, shapes and bounds. A request has at most 1000 rules, counting each change in an `otherwise`. An amount has at most 100 terms. A constant is at most 10^15, and a balance counts at most 1000 times. The [policy compiler](../packages/runtime/src/mz_workflows_runtime/rules.py) decides which rules suit a call, a decision or an allocation.
 
+## Keys
+
+Action identity components, rule keys (including live references and penalties), declaration names and review labels cannot contain U+0000. U+FFFD is legal. Keys retain their exact spelling, including separators and Unicode normalization. The listener checks worker proposals before accounting or delivery, including proposals from older workers. Ordinary JSON values keep their escaping. Only diagnostic text such as a provider refusal may substitute U+FFFD.
+
+The encoding and IDs of valid artifacts are unchanged. Before upgrading, check installed declaration names for NUL and rebuild any affected artifact with distinct legal names. Check policies and targets separately because the artifact contains no executable policy.
+
 ## Fixtures
 
 The JSON files in [tests/contracts](../tests/contracts/) hold valid and invalid cases for any implementation. Applications and rules are in ProtoJSON. `vectors.json` has the expected bytes and IDs. After a change run

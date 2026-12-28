@@ -118,13 +118,8 @@ def mirror_rows(epoch: int, changes: dict[str, list[Update]]) -> list[tuple]:
                 encoded = json.dumps(Failure(*checked(FAILURE, row_value))._asdict())
             else:
                 encoded = row_value
-        records.append(storable((kind, workflow, key, epoch, encoded, *binding, balance)))
+        records.append((kind, workflow, key, epoch, encoded, *binding, balance))
     return records
-
-
-def storable(row: tuple) -> tuple:
-    """PostgreSQL text has no NUL. A worker can send one in a reason or in a key."""
-    return tuple(value.replace("\0", "\ufffd") if isinstance(value, str) else value for value in row)
 
 
 async def insert(db: AsyncConnection, rows: list[tuple], history: list[tuple]):

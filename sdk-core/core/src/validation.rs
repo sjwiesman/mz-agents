@@ -157,12 +157,12 @@ fn require(ok: bool, error: &str) -> Result {
 
 /// The engine joins names and keys with these characters.
 fn is_name(name: &str) -> bool {
-    !name.is_empty() && !name.starts_with('@') && !name.contains(['/', ':'])
+    !name.is_empty() && !name.starts_with('@') && !name.contains(['/', ':', '\0'])
 }
 
 fn is_relation(name: &str) -> bool {
     name.split_once('.').is_some_and(|(schema, relation)| {
-        !schema.is_empty() && !relation.is_empty() && !relation.contains('.')
+        !schema.is_empty() && !relation.is_empty() && !relation.contains('.') && !name.contains('\0')
     })
 }
 
@@ -622,11 +622,11 @@ mod tests {
         for name in ["a", "a@b", "a.b", "a\nb"] {
             assert!(is_name(name), "{name:?}");
         }
-        for name in ["", "@a", "a/b", "a:b"] {
+        for name in ["", "@a", "a/b", "a:b", "a\0"] {
             assert!(!is_name(name), "{name:?}");
         }
         assert!(is_relation("app.orders"));
-        for name in ["orders", ".orders", "app.", "a.b.c"] {
+        for name in ["orders", ".orders", "app.", "a.b.c", "app.a\0"] {
             assert!(!is_relation(name), "{name:?}");
         }
         rejects(

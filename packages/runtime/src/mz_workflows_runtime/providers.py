@@ -180,7 +180,8 @@ def history_row(row: Update):
         h.target or None,
         h.old or None,
         h.answer if h.status == "result" else None,
-        h.answer if h.status != "result" else None,
+        # Only free-form diagnostics can lose a character in PostgreSQL text.
+        h.answer.replace("\0", "\ufffd") if h.status != "result" else None,
         h.status,
         h.start,
         h.start,

@@ -241,7 +241,8 @@ fn check_value<'a>(
 }
 
 fn check_key(key: &str) -> Result {
-    require(!key.is_empty(), "a key cannot be empty")
+    require(!key.is_empty(), "a key cannot be empty")?;
+    require(!key.contains('\0'), "a key cannot contain NUL")
 }
 
 fn find_pool<'a>(app: &'a pb::Application, name: &str) -> Result<&'a pb::Pool> {

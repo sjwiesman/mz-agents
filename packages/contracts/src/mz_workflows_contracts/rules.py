@@ -54,6 +54,8 @@ def _rule(rule: pb.Rule, names: Names):
 def _key(key: str):
     if not key:
         raise ContractError("a key cannot be empty")
+    if "\0" in key:
+        raise ContractError("a key cannot contain NUL")
 
 
 def _pool(name: str, names: Names) -> application_pb2.Pool:

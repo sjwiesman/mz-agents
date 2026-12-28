@@ -49,6 +49,7 @@ THINGS = {
     "charge": "charge",
     "book": "ticket",
     "pack": "box",
+    "stamp": "seal",
 }
 
 

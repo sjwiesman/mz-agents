@@ -28,8 +28,8 @@ VERSION = 1
 # The engine multiplies and adds in 64 bits.
 MAX_NUMBER = 10**15
 # The engine joins names and keys with these characters.
-NAME = re.compile(r"[^@/:][^/:]*")
-RELATION = re.compile(r"[^.]+\.[^.]+")
+NAME = re.compile(r"[^@/:\0][^/:\0]*")
+RELATION = re.compile(r"[^.\0]+\.[^.\0]+")
 # A live value is addressed as view.field/key.
 LIVE_FIELD = re.compile(r"[^./\0]+")
 # The fields of a function that list what it can change, and everything that it can use.

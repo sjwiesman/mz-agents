@@ -92,17 +92,17 @@ fn allows_review(
         && app
             .view(&review.source)
             .is_some_and(|view| validation::has_text_field(view, "outcome"))
-        && !is_blank(&review.accept)
-        && labels.all(|label| !is_blank(label) && *label != review.accept)
+        && valid_label(&review.accept)
+        && labels.all(|label| valid_label(label) && *label != review.accept)
         && review.timeout_ms.is_none_or(|timeout| {
             (1..=MAX_NUMBER).contains(&timeout) && review.release.contains_key(EXPIRED)
         })
 }
 
 /// The runtime strips labels in Python, where U+001C to U+001F are also spaces.
-fn is_blank(label: &str) -> bool {
+fn valid_label(label: &str) -> bool {
     let is_space = |c: char| c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}');
-    label.chars().all(is_space)
+    !label.contains('\0') && !label.chars().all(is_space)
 }
 
 fn check_result(function: &Function, text: &str) -> Result<Value, Error> {

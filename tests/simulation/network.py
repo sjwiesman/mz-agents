@@ -490,6 +490,13 @@ class Peer:
         return due
 
     async def send(self, data: bytes) -> list[bytes]:
+        if self.network.schedule.workload == "keys":
+            from .keys import old_worker
+
+            old = old_worker(data)
+            # The runtime may end a worker for what it says, even one that is about to leave.
+            self.hurt = self.hurt or old != data
+            data = old
         if len(data) > 1 << 16:
             self.network.reached("a worker sent a multi-piece frame")
         if len(data) > 1 << 20:

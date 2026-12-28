@@ -50,6 +50,14 @@
       "target": "{\"case\":\"\",\"mixed\":1,\"note\":null,\"price\":\"1.00\",\"source\":\"original\",\"units\":7}"
     }
   ],
+  "nul": [
+    {"schema": "text", "fields": [], "target": "\"a\\u0000\""},
+    {
+      "schema": "purchase",
+      "fields": ["case", "units"],
+      "target": "{\"case\":\"\\u0000\",\"mixed\":1,\"note\":null,\"price\":\"1.00\",\"source\":\"original\",\"units\":7}"
+    }
+  ],
   "invalid": [
     {"schema": "nullable", "fields": []},
     {"schema": "text", "fields": ["case"]},

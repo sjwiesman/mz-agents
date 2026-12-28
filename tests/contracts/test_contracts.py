@@ -115,14 +115,14 @@ def test_identities():
     schemas = {name: schema(data) for name, data in IDENTITIES["schemas"].items()}
     for of in schemas.values():
         check_schema(of)
-    for case in IDENTITIES["valid"] + IDENTITIES["empty"]:
+    for case in IDENTITIES["valid"] + IDENTITIES["empty"] + IDENTITIES["nul"]:
         of, identity = schemas[case["schema"]], Identity(fields=case["fields"])
         check_identity(identity, of)
         target = decode(of, case["target"])
         if "key" in case:
             assert identify(identity, target) == case["key"]
         else:
-            with pytest.raises(ContractError, match="empty"):
+            with pytest.raises(ContractError, match=r"empty|NUL"):
                 identify(identity, target)
     for case in IDENTITIES["invalid"]:
         with pytest.raises(ContractError):
@@ -172,11 +172,13 @@ def invalid_applications() -> list[tuple[Callable[[Application], object], str]]:
         (lambda app: setattr(app, "build", ""), "build"),
         (lambda app: app.views.add(name="app.accounts"), "sorted"),
         (change("views", "app.accounts", "name", "accounts"), "schema.relation"),
+        (change("views", "app.orders", "readiness", "app.\0"), "schema.relation"),
         (change("views", "app.accounts", "key_column", ""), "key column"),
         (change("views", "app.accounts", "live_fields", ["other"]), "unknown live fields"),
         (change("views", "app.orders", "live_fields", ["sku"]), "expected type integer"),
         (change("views", "app.orders", "readiness", "loaded"), "schema.relation"),
         (change("observables", "model", "name", "model/1"), "invalid name"),
+        (change("observables", "model", "name", "model\0"), "invalid name"),
         (change("observables", "model", "version", ""), "version"),
         (change("observables", "model", "timeout_ms", 0), "from 1"),
         (change("observables", "model", "rules.wait", True), "always waits"),

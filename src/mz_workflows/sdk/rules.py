@@ -116,6 +116,8 @@ def amount(value: Amount | int) -> Amount:
 def text(key: str) -> str:
     if not isinstance(key, str) or not key:
         raise ValueError("expected a nonempty text key")
+    if "\0" in key:
+        raise ValueError("a key cannot contain NUL")
     return key
 
 

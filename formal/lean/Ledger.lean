@@ -116,3 +116,23 @@ theorem correct (t : Int) (succeeded failed : List (Int × Int)) :
   simp only [balance_append, balance_reverse]; omega
 
 end MzAgents.Ledger
+
+namespace MzAgents.Ledger
+
+/-- A key is published verbatim if every code point fits SQL text. -/
+def publicKey (key : List Nat) : Option (List Nat) :=
+  if 0 ∈ key then none else some key
+
+theorem public_injective {a b published : List Nat}
+    (left : publicKey a = some published) (right : publicKey b = some published) :
+    a = b ∧ 0 ∉ published := by
+  unfold publicKey at left right
+  split at left
+  · contradiction
+  split at right
+  · contradiction
+  cases left
+  cases right
+  exact ⟨rfl, by assumption⟩
+
+end MzAgents.Ledger

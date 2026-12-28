@@ -80,6 +80,7 @@ def test_workload_and_replay(family, tmp_path):
         "isolation": "a suspended job answered alone under contention",
         "links": "a worker left on a slow connection",
         "packets": "a worker sent a multi-piece frame",
+        "keys": "similar keys had accounts of their own",
     }[family]
     assert any(event.startswith(witness) for event in result.reached), schedule.note
     check_replay(journal, result.fingerprint)
