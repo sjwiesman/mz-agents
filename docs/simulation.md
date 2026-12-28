@@ -114,7 +114,7 @@ Run `uv run pytest -q tests/simulation/test_maintenance.py`. Each generated run 
 
 ## Java and TypeScript worker simulations
 
-The optional cross-language campaign uses the Java and TypeScript worker test kits. It needs the [Java build tools](../sdk-java/README.md), Node 24.2 or later and both targets of the SDK core. Use a Protobuf compiler compatible with the Java dependency in `sdk-java/pom.xml`. The campaign runs locally without a service or a database.
+The optional cross-language campaign uses the Java and TypeScript worker test kits. It needs the [Java build tools](../sdk-java/README.md#test-the-sdk), Node 24.2 or later and both targets of the SDK core. The Java build fetches the matching Protobuf compiler. The campaign runs locally without a service or a database.
 
 ```sh
 rustup target add wasm32-unknown-unknown

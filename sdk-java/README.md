@@ -301,7 +301,7 @@ To test the worker protocol instead, give `Worker.over` a [Connection](api/com/m
 
 ## Test the SDK
 
-Use JDK 27, Maven and a `protoc` that matches the protobuf version in [pom.xml](pom.xml). Set `PROTOC` if it is not on the path. [build.sh](build.sh) compiles only when a source has changed.
+Use JDK 27 and Maven. On Linux and macOS for x86-64 and Arm64, [build.sh](build.sh) fetches and caches the `protoc` release that matches the Protobuf runtime in [pom.xml](pom.xml). Set `PROTOC` to use a local executable. The build checks its version before reusing classes and includes the compiler digest in the cache key.
 
 ```sh
 sdk-java/test.sh

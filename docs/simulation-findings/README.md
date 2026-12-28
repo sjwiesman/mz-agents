@@ -125,7 +125,7 @@ All eight histories in `test_maintenance.py` passed the pin and trim checks. Bot
 
 `uv run python -m tests.simulation.sdk --start 0 -n 128` ran 1,390 invocations per SDK. Both matched the model on every request sequence and outcome. The 128 sagas finished with 51 successes, 69 compensations and eight blocked reversals. The histories also reached 290 paused states, 107 sleeps and 199 wakeups.
 
-**Open build issue.** With JDK 26 and protoc 36.2, `sdk-java/build.sh` compiled the SDK, but loading the first application threw `ProtobufRuntimeVersionException` (generated 4.36.2, runtime 4.35.1). The build cache key omits the compiler version, so changing `PROTOC` alone can reuse incompatible classes. A fresh local build with protoc 35.1 completed the campaign. The build script and dependencies remain unchanged.
+**Resolved Java build issue.** With JDK 26 and protoc 36.2, the SDK compiled but the first application threw `ProtobufRuntimeVersionException` (generated 4.36.2, runtime 4.35.1). Changing `PROTOC` could reuse incompatible classes. The [build](../../sdk-java/build.sh) now fetches the compiler matching the resolved Java dependency, checks explicit overrides before cache lookup and includes the compiler version and executable digest in the class cache key. The campaign passes with the default compiler. A 36.2 override fails before a cached build can load.
 
 ### Combined verification
 

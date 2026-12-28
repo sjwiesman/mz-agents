@@ -19,7 +19,7 @@ These checks start workers in different languages as separate processes. Some pl
 
 ## Set up
 
-Run everything from the repository root. The Java worker needs JDK 27, Maven and protoc.
+Run everything from the repository root. The Java worker needs JDK 27 and Maven. The [Java build](../../../sdk-java/README.md#test-the-sdk) fetches the matching Protobuf compiler.
 
 ```sh
 cargo build --workspace --release --manifest-path sdk-core/Cargo.toml
