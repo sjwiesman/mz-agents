@@ -91,11 +91,11 @@ The [audit probes](../plans/2026-12-27-simulation-coverage.md#reproduce-the-audi
 - `explore --start 1 -n 54` passed across nine families. Six runs returned large payloads, two exceeded initial worker credit, and twelve committed simultaneous edits.
 - A follow-up search with `random --start 201 -n 80 --shrink-seconds 0` found the same departure failure at seed 236. The remaining 79 passed. The search saved the original schedule and a report with 52 publication versions and eight provider calls.
 
-These are bounded samples. The simulator uses a model of Materialize and the Python SDK. The [plan](../plans/2026-12-27-simulation-coverage.md) still has open work on real SQL projection comparisons, duplicate and null keys, process signals and multiple SDKs, incompatible deployments, conflicting simultaneous settlements, agent tool calls, and tracking retained state after long churn. Freezing a connection only blocks worker traffic. Nightly automation is deferred.
+These initial samples use a model of Materialize and the Python SDK. At that point the [plan](../plans/2026-12-27-simulation-coverage.md) still had open work on real SQL projection comparisons, duplicate and null keys, process signals and multiple SDKs, incompatible deployments, conflicting simultaneous settlements, agent tool calls, and tracking retained state after long churn. Freezing a connection only blocks worker traffic. Nightly automation is deferred.
 
 ## Extended simulation campaigns
 
-For the named workload families below, run `uv run python -m tests.simulation.search explore --family NAME --start 1 -n 16 --shrink-seconds 0`. Each campaign covers seeds 1 through 16. The replay and publication mutation checks use the family index as an additional seed.
+For the named workload families below, run `uv run python -m tests.simulation.search explore --family NAME --start 1 -n 16 --shrink-seconds 0`. Each campaign covers seeds 1 through 16. The replay and publication mutation checks also run at the family index.
 
 ### Agents and tools (`agents`)
 
@@ -120,3 +120,13 @@ All 16 schedules waited and then woke, with no premature or missing output detec
 ### Retention and cleanup
 
 All eight histories in `test_maintenance.py` passed the pin and trim checks. Both maintenance strategies drained each history while preserving every latest version, including tombstones. This covers the runtime's cleanup commands. Actual database query execution remains out of scope.
+
+### Java and TypeScript workers
+
+`uv run python -m tests.simulation.sdk --start 0 -n 128` ran 1,390 invocations per SDK. Both matched the model on every request sequence and outcome. The 128 sagas finished with 51 successes, 69 compensations and eight blocked reversals. The histories also reached 290 paused states, 107 sleeps and 199 wakeups.
+
+**Open build issue.** With JDK 26 and protoc 36.2, `sdk-java/build.sh` compiled the SDK, but loading the first application threw `ProtobufRuntimeVersionException` (generated 4.36.2, runtime 4.35.1). The build cache key omits the compiler version, so changing `PROTOC` alone can reuse incompatible classes. A fresh local build with protoc 35.1 completed the campaign. The build script and dependencies remain unchanged.
+
+### Combined verification
+
+All 161 tests under `tests/simulation` passed in six local shards, including the publication mutations and journal replays. The SDK campaign runs separately. The samples found no new confirmed framework defect. Real Materialize and network behavior remain outside this campaign.

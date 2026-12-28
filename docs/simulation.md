@@ -106,8 +106,23 @@ The seeds come from the number of the CI run, so no two searches try the same sc
 
 ## Deployment histories
 
-Run `uv run pytest -q tests/simulation/test_upgrades.py` to exercise deployment and activation against a simulated catalog. Each seed mixes 40 commands with changes in worker availability and open operations. The independent model checks compatibility against all registered builds, including rollback, forced activation and the catalog state after a refusal. Select an individual history with `-k 'history[7]'`.
+Run `uv run pytest -q tests/simulation/test_upgrades.py` to exercise deployment and activation against a simulated catalog. Each seed mixes 40 commands with changes in worker availability and open operations. The independent model checks compatibility against all registered builds, including rollback, forced activation and the catalog state after a refusal. Replay one history with `uv run pytest -q 'tests/simulation/test_upgrades.py::test_deployment_history[7]'`.
 
 ## Retention and cleanup
 
 Run `uv run pytest -q tests/simulation/test_maintenance.py`. Each generated run records the actual DDIR trim commands and checks lookup retention against outstanding pins at every cut. The same publication stream then feeds two simulated mirrors. Both run the runtime maintenance code with random page sizes and interleaved writes. One supports blind retraction and the other uses keyed deletion. The simulated mirror implements the obsolete-row selection and write effects in memory.
+
+## Java and TypeScript worker simulations
+
+The optional cross-language campaign uses the Java and TypeScript worker test kits. It needs the [Java build tools](../sdk-java/README.md), Node 24.2 or later and both targets of the SDK core. Use a Protobuf compiler compatible with the Java dependency in `sdk-java/pom.xml`. The campaign runs locally without a service or a database.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo build --locked --release --manifest-path sdk-core/Cargo.toml -p mz-sdk-ffi
+cargo build --locked --release --manifest-path sdk-core/Cargo.toml -p mz-sdk-ffi --target wasm32-unknown-unknown
+npm ci --prefix sdk-typescript --ignore-scripts
+npm run build --prefix sdk-typescript
+uv run python -m tests.simulation.sdk --start 0 -n 128
+```
+
+Each seed generates reads around a deadline and a sequence of provider replies for a three-step saga. The kits run a fresh invocation for each snapshot. The Python model checks the ordered requests, targets, wakeups, waiting and paused states, result, failed action and reverse compensation order. The SDKs share the Rust core, so each must independently match the model. Replay `order-17` with `--start 17 -n 1`. The kits supply replies directly and do not simulate transport or persistence between invocations.
