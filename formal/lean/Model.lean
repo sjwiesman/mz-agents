@@ -6,6 +6,7 @@ import History
 import Reconciliation
 import Ledger
 import Line
+import Isolation
 
 namespace MzAgents.Resolver
 

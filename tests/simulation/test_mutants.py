@@ -402,9 +402,40 @@ MUTANTS = {
         "alone",
     ),
     "forget the dead processes while a row rests": Mutant(
-        program(("(evaluations | map((o, _) -> (o inject Evaluate, ())))", "(demand | map((job, _) -> (job, ())))")),
+        program(("(continuing | map((o, _) -> (o inject Evaluate, ())))", "(demand | map((job, _) -> (job, ())))")),
         KILLER,
-        "alone",
+        "death history",
+    ),
+    "discard a process loss during suspension": Mutant(
+        program(
+            (
+                "let counted = one_more + as_before;",
+                """
+            let requested_evals = evaluations | map((o, _) -> (o inject Evaluate, ()));
+            let counted = (one_more(job, n) * requested_evals(job, _) |- (job, n)) + as_before;
+        """,
+            )
+        ),
+        explore(0, "isolation"),
+        "death history",
+    ),
+    "forget a previous process loss when demand pauses": Mutant(
+        program(
+            (
+                "let counted = one_more + as_before;",
+                """
+            let requested_evals = evaluations | map((o, _) -> (o inject Evaluate, ()));
+            let counted = one_more + (as_before(job, n) * requested_evals(job, _) |- (job, n));
+        """,
+            )
+        ),
+        explore(2, "isolation"),
+        "death history",
+    ),
+    "keep a retired evaluation's process history": Mutant(
+        program(("let continuing = retained_owners(", "let continuing = loss_owners(")),
+        explore(6, "isolation"),
+        "death history",
     ),
     "take a silent worker for a dead process": Mutant(
         program(

@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 
 from .clock import execute, now
-from .generate import order, price, refund, stock, trip
+from .generate import isolation, order, price, refund, stock, trip
 from .run import World, run
 from .schedule import Edit, Fault, Mood, Schedule, Worker
 
@@ -243,3 +243,35 @@ def test_a_slow_row_keeps_its_company():
     assert not result.broken
     assert [kind for _, kind, _ in seen] == ["unanswered"]
     assert result.reached["a job ran alone"] == 0
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_isolation_lifetimes(seed):
+    """Exercise overlapping arrivals, suspended owners, retirement and re-use across a sweep of loss timings."""
+    result = run(isolation(seed))
+    assert not result.broken, result.broken
+    assert {("fulfil", "quote"), ("fulfil", "x")} <= result.answers.keys()
+    if seed < 4:
+        assert result.reached["a suspended job answered alone under contention"]
+        assert result.reached["work started while an isolated job rested"]
+        assert ("fulfil", "other") in result.answers
+        event = (
+            "a process loss arrived during suspension",
+            "a process loss coincided with suspension",
+            "an evaluation suspended after a process loss",
+            "a process loss arrived during suspension",
+        )[seed]
+        assert result.reached[event]
+    elif seed == 4:
+        assert result.reached["a duplicate driver kept its history"]
+    elif seed == 5:
+        assert result.reached["a blocked driver kept its history"]
+    elif seed == 6:
+        assert result.reached["a job retired with process losses"]
+    elif seed == 7:
+        assert result.reached["an assignment outlived its driver"]
+    elif seed == 8:
+        assert result.reached["a person retried a failure"]
+    else:
+        assert result.reached["a reply cleared one process death"] >= 2
+        assert not result.reached["a job ran alone"]

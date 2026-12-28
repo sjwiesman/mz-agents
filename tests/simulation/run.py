@@ -11,7 +11,8 @@ always
   graph          each publication agrees with the source, seal and observation version
   right then     an answer is right for the rows and the build at the moment that it is from
   in order       the job that has waited longest goes to the process that runs the fewest
-  alone          a job that was in two dying processes in a row runs alone, and no other job does
+  death history  each process loss counts until the job answers or retires, even while it waits
+  alone          a job that lost two processes runs without neighbors until it answers
   own fault      a job is given up for three losses that were its own, or for one of a process that it had alone
   retry delay    an evaluation waits out the pause after a loss, even when its inputs change
   connected      a process that reads keeps its connection, however slow that is
@@ -190,9 +191,9 @@ class World:
             self.reach("accepted an altered reply")
         match event:
             case Lost(id, fate) | Settlement(id, _, fate):
-                self.line.ended(id, fate)
+                self.line.outcomes[tuple(id)] = fate
             case Completion(id):
-                self.line.ended(id, ANSWERED)
+                self.line.outcomes[tuple(id)] = ANSWERED
         match event:
             case Slot(number, open=False):
                 self.left = True
@@ -243,16 +244,8 @@ class World:
 
     def remember(self):
         now = deepcopy(self.db.tables), self.db.active
-        if self.past:
-            self.line.deleted |= self.rows(self.past[-1][1]) - self.rows(now[0])
         if not self.past or self.past[-1][1:] != now:
             self.past.append((self.db.oracle, *now))
-
-    @staticmethod
-    def rows(tables: dict[str, dict[str, Any]]) -> set[tuple[str, str]]:
-        """The job that every row stands for."""
-        names = {"fulfil": "app.orders", "travel": "app.trips", "claim": "app.requests"}
-        return {(workflow, key) for workflow, table in names.items() for key in tables.get(table, ())}
 
     def judge(self):
         """Compare each new answer with the rows and the build at its epoch."""
@@ -492,7 +485,7 @@ class World:
 
                 async def advanced(*args) -> int:
                     epoch = await advance(*args)
-                    self.line.check(epoch, self.rows(self.db.tables))
+                    self.line.check(epoch)
                     return epoch
 
                 with patch.object(db, "advance", advanced):

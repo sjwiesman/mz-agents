@@ -44,6 +44,7 @@ A search saves the original schedule and a diagnostic report for every failure i
 | `accounting` | Run competing jobs under rolling token estimates, measured usage, reusable slots and live prices on windowed credit. Reconstruct admission limits at each start. |
 | `timers` | Move and revoke timers while a required view loses and regains readiness. Check every wakeup against the input history. |
 | `graph` | A frozen price, a loop, grouped versioned observations with expiry and a downstream reader agree with the pinned inputs. |
+| `isolation` | Move process losses across rollback, provider waits, duplicated keys and interrupted driver readiness. Check that a retry has no neighbors and that competing work finishes. |
 | `recovery` | Repair crashing inputs across retry delays with nobody to force retries. Check for early retries and missing wakeups. |
 | `links`, `packets` | Shared slow connections, departures, full buffers and large round trips near 64 KiB and 1 MiB alongside a short quote. |
 
@@ -67,7 +68,9 @@ A fault strikes at the nth frame sent or received, some time after a frame is ou
 
 ## Properties
 
-The [application](../tests/simulation/shop.py) has a path for each kind of request. Its provider writes down what really happened. The [properties](../tests/simulation/run.py) use that record, the rows and the public views. They never ask the engine what it thinks should be true, with one exception. To judge the [order of the jobs](../tests/simulation/line.py), the simulator reads from the dataflow which jobs are ready and which workers are free. It then keeps the line itself, as a plain dict, and compares every assignment with it. It also keeps a ledger of how each job ended and who ran beside it. The ledger says who has to run alone, and whether a job that was given up had only itself to blame. The properties hold at every commit, or once the faults have stopped and the work is done. Each version of the code has other prices, so an answer tells which build it is from. The docstring of `run.py` lists them.
+The [application](../tests/simulation/shop.py) has a path for each kind of request. The [properties](../tests/simulation/run.py) check the provider record, input rows and public views. The [scheduler checks](../tests/simulation/line.py) observe which jobs are ready and which slots are occupied, maintain a separate queue in Python and predict each assignment.
+
+**Process history.** The simulator records outcomes by assignment ID and applies them when the corresponding completion reaches the dataflow. At each closed timestamp it counts driver copies using the workload's bindings and tracks blocked sources, terminal bindings and running assignments. Its independent death counts determine which evaluations must run alone. It checks the runtime's retained counts and isolation flags, the process chosen for each start, and whether another job joins before release. Run `uv run --locked python -m tests.simulation.search explore --family isolation --start 0 -n 10` for a sweep including withdrawal, key reuse, and replies between crashes.
 
 [Mutants](../tests/simulation/test_mutants.py) show that the properties can fail. Each one breaks the runtime in one way, such as sending a lost action again, and names the property that has to notice. The generated controls also perturb final values, retract bindings and change balances one at a time. Restoring the publication must restore a clean result.
 

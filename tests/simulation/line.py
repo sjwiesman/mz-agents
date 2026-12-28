@@ -26,6 +26,13 @@ output "line_busy" = hosted(id, _) * held(id, job) |- (id, job)
     | map((id : AssignmentId, job) -> (id.slot, {NAME}));
 output "line_started" = assigned | map((id : AssignmentId, (job, _)) -> (id, {NAME}));
 output "line_alone" = alone | map((job, _) -> ({NAME}, ()));
+output "line_done" = done;
+output "line_drivers" = rows | map(((s, k), _) -> (s, k))
+    | join(drivers, (_, (k, fn)) -> ((fn, k), ()));
+output "line_blocked" = blocked_drivers;
+output "line_bound" = bound_drivers;
+output "line_requested" = evaluations | map((o, _) -> (o, ())) | distinct;
+output "line_deaths" = deaths_kept | map((job, n) -> ({NAME}, n));
 output "line_needed" = concerned | map((job, _) -> ({NAME}, ()));
 output "line_strikes" = strikes_now | map((o, s : Strike) -> (o, (s.at, s.own, s.deaths)));
 output "line_parked" = (giving_up | map((o, _) -> (o, ()))) + (spent_calls | map((r, _) -> (("", r), ())));
@@ -73,6 +80,8 @@ class Run:
     process: int
     # Whether another job ran in the process at any time during this one.
     company: bool
+    isolated: bool
+    contested: bool = False
 
 
 @dataclass
@@ -85,6 +94,7 @@ class Losses:
     others: int = 0
     # Whether the last end was that of a process with several jobs.
     crowd: bool = False
+    paused: bool = False
 
 
 class Line:
@@ -98,24 +108,52 @@ class Line:
         # The process of every slot there ever was, as the network knows it.
         self.homes: dict[int, int] = {}
         self.waiting: dict[Job, int] = {}
-        # Who runs alone according to the dataflow, and what it should know about that.
+        # Outcomes arrive before the dataflow closes their timestamps. Apply them at the matching done pulse.
+        self.outcomes: dict[tuple[int, int], int | None] = {}
+        self.drivers: Counter[Job] = Counter()
+        self.blocked: set[str] = set()
+        self.bound: set[Job] = set()
+        self.requested: set[Job] = set()
+        self.needed: set[Job] = set()
+        self.deaths: dict[Job, int] = {}
+        self.expected: set[Job] = set()
         self.alone: set[Job] = set()
         self.runs: dict[tuple[int, int], Run] = {}
         self.losses: dict[Job, Losses] = {}
         # Earliest legal retry of each outstanding evaluation, in logical milliseconds.
         self.retry_at: dict[Job, int] = {}
-        # Rows that were deleted. If one comes back at once, the dataflow may not have noticed.
-        self.deleted: set[Job] = set()
 
     async def follow(self, db: Server):
-        names = ("ready", "slots", "busy", "started", "alone", "needed", "strikes", "parked")
+        names = (
+            "ready",
+            "slots",
+            "busy",
+            "started",
+            "alone",
+            "needed",
+            "strikes",
+            "parked",
+            "drivers",
+            "blocked",
+            "bound",
+            "requested",
+            "deaths",
+            "done",
+        )
         self.tails = {name: await db.tail(f"line_{name}") for name in names}
 
     def ended(self, id: tuple[int, int], fate: int | None):
         """The engine says how a job ended. Nobody ran it if the fate is None."""
-        if (run := self.runs.pop(tuple(id), None)) is None or fate is None:
+        run = self.runs.pop(id)
+        if fate is None:
             return
         losses = self.losses.setdefault(run.job, Losses())
+        if run.isolated and not run.company:
+            self.reach("a job ran alone")
+            if run.contested and fate == ANSWERED:
+                self.reach("an isolated retry answered under contention")
+                if losses.paused:
+                    self.reach("a suspended job answered alone under contention")
         losses.crowd = fate == DIED and run.company
         if fate == DIED:
             losses.deaths += 1
@@ -124,23 +162,36 @@ class Line:
         if losses.crowd and losses.deaths > 1:
             self.reach("a job with company was lost twice")
         if fate == ANSWERED:
+            if losses.deaths == 1:
+                self.reach("a reply cleared one process death")
             losses.deaths = 0
-            self.deleted.discard(run.job)
+            losses.paused = False
 
-    def check(self, epoch: int, rows: Collection[Job]):
+    def check(self, epoch: int):
         """Go through the times that have closed. A deadline can start work between two cuts.
 
-        rows has every row that exists. The dataflow must not forget a job of theirs.
+        Apply driver changes and outcomes at their own cut, even when the source is already ahead.
         """
         moments: dict[int, dict[str, list]] = {}
         for name, tail in self.tails.items():
             for row in tail.drain(epoch):
                 moments.setdefault(row.time, {}).setdefault(name, []).append(row)
         for at in sorted(moments):
-            self.close(at, rows, **moments[at])
+            self.close(at, **moments[at])
 
-    def close(self, at: int, rows: Collection[Job], **changes: list):
-        for name in ("ready", "slots", "alone"):
+    def close(self, at: int, **changes: list):
+        lost = set()
+        for row in changes.get("done", ()):
+            if row.diff > 0:
+                fate = self.outcomes.pop(row.key)
+                if fate == DIED:
+                    lost.add(self.runs[row.key].job)
+                self.ended(row.key, fate)
+        for row in changes.get("drivers", ()):
+            self.drivers[row.key] += row.diff
+            if not self.drivers[row.key]:
+                del self.drivers[row.key]
+        for name in ("ready", "slots", "alone", "needed", "blocked", "bound", "requested"):
             facts = getattr(self, name)
             for row in sorted(changes.get(name, ()), key=lambda row: row.diff):
                 (facts.add if row.diff > 0 else facts.discard)(row.key)
@@ -149,9 +200,8 @@ class Line:
                 self.busy[row.key] = row.value
             else:
                 del self.busy[row.key]
-        for row in changes.get("needed", ()):
-            if row.diff < 0 and row.key not in rows:
-                self.losses.pop(row.key, None)
+        suspended = {row.key for row in changes.get("requested", ()) if row.diff < 0}
+        self.history(at, lost, suspended, changes.get("deaths", []))
         # An input can change before the loss is recorded. The pause still
         # applies even when there is no failure to publish.
         for row in sorted(changes.get("strikes", ()), key=lambda row: row.diff):
@@ -175,11 +225,50 @@ class Line:
             if row.diff > 0 and losses.others < 3 and (losses.crowd or losses.deaths < 3):
                 self.broke("own fault", f"at {at} {row.key} was given up after {losses}")
 
+    def history(self, at: int, lost: set[Job], suspended: set[Job], updates: list):
+        # Derive isolation independently of the runtime's death count and alone flag.
+        # A provider has a resource lifetime. An evaluation has a driver even while it waits.
+        running = {run.job for run in self.runs.values()}
+        for job in running:
+            if job[0] and job not in self.drivers:
+                self.reach("an assignment outlived its driver")
+        for job, losses in list(self.losses.items()):
+            live = job in self.needed
+            if job[0]:
+                live = (job in self.drivers or job[0] in self.blocked) and job not in self.bound
+            if not live and job not in running:
+                if losses.deaths:
+                    self.reach("a job retired with process losses")
+                del self.losses[job]
+            elif job[0] and losses.deaths and job not in self.requested and not losses.paused:
+                losses.paused = True
+                if job not in lost:
+                    self.reach("an evaluation suspended after a process loss")
+                elif job in suspended:
+                    self.reach("a process loss coincided with suspension")
+                else:
+                    self.reach("a process loss arrived during suspension")
+                if self.drivers[job] > 1:
+                    self.reach("a duplicate driver kept its history")
+                if job[0] in self.blocked and job not in self.drivers:
+                    self.reach("a blocked driver kept its history")
+        for row in sorted(updates, key=lambda row: row.diff):
+            if row.diff < 0:
+                self.deaths.pop(row.key, None)
+            else:
+                self.deaths[row.key] = row.value
+        counts = {job: losses.deaths for job, losses in self.losses.items() if losses.deaths}
+        self.expected = {job for job, n in counts.items() if n >= 2}
+        if counts != self.deaths:
+            self.broke("death history", f"at {at} retained {self.deaths}, expected {counts}")
+        if self.expected != self.alone:
+            self.broke("alone", f"at {at} isolated {self.alone}, expected {self.expected}")
+
     def match(self, at: int, started: list):
         # Jobs that arrive together can go in any order, except that a service goes first.
         turns = {job: (since, bool(job[0])) for job, since in self.waiting.items()}
-        lines = [sorted(turns[job] for job in turns if (job in self.alone) == lone) for lone in (True, False)]
-        lone = {slot: job in self.alone for slot, job in self.busy.items()}
+        lines = [sorted(turns[job] for job in turns if (job in self.expected) == lone) for lone in (True, False)]
+        lone = {slot: job in self.expected for slot, job in self.busy.items()}
         right = sorted(places(self.slots, lone, self.homes, *lines))
         pairs = sorted((row.key[0], row.value) for row in started)
         jobs = {job for _, job in pairs}
@@ -200,6 +289,9 @@ class Line:
             del self.waiting[job]
         for row in started:
             self.begin(at, row.key, row.value)
+        for run in self.runs.values():
+            if run.isolated and self.waiting:
+                run.contested = True
 
     def begin(self, at: int, id: tuple[int, int], job: Job):
         """See who is in the process already, and whether this job may join."""
@@ -208,14 +300,12 @@ class Line:
                 self.broke("retry delay", f"{job} started at {at} before {due}")
             else:
                 self.reach("an evaluation retried after its pause")
-        process, deaths = self.homes[id[0]], self.losses.get(job, Losses()).deaths
+        process = self.homes[id[0]]
         others = [run for run in self.runs.values() if run.process == process]
-        run = self.runs[tuple(id)] = Run(job, process, bool(others))
+        if self.expected.difference(self.ready, self.busy.values()):
+            self.reach("work started while an isolated job rested")
+        run = self.runs[tuple(id)] = Run(job, process, bool(others), job in self.expected)
         for other in others:
             other.company = True
-        if (deaths >= 2) != (job in self.alone) and job not in self.deleted:
-            self.broke("alone", f"at {at} {job} started after {deaths} dead processes")
-        if others and any(other.job in self.alone for other in (run, *others)):
+        if others and any(other.isolated for other in (run, *others)):
             self.broke("alone", f"at {at} {job} joined {[other.job for other in others]} in process {process}")
-        if deaths >= 2:
-            self.reach("a job ran alone")

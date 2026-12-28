@@ -346,11 +346,79 @@ FAMILIES = (
     "warehouse",
     "accounting",
     "timers",
+    "isolation",
 )
+
+
+def isolation(seed: int) -> Schedule:
+    """Vary the lifetime of an owner between process losses and a contested retry."""
+    rng = Random(f"isolation {seed}")
+    workers = [Worker(process=1, until=500)]
+    # Bring several lanes back together with more work than processes.
+    workers += [Worker(at=1500, process=3) for _ in range(rng.randint(2, 4))]
+    edits = [price(-2), price(rng.randint(1, 9), at=550), order("quote", "price", at=rng.randint(1350, 1500))]
+    moods: list[Mood] = []
+    switches: list[Switch] = []
+    faults: list[Fault] = []
+    # Random search samples a family once per rotation of five-seed blocks.
+    # Advance the case too so a fixed stride cannot keep picking the same scenario.
+    case = (seed + seed // (5 * len(FAMILIES))) % 10
+    if case < 4:
+        # Build 1 waits on a fee. Build 2 fails while reevaluating the same owner.
+        # Roll back on either side of the loss or in the cut that delivers it.
+        workers.append(Worker(code=2, build=2, process=2))
+        edits += [order("x", "fee"), order("other", "price", sku="b", at=350)]
+        activate = rng.randint(45, 65)
+        rollback = activate + (rng.randint(3, 8), 12, rng.randint(20, 40), 5)[case]
+        switches = [Switch(activate, 2, activate), Switch(rollback, 1)]
+        faults.append(Fault(0, "act", 1, "stall", rng.randint(90, 130)))
+        moods.append(Mood("fulfil", "x", "crash", 1, 2))
+        if case == 3:
+            edits.append(order("x", "fee", units=2, at=800))
+    else:
+        edits.append(order("x", "price"))
+        pause = rng.randint(100, 300)
+        resume = rng.randint(600, 900)
+        if case == 4:
+            edits += [Edit(pause, "app.copies", "x", {}), Edit(resume, "app.copies", "x")]
+        elif case == 5:
+            edits += [
+                Edit(pause, "app.coverage", "orders", {"ready": False}),
+                Edit(pause, "app.orders", "x"),
+                Edit(resume, "app.coverage", "orders"),
+                order("x", "price", at=resume),
+            ]
+        elif case == 6:
+            edits += [Edit(pause, "app.orders", "x"), order("x", "price", at=resume)]
+        elif case == 7:
+            # Withdraw and restore the owner while its first assignment is in flight.
+            edits += [Edit(21, "app.orders", "x"), order("x", "price", at=24)]
+        elif case == 8:
+            # Three crashes, followed by an explicit retry from the clerk.
+            moods.append(Mood("fulfil", "x", "crash", 3))
+        else:
+            # Get an answer between two crashes. Each loss starts a new count.
+            edits += [price(-2, at=2000), price(5, at=2600)]
+    return Schedule(
+        tuple(sorted(edits, key=lambda edit: edit.at)),
+        tuple(workers),
+        tuple(faults),
+        tuple(moods),
+        tuple(switches),
+        slots=len(workers),
+        tick=10,
+        fence_ms=10,
+        clerk=100 if case == 8 else 0,
+        calm=3000,
+        workload="isolation",
+        note=f"isolation {seed}",
+    )
 
 
 def explore(seed: int, family: str | None = None) -> Schedule:
     family = family or FAMILIES[seed % len(FAMILIES)]
+    if family == "isolation":
+        return isolation(seed)
     rng = Random(f"{family} {seed}")
     edits = [price(3), order("quote", "price", at=rng.randint(120, 500))]
     moods: list[Mood] = []

@@ -84,12 +84,18 @@ class Materialize:
             readiness = list(self.tables.get("app.coverage", {}).values())
             if len(readiness) != 1 or readiness[0]["ready"] is not True:
                 yield "rows", "app.signals", None, "blocked", None, None, None
+        # A loading source can temporarily lose all copies of a key. A duplicate
+        # makes a key unreadable even when both copies contain the same bytes.
+        if self.tables.get("app.coverage", {}).get("orders", {}).get("ready") is False:
+            yield "rows", "app.orders", None, "blocked", None, None, None
         for source, rows in self.tables.items():
-            if source == "app.coverage":
+            if source in ("app.coverage", "app.copies"):
                 continue
             for key, row in rows.items():
                 payload = json.dumps(row, separators=(",", ":"), sort_keys=True)
                 yield "rows", source, key, payload, None, None, None
+                if source == "app.orders" and key in self.tables.get("app.copies", {}):
+                    yield "rows", source, key, payload, None, None, None
                 for of, name in self.live:
                     if of == source and isinstance(row.get(name), int):
                         yield "facts", source, key, "", name, row[name], None

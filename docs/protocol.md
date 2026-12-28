@@ -216,7 +216,11 @@ When a connection closes, every job in that worker process may be lost, and nobo
 - **A process that dies.** After two in a row, the job makes its next attempt alone in its process. If that one dies as well, the job is parked. An answer of any kind in between starts the count again.
 - **A timeout or a broken reply** is the job's own. Three in a row park it, and it never needs a process to itself. A row can lose a worker in both ways, and then each kind counts alone, with 10 seconds between the attempts.
 
-The mark belongs to the job. A changed row, `mw.retries` or a new build lets a parked row run again, but still alone, until it answers. It covers calls as well. An idempotent action goes out again for as long as it takes, and from the third dead process on it goes out alone.
+The mark belongs to the job. For an evaluation, this means the workflow and its driver key. An edit, a request in `mw.retries`, a change of build or a rollback can let the job run again. Its next attempt still needs isolation after two process deaths. A suspended evaluation keeps the mark without reserving a worker. For example, a rollback can leave an order waiting for a fee when a process loss arrives. The loss counts, and the provider's answer to the fee request clears no deaths for the order.
+
+An evaluation reply clears the mark. So does confirmed withdrawal of the driver or a terminal binding once no assignment remains. A duplicate row or a source still loading cannot establish withdrawal. While the assignment runs, its process remains protected even if the row disappears. If the key returns before the assignment ends, its history continues.
+
+For a provider call the mark belongs to the resource. An idempotent action goes out again for as long as it takes, and after two process deaths it goes out alone.
 
 [assignment.ddp](../packages/runtime/src/mz_workflows_runtime/ddp/program/assignment.ddp) finds the process. It takes an idle one, or gives the one with the fewest jobs nothing new until it is empty. While other jobs wait, at most a quarter of the processes are used this way, and at least one. With a single process all other jobs wait for the one that runs alone. With one worker in each process nobody has company anyway.
 

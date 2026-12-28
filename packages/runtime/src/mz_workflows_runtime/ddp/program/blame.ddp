@@ -58,21 +58,37 @@ let survived = fates(id, 0) * busy(id, job) |- (job, ());
 -- It also covers calls. An idempotent action whose handler crashes is sent
 -- again and again, see doubts.ddp. From the third time on it is alone.
 --
---   concerned   Job -> () while somebody needs it or it runs
+--   counted           Job -> number of deaths, including this cut
+--   loss_owners       evaluation owners with at least one loss
+--   retained_owners   owners still present or awaiting source readiness
+--   concerned         jobs whose loss history can still matter
 --
--- The count ends with the need for the job. A job that still runs keeps it,
--- because others may not join a process until the job in it is done.
+-- Say a rollback leaves A17 waiting for a fee at 239. Its process loss
+-- arrives at 259. The assignment ends and there is no evaluation until
+-- the fee arrives at 286. A17 still owns its first death at 286, even
+-- though nothing in that interval calls for a worker.
 var deaths : (Job, int);
-let concerned = (evaluations | map((o, _) -> (o inject Evaluate, ())))
+let one_more = (lost_there(job, _) * deaths(job, n) |- (job, n) | map((job, n) -> (job, (n, 1) add)))
+    + (lost_there(job, _) * !deaths(job, _) |- (job, 1));
+let as_before = deaths(job, n) * !lost_there(job, _) |- (job, n);
+let counted = one_more + as_before;
+let loss_owners = counted(Evaluate(o), _) |- (o, ());
+
+-- A first attempt can die before it saves a root. Test its driver directly.
+-- Duplicates still establish presence. A loading source cannot prove absence.
+-- A permanent binding ends the owner's work. While any assignment is still
+-- running it keeps its protection, even if the driver has already gone.
+let retained_owners = (loss_owners(o, _) * ?present(o, _) |- (o, ()))
+    + (loss_owners | map((o : Owner, _) -> (o.workflow, o))
+        | join(blocked_drivers, (_, (o, _)) -> (o, ()))) | distinct;
+let continuing = retained_owners(o, _) * !bound_drivers(o, _) |- (o, ());
+let concerned = (continuing | map((o, _) -> (o inject Evaluate, ())))
     + (offers | map((k : Applicant, _) -> (k.resource inject Service, ())))
     + (candidates_for_service + (open_doubts + new_doubts | map((r, d : Doubt) -> (r, d.offer)))
         | map((r, _) -> (r inject Service, ())))
     + running
     | distinct;
-let one_more = (lost_there(job, _) * deaths(job, n) |- (job, n) | map((job, n) -> (job, (n, 1) add)))
-    + (lost_there(job, _) * !deaths(job, _) |- (job, 1));
-let as_before = deaths(job, n) * !lost_there(job, _) |- (job, n);
-let deaths_now = one_more + as_before | join(concerned, (job, (n, _)) -> (job, n));
+let deaths_now = counted | join(concerned, (job, (n, _)) -> (job, n));
 let deaths_kept = deaths_now(job, n) * !survived(job, _) |- (job, n);
 set deaths = deaths_kept;
 let alone = deaths_kept | filter((_, n) -> (n, 2) ge) | map((job, _) -> (job, ()));

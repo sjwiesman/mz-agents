@@ -148,9 +148,9 @@ Both schedules passed and their journals replayed identically with one, two and 
 
 ## Process isolation across a build rollback
 
-**Open framework defect.** [CI run 245](https://github.com/sjwiesman/mz-agents/actions/runs/52199556411/job/161417959440) on `3f6fafef` found `alone` in seed 2450283 (`original-7b2781259b04.json`). The [protocol](../protocol.md#who-is-to-blame) requires the next attempt after two consecutive process deaths to run alone. Neither order was deleted and neither evaluation answered between the two deaths.
+**Resolved framework defect.** [CI run 245](https://github.com/sjwiesman/mz-agents/actions/runs/52199556411/job/161417959440) on `3f6fafef` found `alone` in seed 2450283 (`original-7b2781259b04.json`). The [protocol](../protocol.md#who-is-to-blame) requires the next attempt after two consecutive process deaths to run alone. Neither order was deleted and neither evaluation answered between the two deaths.
 
-| Virtual ms | What the runtime sees for order `o1` |
+| Virtual ms | What the original runtime saw for order `o1` |
 | ---: | --- |
 | 191 | Build 2 starts the evaluation. |
 | 239 | Rollback to build 1 restores a suspended evaluation waiting for a provider. The order is still present. |
@@ -159,15 +159,22 @@ Both schedules passed and their journals replayed identically with one, two and 
 | 349 | The next process loss arrives. The engine counts only one death. |
 | 1,349 | The next attempt starts without isolation. Order `o0` has the same problem at 1,498 ms. |
 
-[blame.ddp](../../packages/runtime/src/mz_workflows_runtime/ddp/program/blame.ddp#L65-L78) joins the death count to `concerned`. When the first loss removes the running assignment during the gap in evaluation demand, that join drops the death. The provider reply does not count as an answer from the evaluation.
+The old join to `concerned` dropped the first death because the running assignment ended during the gap in evaluation demand. [blame.ddp](../../packages/runtime/src/mz_workflows_runtime/ddp/program/blame.ddp) now checks driver presence and source readiness for owners with a loss. The provider reply does not count as an answer from the evaluation.
 
-The original retries happened to have no neighbors. The [diagnostic schedule](rollback-isolation.json) adds an unrelated order at 1,355 ms. Process 11 accepts it on slot 19 while `o1` still runs on slot 18. All three answers are correct, but another process death could take the unrelated order down too. Extend generated coverage across activation, rollback, temporary suspension and competing arrivals.
+The original retries happened to have no neighbors. The [diagnostic schedule](rollback-isolation.json) adds an unrelated order at 1,355 ms. Before the fix process 11 accepted it on slot 19 while `o1` still ran on slot 18. After the fix the order starts at 1,443 ms when `o1` releases the process. Both affected orders retry alone and return `11`. The unrelated order returns `2`.
 
 ```sh
 uv run --locked python -m tests.simulation.search random --start 2450283 -n 1 --shrink-seconds 0
 uv run --locked python -m tests.simulation.search replay docs/simulation-findings/rollback-isolation.json
+uv run --locked python -m tests.simulation.search explore --family isolation --start 70 -n 30 -j 2
 ```
 
 The same CI run also found `progress` in recovery seed 2450010. This repeats the [simulator timeout](#input-repair-during-worker-loss) fixed in `1dfe1991`. The old simulator stopped at 102,418 ms. The earliest legal retry was at 111,430 ms. The current simulator observed the correct answer `3` for `c` at 112,032 ms.
 
 The job was cancelled before artifact upload. Both regenerated originals match the schedule hashes printed by CI. Their journals and the diagnostic variant replay identically with one, two and four DDIR threads.
+
+**Verification.** Before the fix four generated rollback schedules allowed another job to share the retry. Two further schedules lost history on a duplicate driver and a temporarily blocked source. After the fix all 30 isolation schedules from seeds 70 through 99 passed. Twelve ran a previously suspended job alone under contention. Three saw a loss in the same cut as suspension. Three each exercised ambiguous keys, unconfirmed absence, retirement with losses, and deletion during an assignment.
+
+The [blame model](../../formal/spec/Blame.tla) checked 52,767 distinct states. Its eight mutations violated the expected invariants or liveness property. The [Lean proof](../../formal/lean/Isolation.lean) covers unbounded sequences of cuts.
+
+All 179 simulation tests and 13 DDIR assignment tests passed locally. The 34 TLC models held, all 176 mutations produced their expected violations, and the Lean audit passed. Real Materialize and network checks remain in CI.
