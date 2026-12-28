@@ -162,7 +162,10 @@ fn is_name(name: &str) -> bool {
 
 fn is_relation(name: &str) -> bool {
     name.split_once('.').is_some_and(|(schema, relation)| {
-        !schema.is_empty() && !relation.is_empty() && !relation.contains('.') && !name.contains('\0')
+        !schema.is_empty()
+            && !relation.is_empty()
+            && !relation.contains('.')
+            && !name.contains('\0')
     })
 }
 
