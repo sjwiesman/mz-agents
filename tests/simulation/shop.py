@@ -40,7 +40,15 @@ from .schedule import Mood
 TIMEOUT = 200
 FEE = 7
 # What each action makes.
-THINGS = {"ship": "van", "mail": "letter", "reserve": "shelf", "charge": "charge", "book": "ticket", "pack": "box"}
+THINGS = {
+    "purchase": "item",
+    "ship": "van",
+    "mail": "letter",
+    "reserve": "shelf",
+    "charge": "charge",
+    "book": "ticket",
+    "pack": "box",
+}
 
 
 class Order(BaseModel):

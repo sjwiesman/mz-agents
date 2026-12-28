@@ -176,6 +176,10 @@ def complete(world: "World", blocked: set[str]):
         from . import agents
 
         agents.check(world)
+    if world.schedule.workload == "warehouse":
+        from . import warehouse
+
+        warehouse.check(world)
     db, broke = world.db, world.result.broke
     answers = db.outputs()
     for key in db.tables.get("app.bookings", {}):

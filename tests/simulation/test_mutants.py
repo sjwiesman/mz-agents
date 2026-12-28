@@ -463,7 +463,9 @@ def test_publication_checks(family):
             elif kind == "bindings" and row[4] is not None and key[1:] in world.decided:
                 changed = (*row[:4], None, *row[5:])
             elif (
-                kind == "balances" and name == "used" and row[2].split("/")[0] in ("stock", "booked", "places", "seats")
+                kind == "balances"
+                and name == "used"
+                and row[2].split("/")[0] in ("stock", "booked", "places", "seats", "inventory")
             ):
                 changed = (*row[:14], (row[14] or 0) + 1)
             else:

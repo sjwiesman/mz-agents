@@ -100,3 +100,7 @@ For the named workload families below, run `uv run python -m tests.simulation.se
 ### Agents and tools (`agents`)
 
 All 16 schedules passed. Each exercised delegation, acting and proposing tools, recovery from invalid arguments and a model that exhausts its turn budget. The random search now rotates across all families even when their number shares a factor with the sampling interval of five.
+
+### Externally managed inventory (`warehouse`)
+
+All 16 schedules passed. Thirteen exercised manual settlement, including three where a purchase took effect after the runtime gave up. No overselling or stranded reservations surfaced. No count changed while a snapshot was in flight in this sample.
