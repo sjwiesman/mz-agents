@@ -11,7 +11,7 @@ import pytest
 
 from mz_workflows_runtime.replay import Fingerprint, replay
 
-from .generate import PATHS, healthy, scenario
+from .generate import FAMILIES, PATHS, explore, healthy, healthy_control, scenario
 from .run import run
 from .schedule import Fault, Schedule, Switch, Worker
 from .search import shrink
@@ -41,25 +41,62 @@ def test_random_healthy_schedules(seed):
 
 def test_a_schedule_survives_its_file():
     for seed in range(50):
-        schedule = scenario(seed)
-        assert Schedule.load(schedule.dump()) == schedule
+        for schedule in (scenario(seed), explore(seed)):
+            assert Schedule.load(schedule.dump()) == schedule
+
+
+def test_generated_population():
+    """Check combinations across a range, independent of which seed supplied them."""
+    plans = [scenario(i) for i in range(512)]
+    assert any(p.rate and any(w.until and w.process for w in p.workers) and p.switches for p in plans)
+    assert any(not p.clerk and p.faults for p in plans)
+    for plan in plans:
+        control = healthy_control(plan)
+        assert not control.moods and not control.faults
+        assert all(not w.killed and w.code == w.build for w in control.workers)
+        assert all(e.row["cents"] >= 0 for e in control.edits if e.table == "app.prices" and e.row)
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_workload_and_replay(family, tmp_path):
+    """Exercise each application with interference, then replay exactly the same engine inputs."""
+    schedule = explore(FAMILIES.index(family), family)
+    journal = tmp_path / "journal"
+    result = run(schedule, journal)
+    assert not result.broken, (schedule.note, result.broken)
+    assert ("fulfil", "quote") in result.answers
+    witness = {
+        "booking": "a booking settled",
+        "lookup": "a booking settled",
+        "market": "a sale bound",
+        "tour": "a saga was ",
+        "decisions": "a page bound",
+        "graph": "a grouped observation reached a reader",
+        "recovery": "a worker was lost during a run",
+        "links": "a worker left on a slow connection",
+        "packets": "a worker sent a multi-piece frame",
+    }[family]
+    assert any(event.startswith(witness) for event in result.reached), schedule.note
+    check_replay(journal, result.fingerprint)
 
 
 SCRIPT = """
 import sys
-from tests.simulation.generate import healthy
+from tests.simulation.schedule import Schedule
 from tests.simulation.run import run
-print(run(healthy(int(sys.argv[1]))).fingerprint)
+print(run(Schedule.load(sys.stdin.read())).fingerprint)
 """
 
 
-def test_a_run_depends_only_on_its_schedule(tmp_path):
+@pytest.mark.parametrize("schedule", [healthy(4), explore(1)], ids=["healthy", "faults"])
+def test_a_run_depends_only_on_its_schedule(schedule, tmp_path):
     """The live engine, other processes with other hash seeds and a replay of the journal do the same."""
-    seed, journal = 4, tmp_path / "journal"
-    here = run(healthy(seed), journal).fingerprint
+    journal = tmp_path / "journal"
+    here = run(schedule, journal).fingerprint
     for hashes in ("1", "2"):
         again = subprocess.run(
-            [sys.executable, "-c", SCRIPT, str(seed)],
+            [sys.executable, "-c", SCRIPT],
+            input=schedule.dump(),
             env={**os.environ, "PYTHONHASHSEED": hashes},
             cwd=ROOT,
             capture_output=True,
@@ -67,6 +104,10 @@ def test_a_run_depends_only_on_its_schedule(tmp_path):
             check=True,
         )
         assert again.stdout.strip() == here
+    check_replay(journal, here)
+
+
+def check_replay(journal, here):
     for threads in (1, 2, 4):
         fingerprint = Fingerprint()
         asyncio.run(replay(journal, fingerprint.see, threads))

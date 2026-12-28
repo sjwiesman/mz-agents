@@ -1,0 +1,94 @@
+# Simulation findings on ddir-runtime
+
+The [coverage audit](../plans/2026-12-27-simulation-coverage.md) used `6e518620` as its baseline. The campaigns below run the extended simulator against the unchanged framework. The JSON files here preserve diagnostic evidence outside test discovery. The [simulation guide](../simulation.md) describes the generated coverage.
+
+## Worker departure and evaluation timeouts
+
+**The timeout is valid under the current contract. The simulator expects too much of a healthy departure.** The [departure schedule](departure.json) still reports `clean leave` for worker 2. Removing the departure produces the same expiry at the same time. All 16 answers arrive, including the correct price of `3` for `c0-1`. No committed effect was lost or repeated. No runtime behavior or timeout assertion was changed during the investigation.
+
+Run from the repository root. The first command after the build returns a failure and writes the journal.
+
+```sh
+eval "$(scripts/build_ddir.sh --release)"
+uv run --locked python -m tests.simulation.search replay docs/simulation-findings/departure.json --journal /tmp/departure.log
+uv run --locked mz-workflows replay /tmp/departure.log
+```
+
+The trace combines the journal with the simulator clock at [assignment and dispatch](../../packages/runtime/src/mz_workflows_runtime/engine.py), receipt by the worker and closure. Times are virtual milliseconds from startup.
+
+| Time | Event |
+| ---: | --- |
+| 861 | The original worker was lost. Its price evaluation is eligible again after the [one-second retry delay](../../packages/runtime/src/mz_workflows_runtime/ddp/program/failures.ddp). |
+| 1,814 | Last closed timestamp before a gap in source progress. |
+| 1,861 | The dataflow assigns the retry to slot 13 at this logical timestamp. Its 1,000 ms lease runs until 2,861. |
+| 2,194 | The listener receives `Leave` from peer 15, the worker for slot 13. |
+| 2,830 | The next progress update closes the gap and retires the slot. While processing the earlier timestamps, the engine dispatches the retry with **31 ms left**. |
+| 2,845 | Worker 2 receives the invocation with 16 ms left. The engine receives lookup batches at 2,854 and 2,869. |
+| 2,873 | Progress crosses 2,861 without a finished reply in the queue. The engine expires the evaluation. |
+| 13,193 | The engine dispatches the next attempt to another worker after the longer retry delay. The price is recovered. |
+
+The [timeout contract](../protocol.md#when-a-worker-or-its-code-fails) measures elapsed time from the assignment timestamp. [DDIR](../../packages/runtime/src/mz_workflows_runtime/ddp/program/failures.ddp) computes the deadline from that timestamp. [Engine.close](../../packages/runtime/src/mz_workflows_runtime/engine.py) can dispatch work from several earlier timestamps as one progress update arrives. The protocol permits [work to cross a departure](../protocol.md#how-a-worker-leaves). Here the **logical** assignment preceded retirement, though its **physical** dispatch followed receipt of `Leave`. That distinction matters for shutdown latency.
+
+| Variation of the same schedule | Outcome for the price retry |
+| --- | --- |
+| Keep all workers in schedule process 3, or move their departure to 3,050 ms | Same expiry at 2,873 ms. The departure check stays silent. |
+| Set the subscription tick to 950 ms | Dispatch at 2,780, finish at 2,843, normal departure. Ticks of 900 and 500 ms also passed. |
+| Set the lease to 1,100 ms or the [listener default](../../packages/runtime/src/mz_workflows_runtime/listener.py) of 30,000 ms | Finish at 2,893, normal departure at 2,911. |
+| Set the tick to 1,200 ms | The runtime dispatches and expires two evaluations in the same turn at 3,030, including one on a worker that was staying. |
+
+All ten variations returned all 16 answers. The risk is real when progress stalls for most of a lease. A worker can have no execution time and still incur a retry. Changing the start of the lease would change the contract. A simulation follow-up should verify the assignment deadline, whether a finish was already queued, and eventual recovery before accepting any expiry during departure. Keep rejecting premature closure.
+
+## Saga investigation
+
+**No violation of the [saga contract](../coordination.md) was observed.** The original audit injected a false `compensated` publication. The old checker accepted it. The runtime itself returned `blocked` for that refusal. A separate [historical lost refund](../../tests/simulation/regressions/a-refund-is-lost.json) came from the simulated clerk supplying a charge receipt for a refund. Commit `5f7d264f` corrected the clerk. On replay, the refund became unknown after a disconnect, settled successfully with a JSON `null` receipt, and only then produced `compensated`.
+
+The original three-step workload gave each saga exclusive keys. A 96-schedule search passed but could never check reuse across owners. The [tour generator](../../tests/simulation/generate.py) now lets an independent workflow race a saga for a charge or a packing operation. The [checker](../../tests/simulation/checks.py) tracks the acquirer and settlement times, verifies reversal order and checks incomplete histories even when no final output exists. The [provider check](../../tests/simulation/run.py) also verifies who earned every attempted inverse, including refused attempts.
+
+I compared the provider calls, delivery history and public outcomes across **398 trips** in 26 two-step schedules from `enumerate_moods()` and 96 three-step schedules from `explore(seed, "tour")` for seeds 1 through 96. The counts below describe trips, which can exercise several behaviors.
+
+| Behavior | Evidence |
+| --- | --- |
+| A provider explicitly refuses a refund | All 19 charge refusals during reversal and all 12 packing reversals that were refused produced `blocked`. |
+| A charge refund first has an unknown outcome | Of 115 such refunds, 32 led to `compensated`, 52 to `blocked` and 31 stayed unresolved without a terminal output. No saga continued reversal past an unresolved inverse. |
+| A saga uses a receipt acquired by another workflow | 51 trips reached a shipping refusal with a shared receipt and attempted to undo their own step. 33 compensated and 18 blocked. No attempt targeted the other owner's acquisition. |
+
+All 143 trips reporting `compensated` had provider evidence of successful reversals of their own acquisitions in reverse order. These are bounded observations for the Python simulator, with at most three forward actions and one competing consumer per trip.
+
+Repeat the three-step search from the repository root after building the server. The CLI counts schedules reaching each situation, so these counts differ from the trip totals above.
+
+```sh
+uv run --locked python -m tests.simulation.search explore --family tour --start 1 -n 96 --shrink-seconds 0
+```
+
+## Other observations
+
+| Observation | Classification and evidence |
+| --- | --- |
+| A changed first Hello pins a digest that no remaining worker can serve. | [Original schedule](initial-hello.json), from seed 26 before the generator changed. All subsequent workers offering different code are refused under the [build contract](../protocol.md#builds). The old drain reported a timeout. The simulator now records `no worker matches a forged digest` when it observes this precondition. It still checks publications and external effects. This run cannot establish eventual progress. |
+| Two bookings took the last place. | Workload error in the first booking generator, seed 48. A conditional counter posts on settlement. Requests started at 354 and 362 ms, then counted at 493 and 519 ms. The limit rose from one to five at 1,271 ms. The workload now pairs the count with a reusable permit for work in flight. |
+| Four market runs reported a second settlement. | Checker error in the pilot, seeds 51, 59, 67 and 75. Promotion intentionally preserves the operation. The checker now requires a single transfer with the same owner, resource, target and receipt. |
+| Two graph runs never became idle. | Workload timing in the pilot, seeds 13 and 29. Observations expiring every second could require refresh before the graph settled. The generator now gives observations five seconds and includes quiet intervals long enough for expiry. |
+| Large payloads never produced an answer during initial bring-up. | The simulator had omitted the packet application from registration. All three pilot runs failed progress. The workload now registers and the search observes multi-piece frames and frames larger than initial credit. |
+
+## Errors in the original simulator
+
+The [audit probes](../plans/2026-12-27-simulation-coverage.md#reproduce-the-audit) inject incorrect data into the mirror. They measure checker sensitivity. None of the synthetic publications came from the actual runtime.
+
+| Blind spot | Result after extending the simulation |
+| --- | --- |
+| Scheduling corruption could hide a wrong price even when the offending frame was never sent. | The price change triggers `right then` and `same end` in both controls. |
+| A successful hold could be published as short. | `balanced` detects the mismatch. |
+| A blocked saga could be published as compensated. | `saga` detects the mismatch. |
+| One unknown shipment suppressed stock checks for unrelated reservations. | `balanced` detects the wrong usage with and without the unknown shipment. |
+| The 90-second drain deadline could precede a valid 100-second recovery. | Both observation budgets now see the repaired price at 111,202 ms. |
+| Slow connections and departures were mutually exclusive. All generated schedules had a clerk. Healthy schedules could still kill workers. | In 10,000 generated shop schedules, 1,138 now combine slow connections with departure, 835 have no clerk and zero healthy controls retain a scheduled kill. |
+
+## Campaigns and limits
+
+- All 113 simulation tests passed, including publication mutations and journal replay at one, two and four DDIR threads.
+- During development, 160 generated workloads and 400 shop runs produced the departure finding. 63 runs reached a departure on a slow connection, 45 observed a rival waiting during doubt and 11 started a lookup.
+- The first 48 schedules from `pairs` passed. Six were single-loss controls. The other 42 split evenly between cuts and connection freezes after the first loss.
+- `explore --start 1 -n 54` passed across nine families. Six runs returned large payloads, two exceeded initial worker credit, and twelve committed simultaneous edits.
+- A follow-up search with `random --start 201 -n 80 --shrink-seconds 0` found the same departure failure at seed 236. The remaining 79 passed. The search saved the original schedule and a report with 52 publication versions and eight provider calls.
+
+These are bounded samples. The simulator uses a model of Materialize and the Python SDK. The [plan](../plans/2026-12-27-simulation-coverage.md) still has open work on real SQL projection comparisons, duplicate and null keys, process signals and multiple SDKs, incompatible deployments, conflicting simultaneous settlements, agent tool calls, and tracking retained state after long churn. Freezing a connection only blocks worker traffic. Nightly automation is deferred.

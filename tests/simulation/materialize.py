@@ -14,7 +14,7 @@ from typing import Any
 from mz_workflows_contracts import application_id
 
 from .clock import START, Jitter, now, sleep
-from .schedule import Edit
+from .schedule import Edit, Schedule
 
 type Event = tuple[str, str, str | None, str, str | None, int | None, int | None]
 
@@ -38,13 +38,14 @@ LOG = (
 
 
 class Materialize:
-    def __init__(self, artifact: bytes, live: Iterable[tuple[str, str]], jitter: Jitter, tick: int):
+    def __init__(self, artifact: bytes, live: Iterable[tuple[str, str]], jitter: Jitter, schedule: Schedule):
         self.live, self.jitter = tuple(live), jitter
         self.active = application_id(artifact)
         # Every build that somebody has deployed, by its fingerprint.
         self.builds = {self.active: artifact}
         # Progress arrives at least this often, and soon after a commit or a read.
-        self.tick = tick
+        self.tick = schedule.tick
+        self.schedule = schedule
         self.tables: dict[str, dict[str, dict[str, Any]]] = {}
         self.sessions: list[str] = []
         self.settlements: list[tuple[str, str | None, str | None]] = []
@@ -86,6 +87,10 @@ class Materialize:
                 for of, name in self.live:
                     if of == source and isinstance(row.get(name), int):
                         yield "facts", source, key, "", name, row[name], None
+                if source == "app.pages":
+                    items = row["items"]
+                    for position, member in enumerate(items, 1):
+                        yield "members", "bundle", key, member["id"], None, position, len(items)
                 if isinstance(row.get("outcome"), str):
                     yield "labels", source, key, payload, row["outcome"], None, None
         for fingerprint, artifact in self.builds.items():
@@ -129,17 +134,26 @@ class Materialize:
             except TimeoutError:
                 pass
             # Without a delay the next cut ends at the very time of the commit, as it often does in Materialize.
-            await sleep(self.jitter.ms("progress", 0, 25))
+            await sleep(self.schedule.progress_ms + self.jitter.ms("progress", 0, 25))
 
     # What applications and people write
 
-    def edit(self, edit: Edit):
+    def edit(self, *edits: Edit):
+        for edit in edits:
+            self.apply(edit)
+        self.commit()
+
+    def apply(self, edit: Edit):
         rows = self.tables.setdefault(edit.table, {})
         if edit.row is None:
             rows.pop(edit.key, None)
+        elif edit.table == "app.payloads":
+            # A compact schedule expands to distinct, ordered blocks of bytes.
+            size = edit.row["size"]
+            data = "".join(f"{i:08x}" * 128 for i in range(size // 1024 + 1))[:size]
+            rows[edit.key] = {"id": edit.key, "data": data}
         else:
             rows[edit.key] = {"id": edit.key, **edit.row}
-        self.commit()
 
     def settle(self, operation: str, *, receipt: str | None = None, refusal: str | None = None):
         self.settlements.append((operation, receipt, refusal))
@@ -168,7 +182,7 @@ class Materialize:
     # What the runtime reads and writes
 
     async def insert(self, db: Any, rows: list[tuple], history: list[tuple]):
-        await sleep(self.jitter.ms("insert", 1, 20))
+        await sleep(self.schedule.publish_ms + self.jitter.ms("insert", 1, 20))
         # Text in PostgreSQL has no NUL, and one bad jsonb value makes a whole view fail.
         assert not any(isinstance(value, str) and "\0" in value for row in rows + history for value in row)
         for row in rows:
@@ -236,6 +250,8 @@ class Connection:
         await sleep(self.db.jitter.ms("query", 1, 20))
         match query.split():
             case ["SELECT", "mz_now()::text", *_]:
+                if self.db.schedule.fence_ms:
+                    await sleep(self.db.schedule.fence_ms)
                 self.db.woken.set()
                 return Rows([(str(self.db.time()),)])
             case ["SELECT", "1", "FROM", "mw.installed"]:

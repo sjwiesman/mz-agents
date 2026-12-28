@@ -4,6 +4,7 @@ A property that no defect can break proves nothing. Each case names the defect, 
 """
 
 import asyncio
+import json
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -18,8 +19,9 @@ from mz_workflows_runtime.inputs import DONE, NOTHING, OBSERVE, REFUSED, SAMPLE,
 from mz_workflows_runtime.providers import request, silence
 from mz_workflows_runtime.registration import registration
 
-from .generate import PATHS, order, price, stock
-from .run import run
+from .clock import execute
+from .generate import FAMILIES, PATHS, explore, healthy_control, order, price, stock
+from .run import Result, World, run
 from .schedule import Edit, Fault, Mood, Schedule, Switch, Worker
 
 
@@ -434,3 +436,51 @@ def test_a_defect_breaks_a_property(name):
         assert not run(mutant.schedule).broken
     with mutant.defect, patch("tests.simulation.run.PATIENCE", mutant.patience):
         assert mutant.breaks in run(mutant.schedule).properties
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_publication_checks(family):
+    """Perturb each final publication independently, with the rest of the generated world intact."""
+    plan = healthy_control(explore(FAMILIES.index(family), family))
+
+    async def exercise():
+        world = World(plan, None)
+        control = await world.run()
+        assert not control.broken, control.broken
+        db = world.db
+        tested = set()
+        for key, row in list(db.heads.items()):
+            kind, name, _ = key
+            if kind == "live" and row[4] is not None:
+                value = json.loads(row[4])
+                if isinstance(value, dict):
+                    value["status"] += "!"
+                elif value in ("held", "short"):
+                    value = "held" if value == "short" else "short"
+                else:
+                    value += "!"
+                changed = (*row[:4], json.dumps(value), *row[5:])
+            elif kind == "bindings" and row[4] is not None and key[1:] in world.decided:
+                changed = (*row[:4], None, *row[5:])
+            elif (
+                kind == "balances" and name == "used" and row[2].split("/")[0] in ("stock", "booked", "places", "seats")
+            ):
+                changed = (*row[:14], (row[14] or 0) + 1)
+            else:
+                continue
+            world.result = Result()
+            db.heads[key] = changed
+            db.versions.append(changed)
+            world.check()
+            world.end()
+            assert world.result.properties, (plan.note, key)
+            tested.add(key)
+            db.heads[key] = row
+            db.versions.append(row)
+            world.result = Result()
+            world.check()
+            world.end()
+            assert not world.result.broken, (key, world.result.broken)
+        assert any(key[1:] != ("fulfil", "quote") for key in tested)
+
+    execute(exercise)

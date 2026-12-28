@@ -1,0 +1,48 @@
+{
+  "edits": [
+    {"at": 0, "table": "app.prices", "key": "a", "row": {"cents": 2}},
+    {"at": 0, "table": "app.stock", "key": "a", "row": {"units": 4}},
+    {"at": 0, "table": "app.orders", "key": "o0", "row": {"kind": "fee", "sku": "a", "units": 2}},
+    {"at": 0, "table": "app.orders", "key": "o1", "row": {"kind": "fee", "sku": "a", "units": 1}},
+    {"at": 0, "table": "app.orders", "key": "o2", "row": {"kind": "fee", "sku": "a", "units": 2}},
+    {"at": 0, "table": "app.orders", "key": "o3", "row": {"kind": "fee", "sku": "a", "units": 1}},
+    {"at": 0, "table": "app.orders", "key": "o4", "row": {"kind": "fee", "sku": "a", "units": 1}},
+    {"at": 916, "table": "app.orders", "key": "c0-0", "row": {"kind": "price", "sku": "a", "units": 1}},
+    {"at": 916, "table": "app.orders", "key": "c0-1", "row": {"kind": "price", "sku": "a", "units": 1}},
+    {"at": 916, "table": "app.orders", "key": "c0-2", "row": {"kind": "price", "sku": "a", "units": 1}},
+    {"at": 917, "table": "app.orders", "key": "c0-3", "row": {"kind": "price", "sku": "a", "units": 1}},
+    {"at": 918, "table": "app.orders", "key": "c0-4", "row": {"kind": "price", "sku": "a", "units": 1}},
+    {"at": 918, "table": "app.orders", "key": "c0-5", "row": {"kind": "price", "sku": "a", "units": 1}},
+    {"at": 918, "table": "app.orders", "key": "c0-6", "row": {"kind": "price", "sku": "a", "units": 1}},
+    {"at": 920, "table": "app.orders", "key": "c0-1", "row": null},
+    {"at": 933, "table": "app.orders", "key": "c0-7", "row": {"kind": "price", "sku": "a", "units": 1}},
+    {"at": 1279, "table": "app.prices", "key": "a", "row": {"cents": -1}},
+    {"at": 1330, "table": "app.prices", "key": "a", "row": {"cents": 1}},
+    {"at": 1347, "table": "app.orders", "key": "o2", "row": {"kind": "fee", "sku": "a", "units": 1}},
+    {"at": 1420, "table": "app.stock", "key": "a", "row": {"units": 2}}
+  ],
+  "workers": [
+    {"at": 1271, "code": 1, "build": 1, "until": 0, "killed": false, "process": 1},
+    {"at": 1271, "code": 1, "build": 1, "until": 0, "killed": false, "process": 1}
+  ],
+  "faults": [
+    {"worker": 0, "event": "send", "nth": 1, "action": "corrupt", "ms": 223},
+    {"worker": 0, "event": "send", "nth": 9, "action": "corrupt", "ms": 106},
+    {"worker": 0, "event": "send", "nth": 7, "action": "corrupt", "ms": 595},
+    {"worker": 0, "event": "send", "nth": 6, "action": "corrupt", "ms": 691},
+    {"worker": 0, "event": "send", "nth": 3, "action": "corrupt", "ms": 356}
+  ],
+  "moods": [
+    {"site": "fee", "key": "a", "how": "raise", "times": 1, "code": 0}
+  ],
+  "switches": [],
+  "slots": 1,
+  "jitter": 624933942,
+  "restart": 10,
+  "calm": 2500,
+  "clerk": 100,
+  "batch": 1,
+  "tick": 20,
+  "rate": 0,
+  "note": "seed 26"
+}

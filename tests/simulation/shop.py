@@ -6,7 +6,7 @@
     ship    commits a shipment                           its receipt, or refused
     mail    commits a letter, which can go out again     its receipt
     hold    keeps stock while the row exists             held, or short
-    pay     a saga that charges and then ships           charge kept, or reversed after a refusal
+    trip    a saga that charges and then ships           charge kept, or reversed after a refusal
 
 The provider writes down what really happened. That record and the rows are all that the properties use.
 """
@@ -40,7 +40,7 @@ from .schedule import Mood
 TIMEOUT = 200
 FEE = 7
 # What each action makes.
-THINGS = {"ship": "van", "mail": "letter", "reserve": "shelf", "charge": "charge"}
+THINGS = {"ship": "van", "mail": "letter", "reserve": "shelf", "charge": "charge", "book": "ticket", "pack": "box"}
 
 
 class Order(BaseModel):
@@ -62,6 +62,11 @@ class Stock(BaseModel):
 
 class Trip(BaseModel):
     id: str
+
+
+class Advance(BaseModel):
+    id: str
+    action: str
 
 
 class Request(BaseModel):
@@ -86,6 +91,9 @@ class Call:
     units: int
     worker: int
     asked: int
+    owner: str
+    sku: str
+    receipt: str | None
     # When it took effect.
     acted: int | None = None
     flying: bool = True
@@ -96,6 +104,7 @@ class Provider:
     moods: tuple[Mood, ...]
     jitter: Jitter
     reached: Callable[[str], None]
+    workload: str = "shop"
     # Kill a worker from inside its code. Workflow code cannot see the variables of its process.
     crash: Callable[[int], None] = lambda number: None
     calls: list[Call] = field(default_factory=list)
@@ -172,8 +181,21 @@ class Provider:
             self.decided.setdefault(call.operation, True)
         call.flying = False
 
-    async def do(self, ctx: ActionCtx, action: str, verb: str, units: int = 0) -> str | None:
-        call = Call(ctx.id, action, verb, ctx.key, units, PEER.get().number, now())
+    async def do(
+        self, ctx: ActionCtx, action: str, verb: str, parcel: Parcel | None = None, receipt: str | None = None
+    ) -> str | None:
+        call = Call(
+            ctx.id,
+            action,
+            verb,
+            ctx.key,
+            parcel.units if parcel else 0,
+            PEER.get().number,
+            now(),
+            ctx.owner,
+            parcel.sku if parcel else "",
+            receipt,
+        )
         self.calls.append(call)
         site = action if verb == "do" else f"{verb} {action}"
         return await self.ask(site, ctx.key.split("/")[-1], EffectFailed, call)
@@ -220,16 +242,16 @@ def shop(provider: Provider, code: int = 1, number: int = 0, build: int = 1) -> 
 
     @app.action(key="order", timeout=timedelta(milliseconds=TIMEOUT))
     async def ship(ctx: ActionCtx, parcel: Parcel) -> str:
-        how = await provider.do(ctx, "ship", "do", parcel.units)
+        how = await provider.do(ctx, "ship", "do", parcel)
         return 5 if how == "invalid" else f"van for {parcel.order}"  # ty: ignore[invalid-explicit-return]
 
     @ship.compensate
     async def recall(ctx: ActionCtx, receipt: str) -> None:
-        await provider.do(ctx, "ship", "undo")
+        await provider.do(ctx, "ship", "undo", receipt=receipt)
 
     @app.action(key="order", idempotent=True, timeout=timedelta(milliseconds=TIMEOUT))
     async def mail(ctx: ActionCtx, parcel: Parcel) -> str:
-        await provider.do(ctx, "mail", "do", parcel.units)
+        await provider.do(ctx, "mail", "do", parcel)
         return f"letter for {parcel.order}"
 
     @app.action(key="self", timeout=timedelta(milliseconds=TIMEOUT))
@@ -239,7 +261,7 @@ def shop(provider: Provider, code: int = 1, number: int = 0, build: int = 1) -> 
 
     @charge.compensate
     async def refund(ctx: ActionCtx, receipt: str) -> None:
-        await provider.do(ctx, "charge", "undo")
+        await provider.do(ctx, "charge", "undo", receipt=receipt)
 
     @app.allocation(key="order")
     def room(parcel: Parcel):
@@ -247,17 +269,17 @@ def shop(provider: Provider, code: int = 1, number: int = 0, build: int = 1) -> 
 
     @app.action(key="order", timeout=timedelta(milliseconds=TIMEOUT))
     async def reserve(ctx: ActionCtx, parcel: Parcel) -> str:
-        await provider.do(ctx, "reserve", "do", parcel.units)
+        await provider.do(ctx, "reserve", "do", parcel)
         return f"shelf for {parcel.order}"
 
     @reserve.update
     async def swap(ctx: ActionCtx, receipt: str, parcel: Parcel) -> str:
-        await provider.do(ctx, "reserve", "update", parcel.units)
+        await provider.do(ctx, "reserve", "update", parcel, receipt)
         return f"shelf for {parcel.order}"
 
     @reserve.undo
     async def give_back(ctx: ActionCtx, receipt: str) -> None:
-        await provider.do(ctx, "reserve", "undo")
+        await provider.do(ctx, "reserve", "undo", receipt=receipt)
 
     @app.workflow(over=orders, uses=[total, fee], maintain=[room, reserve], commit=[ship, mail])
     async def fulfil(ctx: Ctx, order: Order) -> str:
@@ -288,11 +310,36 @@ def shop(provider: Provider, code: int = 1, number: int = 0, build: int = 1) -> 
             return "no fee"
         return "unknown kind"
 
-    @app.saga(over=trips, actions=[charge, ship])
+    actions = [charge, ship]
+    if provider.workload == "tour":
+
+        @app.action(key="self", timeout=timedelta(milliseconds=TIMEOUT))
+        async def pack(ctx: ActionCtx, trip: str) -> str:
+            await provider.do(ctx, "pack", "do")
+            return f"box for {trip}"
+
+        @pack.compensate
+        async def unpack(ctx: ActionCtx, receipt: str) -> None:
+            await provider.do(ctx, "pack", "undo", receipt=receipt)
+
+        actions.append(pack)
+
+        # An independent consumer may win either commit. Both readers get the
+        # receipt, but only the acquirer earns the right to compensate it.
+        @app.workflow(over=app.view("app.advances", "id", Advance), commit=[charge, pack])
+        async def advance(ctx: Ctx, row: Advance) -> str:
+            try:
+                return await ctx.commit(charge if row.action == "charge" else pack, row.id)
+            except EffectFailed:
+                return "refused"
+
+    @app.saga(over=trips, actions=actions)
     async def travel(saga: Saga, trip: Trip) -> str:
         if provider.mood("travel", trip.id, code) == "raise":
             raise KeyError(trip.id)
         await saga.commit(charge, trip.id)
+        if provider.workload == "tour":
+            await saga.commit(pack, trip.id)
         return await saga.commit(ship, Parcel(order=trip.id, sku="trip", units=1))
 
     def seat(request: Request):
@@ -304,6 +351,10 @@ def shop(provider: Provider, code: int = 1, number: int = 0, build: int = 1) -> 
             raise KeyError(request.id)
         return Proposal(f"won {code}", otherwise=f"lost {code}")
 
+    if provider.workload != "shop":
+        from .workloads import extend
+
+        extend(app, provider, build)
     return app
 
 

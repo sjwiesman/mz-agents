@@ -117,14 +117,23 @@ class End:
         self.wire.aborted = self.wire.open
         self.wire.drop()
 
+    async def thaw(self):
+        # All workers share these gates. The provider and the server keep running.
+        while self is self.wire.client and now() < self.wire.frozen_until:
+            await sleep(self.wire.frozen_until - now())
+
     async def recv(self) -> bytes:
         try:
-            return await self.inward.get()
+            await self.thaw()
+            data = await self.inward.get()
+            await self.thaw()
+            return data
         except ConnectionClosedError:
             self.outward.room.set()
             raise
 
     async def send(self, data: bytes):
+        await self.thaw()
         if self.wire.open and not self.inward.ended:
             self.outward.put(data)
             await self._room()
@@ -162,6 +171,7 @@ class End:
 class Wire:
     def __init__(self, jitter: Jitter, name: str, rate: int, reached: Callable[[str], None]):
         self.reached = reached
+        self.frozen_until = 0
         self.open = True
         self.dropped = False
         # Whether the runtime has given up on the process.
@@ -203,6 +213,10 @@ class Network:
         # The workers that were asked to leave, had no fault of their own and still lost something.
         self.rude: list[str] = []
         self.calm = False
+        # A frame may never arrive, or be rejected before it contributes any facts.
+        self.points: list[tuple[int, str, int]] = []
+        self.changed: set[bytes] = set()
+        self.forged: set[tuple[str, str]] = set()
 
     @asynccontextmanager
     async def serve(self, handler, host: str, port: int, **_):
@@ -411,6 +425,10 @@ class Peer:
         await sleep(max(self.worker.until - now(), 0))
         self.stop.set()
         life = self.house.life
+        if life and life.wire and self.network.schedule.rate and not self.worker.killed:
+            self.network.reached("a worker left on a slow connection")
+            if not life.wire.client.outward.room.is_set() or not life.wire.server.outward.room.is_set():
+                self.network.reached("a worker left with a full buffer")
         if self.worker.killed:
             self.act(Fault(self.number, "until", 0, "kill"))
         elif life and not self.house.staying:
@@ -427,12 +445,18 @@ class Peer:
 
     def act(self, fault: Fault):
         self.network.reached(f"{fault.action} at {fault.event}")
-        self.hurt = True
-        if (life := self.house.life) is None:
+        if (life := self.house.life) is None or life.dead.is_set():
             return
+        self.hurt = True
         if fault.action == "kill":
+            self.network.reached("killed a live process")
             life.die(fault.ms)
-        elif fault.action == "cut" and life.wire:
+        elif fault.action == "freeze" and life.wire and life.wire.open and fault.ms:
+            life.hurt = True
+            life.wire.frozen_until = max(now() + fault.ms, life.wire.frozen_until)
+            self.network.reached("froze a shared connection" if len(life.numbered) > 1 else "froze a connection")
+        elif fault.action == "cut" and life.wire and life.wire.open:
+            self.network.reached("cut a live connection")
             life.hurt = True
             life.wire.drop(fault.ms)
 
@@ -451,6 +475,8 @@ class Peer:
         if CHAIR.get().dead:
             await asyncio.get_running_loop().create_future()
         n = self.counts[event] = self.counts.get(event, 0) + 1
+        if not self.network.calm:
+            self.network.points.append((self.number, event, n))
         due = [] if self.network.calm else [f for f in self.faults if (f.event, f.nth) == (event, n)]
         for fault in due:
             self.act(fault)
@@ -459,11 +485,18 @@ class Peer:
                 await asyncio.get_running_loop().create_future()
             if fault.action == "stall":
                 await sleep(fault.ms)
+        if (wire := CHAIR.get().life.wire) is not None:
+            await wire.client.thaw()
         return due
 
     async def send(self, data: bytes) -> list[bytes]:
+        if len(data) > 1 << 16:
+            self.network.reached("a worker sent a multi-piece frame")
+        if len(data) > 1 << 20:
+            self.network.reached("a worker exceeded its initial credit")
         frames = [data]
-        for fault in await self.strike("send"):
+        due = await self.strike("send")
+        for fault in due:
             match fault.action:
                 case "garbage":
                     frames = [b"\xff\xff\xff\xff"]
@@ -477,5 +510,13 @@ class Peer:
                     frames = [data, data]
                 case "previous" if self.sent:
                     frames = [self.sent[-1], data]
+        if frames != [data]:
+            self.network.reached("altered a frame")
+            if any(f.action == "corrupt" for f in due):
+                self.network.changed.update(frame for frame in frames if frame != data)
+                if pb.Frame.FromString(data).HasField("hello") and len(frames) == 1:
+                    hello = pb.Frame.FromString(frames[0]).hello
+                    if hello.code and hello.code != str(self.worker.code):
+                        self.network.forged.add((hello.manifest, hello.code))
         self.sent.append(data)
         return frames

@@ -21,10 +21,29 @@ uv run python -m tests.simulation.search faults            # strike once at ever
 uv run python -m tests.simulation.search switches          # activate and go back throughout every path
 uv run python -m tests.simulation.search random -s 600     # random schedules for ten minutes
 uv run python -m tests.simulation.search random --healthy  # the same workloads without a fault
+uv run python -m tests.simulation.search explore -n 90     # rotate through the nine workload families
+uv run python -m tests.simulation.search explore --family market -n 20
+uv run python -m tests.simulation.search pairs -n 100      # strike during recovery on either worker
 uv run python -m tests.simulation.search replay FILE       # one saved schedule
 ```
 
-A search prints which interesting things it reached, such as a worker that died after its call took effect. Then it shrinks one failure of each kind and saves it under `tests/simulation/found/`. A property that never fails in a search that never reached anything says nothing.
+A search saves the original schedule and a diagnostic report for every failure in `tests/simulation/found/` before shrinking. Use `-o DIR` to keep campaigns separate. The report includes the broken properties, fingerprint, observations and, when the simulator returns normally, the provider trace, history and published versions. `coverage.json` counts completed schedules per workload and how many reached each event. A scheduled fault, a hit, a change to the bytes and an accepted reply are different observations.
+
+## Generated workloads
+
+`random` mixes the original shop with `explore` every fifth seed. Use `--start` to select the first seed and `-n` to bound a search. `--healthy` removes faults, hostile inputs, conflicting code and kills while keeping ordinary changes in load, connection speed and builds. The [generators](../tests/simulation/generate.py) vary progress, fence and publication delays independently. Simultaneous changes in the new workloads commit together after startup.
+
+| Family | What the [checks](../tests/simulation/checks.py) compare |
+| --- | --- |
+| `booking`, `lookup` | A conditional counter, a permit for in-flight work, changing supply and a competing request. The provider, lookup and manual settlement can race while an independent quote runs. |
+| `market` | Actions, allocations, promotions and decisions draw from one pool. Reconstruct occupancy from starts, receipts and bindings. |
+| `tour` | A three-step saga races a second workflow for charge and packing receipts. Check ownership, the failed action, and reverse compensation order even while an undo is unresolved. |
+| `decisions` | Overlapping pages bind atomically. The earliest eligible vote or timeout determines a review. |
+| `graph` | A frozen price, a loop, grouped versioned observations with expiry and a downstream reader agree with the pinned inputs. |
+| `recovery` | Repair crashing inputs across retry delays with nobody to force retries. |
+| `links`, `packets` | Shared slow connections, departures, full buffers and large round trips near 64 KiB and 1 MiB alongside a short quote. |
+
+`pairs` runs a first loss, observes the events that follow it and uses those positions to place the next fault. It includes the single-loss controls. It tries both separate processes and workers sharing one connection.
 
 ## Faults
 
@@ -32,7 +51,8 @@ A search prints which interesting things it reached, such as a worker that died 
 | --- | --- | --- |
 | `kill` | The process ends with all of its workers and never continues | A closed connection, at once or later |
 | `cut` | The connection ends. The process lets its jobs end, although nobody hears of it, and connects again | The same |
-| `stall` | The process stops for a while with its connection open | Silence |
+| `stall` | One worker pauses at a particular event | Silence on one lane |
+| `freeze` | All workers on the connection stop reading and writing for a while. The provider can continue. | Delayed traffic on all lanes |
 | `garbage`, `empty`, `truncate`, `repeat`, `previous` | One frame is wrong, or one too many | A bad frame |
 | `corrupt` | One field of a frame is wrong | A lie. The answers can then be wrong, and the runtime must still survive |
 | A mood | User code raises, refuses, hangs, cannot tell, returns a wrong value, answers late or kills its process. Or the provider acts after everybody has stopped waiting (`stray`) | Whatever the SDK makes of it |
@@ -45,17 +65,17 @@ A fault strikes at the nth frame sent or received, some time after a frame is ou
 
 The [application](../tests/simulation/shop.py) has a path for each kind of request. Its provider writes down what really happened. The [properties](../tests/simulation/run.py) use that record, the rows and the public views. They never ask the engine what it thinks should be true, with one exception. To judge the [order of the jobs](../tests/simulation/line.py), the simulator reads from the dataflow which jobs are ready and which workers are free. It then keeps the line itself, as a plain dict, and compares every assignment with it. It also keeps a ledger of how each job ended and who ran beside it. The ledger says who has to run alone, and whether a job that was given up had only itself to blame. The properties hold at every commit, or once the faults have stopped and the work is done. Each version of the code has other prices, so an answer tells which build it is from. The docstring of `run.py` lists them.
 
-[Mutants](../tests/simulation/test_mutants.py) show that the properties can fail. Each one breaks the runtime in one way, such as sending a lost action again, and names the property that has to notice. Add one with every new rule for failures.
+[Mutants](../tests/simulation/test_mutants.py) show that the properties can fail. Each one breaks the runtime in one way, such as sending a lost action again, and names the property that has to notice. The generated controls also perturb final values, retract bindings and change balances one at a time. Restoring the publication must restore a clean result.
 
 `SOMETIMES` in `run.py` lists what a search has to come across, such as a call that takes effect after the runtime has given up on it. `random --sometimes` fails if one of them never came up, because then the search proves little.
 
-**Workers come and go.** In every third random schedule up to six more workers join at some time, and some of the workers leave. An equal one always stays, because otherwise the rest of the work would rightly wait forever. A worker that is asked to leave and has no fault of its own must end with a normal close, whether it had a job, had none, or got one that had crossed its message.
+**Workers come and go.** In about a third of shop schedules up to six more workers join at some time, and some of the workers leave. An equal one always stays, because otherwise the rest of the work would rightly wait forever. The simulator expects a normal close for a departing worker with no injected fault. A [valid evaluation timeout during departure](simulation-findings/README.md#worker-departure-and-evaluation-timeouts) can also trip this check.
 
-**Workers share processes.** In half of the random schedules each worker gets up to three others in its process. When one of them kills the process, all of them are lost at the same moment. In some of these schedules the code for one or two orders crashes two or three times, or always, while other orders arrive.
+**Workers share processes.** In about half of the shop schedules each worker gets up to three others in its process. When one of them kills the process, all of them are lost at the same moment. In some of these schedules the code for one or two orders crashes two or three times, or always, while other orders arrive.
 
-**Connections are slow.** Every process has one connection for all of its workers. In every third random schedule it carries only a few bytes in a millisecond and has room for 256. Whoever writes then waits until the other side has read, as at a real socket. Two sides that wait for each other would lose the connection, and the property `connected` notices that. The frames here are short, so [test_packets.py](../tests/runtime/test_packets.py) covers long ones and [test_connections.py](../tests/runtime/test_connections.py) covers real sockets.
+**Connections are slow.** Every process has one connection for all of its workers. In about a third of shop schedules it carries only a few bytes in a millisecond and has room for 256. Whoever writes then waits until the other side has read, as at a real socket. Two sides that wait for each other would lose the connection, and the property `connected` notices that. The packet workload also sends long frames. [test_packets.py](../tests/runtime/test_packets.py) checks packet framing directly and [test_connections.py](../tests/runtime/test_connections.py) covers real sockets.
 
-A person takes part as well. They settle unknown outcomes from what the provider wrote down, take back an answer that turned out wrong, and retry a row twice for each cause: the kind of the failure, the function and the build.
+When a clerk is present, they settle unknown outcomes from the provider record, retract premature answers and retry twice per failure kind, function and build. Schedules with `clerk=0` exercise automatic recovery and unresolved outcomes.
 
 ## When a search finds something
 
@@ -63,9 +83,10 @@ A search shrinks what it found for five minutes. `shrink FILE` makes a schedule 
 
 1. Read the shrunk schedule. `replay FILE --journal LOG` records the session, and `mz-workflows replay LOG` prints every frame and row.
 2. Decide which side is wrong. A property or the stand-in for Materialize can have a bug too. `random --healthy` checks those.
-3. Move the file to `tests/simulation/regressions/`, with the broken property in its `note`. Every file there runs in the tests.
+3. Record the evidence in the [findings log](simulation-findings/README.md). Keep diagnostic schedules outside the pytest collection.
+4. Treat the failure as missing simulation coverage. Extend a workload, generator, fault or property until it can find the whole class of failures. Check that the relevant events actually occur and that a healthy control passes.
 
-If you find a bug in another way, such as by reading the dataflow, first change the simulator so that it finds the bug too.
+The [repository rule](../CLAUDE.md) applies however a bug is discovered. A bug-specific test requires conclusive, documented proof that simulation is the wrong method. Existing regression files still run.
 
 ## Limits
 

@@ -124,7 +124,19 @@ def enumerate_switches(step: int = 23) -> Iterator[Schedule]:
 
 def healthy(seed: int) -> Schedule:
     """The same workload and upgrades, and nothing goes wrong. What breaks here is a wrong property or a plain bug."""
-    return replace(scenario(seed), faults=(), moods=())
+    return healthy_control(scenario(seed))
+
+
+def healthy_control(plan: Schedule) -> Schedule:
+    """Remove crashes in source data and worker churn as well as explicit faults."""
+    edits = tuple(
+        replace(e, row={"cents": abs(e.row["cents"])})
+        if e.table == "app.prices" and e.row and e.row["cents"] < 0
+        else e
+        for e in plan.edits
+    )
+    workers = tuple(replace(w, killed=False, code=w.build) for w in plan.workers)
+    return replace(plan, edits=edits, workers=workers, faults=(), moods=())
 
 
 def scenario(seed: int) -> Schedule:
@@ -224,12 +236,18 @@ def scenario(seed: int) -> Schedule:
         plan = crowded(plan, Random(f"crowd {seed}"), span, skus)
     if seed % 2:
         plan = upgraded(plan, Random(f"upgrade {seed}"), span)
-    if seed % 3 == 0:
+    if Random(f"scale? {seed}").randrange(3) == 0:
         plan = scaled(plan, Random(f"scale {seed}"), span)
-    if seed % 3 == 1:
+    if Random(f"slow {seed}").randrange(3) == 0:
         # A slow connection, on which both sides have to wait for each other.
         plan = replace(plan, rate=Random(f"rate {seed}").choice([2, 10, 50]))
-    return shared(plan, Random(f"share {seed}")) if seed % 4 >= 2 else plan
+    if Random(f"share? {seed}").randrange(2):
+        plan = shared(plan, Random(f"share {seed}"))
+    # Only promise automatic recovery from a temporary user error when there
+    # is a person to retry it. Other schedules can leave doubts indefinitely.
+    if not plan.moods and Random(f"clerk {seed}").randrange(4) == 0:
+        plan = replace(plan, clerk=0)
+    return plan
 
 
 def shared(plan: Schedule, rng: Random) -> Schedule:
@@ -310,3 +328,166 @@ def upgraded(plan: Schedule, rng: Random, span: int) -> Schedule:
     moods = tuple(replace(mood, code=rng.choice([0, 0, 1, 2])) for mood in plan.moods)
     calm = max(plan.calm, times[-1] + 1000)
     return replace(plan, workers=tuple(workers), faults=tuple(faults), moods=moods, switches=switches, calm=calm)
+
+
+# A rotation makes even a short search visit each family. The seed chooses the
+# business history independently of the network and the placement of workers.
+FAMILIES = ("booking", "lookup", "tour", "market", "decisions", "graph", "recovery", "links", "packets")
+
+
+def explore(seed: int, family: str | None = None) -> Schedule:
+    family = family or FAMILIES[seed % len(FAMILIES)]
+    rng = Random(f"{family} {seed}")
+    edits = [price(3), order("quote", "price", at=rng.randint(120, 500))]
+    moods: list[Mood] = []
+    faults: list[Fault] = []
+    workers = [Worker(process=1) for _ in range(rng.randint(1, 3))]
+    switches: list[Switch] = []
+    clerk = rng.choice([0, 100, 300, 1000])
+    rate = 0
+    match family:
+        case "booking" | "lookup" | "market":
+            n = rng.randint(2, 5)
+            edits += [stock(1, "all"), Edit(0, "app.bookings", "first", {})]
+            edits += [Edit(rng.randint(200, 700), "app.bookings", f"r{i}", {}) for i in range(n - 1)]
+            if family == "market":
+                edits += [Edit(100, "app.holds", "h", {}), Edit(150, "app.sales", "s", {})]
+                if rng.choice([True, False]):
+                    edits.append(Edit(rng.randrange(200, 1500), "app.holds", "h"))
+                n += 2
+            # A rival needs either a correction or a capacity increase. The final
+            # limit admits everybody, even if the original call stays unknown.
+            edits.append(stock(n, "all", rng.randrange(1200, 3000)))
+            if rng.choice([True, False]):
+                moods.append(
+                    Mood("book", "first", rng.choice(["unknown", "late", "stray", "hang", "refuse", "raise"]), 1)
+                )
+            else:
+                faults.append(
+                    Fault(0, rng.choice(["act", "acted"]), 1, rng.choice(["kill", "cut"]), rng.choice([0, 400]))
+                )
+        case "tour":
+            sharing = Random(f"advance {seed}")
+            for i in range(rng.randint(2, 5)):
+                key = f"trip{i}"
+                at = rng.randint(0, 300)
+                if clerk and sharing.randrange(2):
+                    # Sometimes race, sometimes allow one owner a head start.
+                    step = sharing.choice(["charge", "pack"])
+                    edits.append(Edit(sharing.choice([0, at, at + 500]), "app.advances", key, {"action": step}))
+                    at += sharing.choice([0, 500])
+                edits.append(trip(key, at))
+                failure = rng.choice(["charge", "pack", "ship", "ship", "ship", ""])
+                if failure:
+                    moods.append(Mood(failure, key, "refuse"))
+                if failure in ("ship", "pack"):
+                    site = rng.choice(["undo pack", "undo charge"]) if failure == "ship" else "undo charge"
+                    moods.append(Mood(site, key, rng.choice(REFUNDS), 1))
+        case "decisions":
+            for i in range(rng.randint(2, 5)):
+                members = rng.sample("abcdefg", rng.randint(1, 4))
+                edits.append(Edit(rng.randrange(100), "app.pages", str(i), {"items": [{"id": x} for x in members]}))
+                edits.append(Edit(rng.randrange(100), "app.reviews", str(i), {}))
+                # Vote keys are symbolic until the binding supplies its admission ID.
+                if rng.randrange(4):
+                    when = rng.randrange(175, 850)
+                    edits.append(Edit(when, "app.votes", str(i), {"outcome": rng.choice(["yes", "no", "other"])}))
+                    edits.append(Edit(when + rng.choice([1, 50, 500]), "app.votes", str(i), {"outcome": "no"}))
+        case "graph":
+            edits += [price(5, "b"), price(2, "c")]
+            for i in range(rng.randint(1, 3)):
+                for at in (0, rng.randrange(150, 750)):
+                    items = rng.choices("abc", k=rng.randint(2, 5))
+                    edits.append(Edit(at, "app.carts", str(i), {"items": items}))
+            # Leave a quiet interval for observations to expire on their own.
+            if rng.choice([True, False]):
+                edits.append(price(rng.randint(1, 9), "a", rng.randrange(6000, 7000)))
+            # Change two inputs together, then restore the price (A → B → A).
+            edits.extend([price(9, "c", 950), price(7, "b", 950), price(2, "c", 1000)])
+            for at in sorted(rng.sample(range(20, 900), 4)):
+                edits.append(price(rng.randint(1, 9), rng.choice("abc"), at))
+        case "recovery":
+            # Repairs span the one, ten and hundred second pauses.
+            clerk = 0
+            for sku in "bc":
+                edits += [
+                    price(-2, sku),
+                    order(sku, "price", sku=sku),
+                    price(rng.randint(1, 8), sku, rng.choice([600, 1300, 11000, 14000]) + rng.randrange(500)),
+                ]
+        case "packets":
+            # Keep large frames in flight beside a short quote on the same socket.
+            rate = rng.choice([8192, 16384, 32768])
+            workers = [Worker(process=1) for _ in range(rng.randint(2, 4))]
+            for i, boundary in enumerate((1 << 16, 1 << 20)):
+                size = boundary + rng.choice([-512, 0, 512])
+                edits.append(Edit(i * 200, "app.payloads", str(i), {"size": size}))
+        case "links":
+            rate = rng.choice([2, 5, 10, 30])
+            workers = [Worker(process=1) for _ in range(rng.randint(3, 8))]
+            for i in range(rng.randint(1, len(workers) - 1)):
+                workers[i] = replace(workers[i], until=rng.randint(200, 800))
+            edits += [stock(16), *(order(f"h{i}", "hold", at=200) for i in range(rng.randint(4, 12)))]
+        case _:
+            raise ValueError(f"no workload {family}")
+    noise = Random(f"network {seed}")
+    if family != "recovery" and noise.randrange(3) == 0:
+        workers.append(Worker(code=2, build=2, process=2))
+        switches.append(Switch(noise.randrange(125, 700), 2, 1000))
+        if noise.choice([True, False]):
+            switches.append(Switch(noise.randrange(750, 1400), 1))
+    if family != "recovery" and noise.choice([True, False]):
+        worker = noise.randrange(len(workers))
+        event, nth = noise.choice(["recv", "send"]), noise.randint(2, 9)
+        action = noise.choice(["cut", "kill", "stall", "freeze", "repeat", "previous"])
+        faults.append(Fault(worker, "send" if action in FRAME else event, nth, action, noise.choice([50, 400, 1500])))
+    return Schedule(
+        tuple(sorted(edits, key=lambda e: e.at)),
+        tuple(workers),
+        tuple(faults),
+        tuple(moods),
+        tuple(switches),
+        slots=len(workers),
+        jitter=noise.randrange(1, 1 << 30),
+        clerk=clerk,
+        rate=rate,
+        tick=noise.choice([20, 100, 500]),
+        batch=noise.choice([1, 2, 128]),
+        progress_ms=noise.choice([0, 5, 35]),
+        fence_ms=noise.choice([0, 5, 20]),
+        publish_ms=noise.choice([0, 10]),
+        calm=max(2500, max(e.at for e in edits) + 1000),
+        workload=family,
+        note=f"{family} {seed}",
+    )
+
+
+def enumerate_pairs() -> Iterator[Schedule]:
+    """Strike again at the first event of each kind on each lane after a loss.
+
+    The first schedule discovers fault positions. Its replacement has the same
+    prefix, including the loss. A second fault can hit a sibling or a new life.
+    """
+    for name, edits in PATHS.items():
+        for shared_link in (False, True):
+            workers = (Worker(process=1), Worker(process=1 if shared_link else 2))
+            plain = Schedule(edits, workers, slots=2, calm=3000, tick=100, note=f"pairs {name}")
+            baseline = run(plain)
+            firsts = {}
+            for point in baseline.points:
+                firsts.setdefault(point[1], point)
+            for point in firsts.values():
+                first = Fault(*point, "kill", 50)
+                recovery = replace(plain, faults=(first,))
+                yield recovery
+                points = run(recovery).points
+                if point not in points:
+                    raise AssertionError(f"lost the first fault at {point}")
+                seen = set()
+                for worker, event, n in points[points.index(point) + 1 :]:
+                    if (worker, event) in seen:
+                        continue
+                    seen.add((worker, event))
+                    for action in ("cut", "freeze"):
+                        second = Fault(worker, event, n, action, 1500)
+                        yield replace(recovery, faults=(first, second))

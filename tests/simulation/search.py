@@ -3,17 +3,20 @@
     python -m tests.simulation.search faults            strike once at every event of every path
     python -m tests.simulation.search switches         activate and roll back at every moment of every path
     python -m tests.simulation.search random -s 600     random schedules for ten minutes
+    python -m tests.simulation.search explore -n 100   exercise interacting workflows and faults
+    python -m tests.simulation.search pairs            strike again on the recovery path
     python -m tests.simulation.search replay FILE       run one saved schedule again
     python -m tests.simulation.search shrink FILE       find a smaller one that breaks the same property
 
-A search saves the smallest schedule that it finds for each broken property. Move one that shows a bug to
-tests/simulation/regressions.
+Save every failure before reduction. Use the schedules to diagnose gaps in general properties and generators.
 """
 
 import argparse
+import json
 import logging
 import math
 import os
+import signal
 import sys
 import time
 import traceback
@@ -21,10 +24,19 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from concurrent.futures import FIRST_COMPLETED, Executor, ProcessPoolExecutor, wait
 from hashlib import sha256
-from itertools import chain, count
+from itertools import chain, count, islice
 from pathlib import Path
 
-from .generate import enumerate_faults, enumerate_moods, enumerate_switches, healthy, scenario
+from .generate import (
+    FAMILIES,
+    enumerate_faults,
+    enumerate_moods,
+    enumerate_pairs,
+    enumerate_switches,
+    explore,
+    healthy_control,
+    scenario,
+)
 from .run import SOMETIMES, Result, run
 from .schedule import Schedule
 
@@ -32,15 +44,30 @@ from .schedule import Schedule
 SHRINKING = 300
 
 
+class Watchdog(BaseException):
+    """Interrupt a child blocked in synchronous DDIR I/O, outside virtual time."""
+
+
+def alarm(signum, frame):
+    raise Watchdog("no completion in 180 seconds of wall time")
+
+
 def attempt(schedule: Schedule) -> tuple[Schedule, Result]:
     logging.disable(logging.CRITICAL)
+    old = signal.signal(signal.SIGALRM, alarm)
+    signal.alarm(180)
     try:
         return schedule, run(schedule)
-    except Exception as error:  # noqa: BLE001 - the search goes on
+    except (Exception, Watchdog) as error:  # noqa: BLE001 - the search goes on
         # A bug of the simulator must not look like a clean run.
         result = Result()
-        result.broke("simulator", "".join(traceback.format_exception(error)[-3:]))
+        result.broke(
+            "watchdog" if isinstance(error, Watchdog) else "simulator", "".join(traceback.format_exception(error)[-3:])
+        )
         return schedule, result
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
 
 
 def shrink(schedule: Schedule, still: Callable[[Result], bool], budget: int = 400, end: float = math.inf) -> Schedule:
@@ -92,21 +119,42 @@ def search(
     seconds: float | None = None,
     most: int = 1,
     sometimes: bool = False,
+    shrink_seconds: int = SHRINKING,
 ) -> int:
     """Run them all. Return how many break something, or if sometimes is set how many situations never came up."""
     begun, runs, bad = time.monotonic(), 0, 0
     told = begun
     reached: Counter[str] = Counter()
     found: dict[str, list[Schedule]] = {}
+    by_workload: dict[str, Counter[str]] = {}
+    out.mkdir(parents=True, exist_ok=True)
     with ProcessPoolExecutor(jobs) as pool:
         for schedule, result in attempts(pool, schedules, jobs, seconds):
             runs += 1
             reached.update(result.reached.keys())
+            totals = by_workload.setdefault(schedule.workload, Counter())
+            totals["runs"] += 1
+            totals.update(result.reached.keys())
             bad += bool(result.broken)
             if result.broken:
-                # A long search says at once that there is something to look at.
+                raw = schedule.dump()
+                path = out / f"original-{sha256(raw.encode()).hexdigest()[:12]}.json"
+                path.write_text(raw + "\n")
+                path.with_suffix(".report").write_text(
+                    json.dumps(
+                        dict(
+                            broken=result.broken,
+                            reached=result.reached,
+                            fingerprint=result.fingerprint,
+                            ended=result.ended,
+                            **result.evidence,
+                        ),
+                        indent=1,
+                    )
+                    + "\n"
+                )
                 name, detail = result.broken[0]
-                print(f"run {runs} ({schedule.note}) broke {name}: {detail[:200]}", flush=True)
+                print(f"run {runs} ({schedule.note}) broke {name}: {detail[:200]} ({path})", flush=True)
             if time.monotonic() - told > 60:
                 told = time.monotonic()
                 print(f"{runs} runs in {told - begun:.0f} s", flush=True)
@@ -118,13 +166,17 @@ def search(
         for what in (missed := sorted(SOMETIMES - reached.keys())):
             print(f"  never reached: {what}")
         # A run that makes no progress takes a minute, and hundreds of them would outlast the CI job.
-        end = time.time() + SHRINKING
+        (out / "coverage.json").write_text(
+            json.dumps(dict(runs=runs, broken=bad, missed=missed, workloads=by_workload), indent=1, sort_keys=True)
+            + "\n"
+        )
+        end = time.time() + shrink_seconds
         work = [
             (schedule, name, end)
             for name, broken in found.items()
+            if shrink_seconds
             for schedule in sorted(broken, key=lambda s: len(s.dump()))[:most]
         ]
-        out.mkdir(parents=True, exist_ok=True)
         for schedule, name in pool.map(_shrink, work):
             text = schedule.dump()
             path = out / f"{name.replace(' ', '-')}-{sha256(text.encode()).hexdigest()[:8]}.json"
@@ -146,14 +198,17 @@ def describe(schedule: Schedule, result: Result):
 def main() -> int:
     parser = argparse.ArgumentParser(prog="search", description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("faults", "switches", "random"):
+    for name in ("faults", "switches", "pairs", "explore", "random"):
         command = commands.add_parser(name)
         command.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 1)
         command.add_argument("-s", "--seconds", type=float)
         command.add_argument("-o", "--out", type=Path, default=Path("tests/simulation/found"))
         command.add_argument("--most", type=int, default=1, help="Schedules to shrink for each property")
+        command.add_argument("--shrink-seconds", type=int, default=SHRINKING, help="Set to zero to keep originals only")
+        if name == "explore":
+            command.add_argument("--family", choices=FAMILIES)
         command.add_argument("--start", type=int, default=1, help="The first seed")
-        command.add_argument("-n", "--count", type=int, help="How many seeds")
+        command.add_argument("-n", "--count", type=int, help="Maximum schedules to run")
         command.add_argument("--healthy", action="store_true", help="Leave out every fault")
         command.add_argument("--sometimes", action="store_true", help="Fail if a situation never came up")
     for name in ("replay", "shrink"):
@@ -162,15 +217,26 @@ def main() -> int:
         command.add_argument("--property")
         command.add_argument("--journal", type=Path)
     opts = parser.parse_args()
-    if opts.command in ("faults", "switches", "random"):
+    if opts.command in ("faults", "switches", "pairs", "explore", "random"):
         if opts.command == "faults":
             schedules = chain(enumerate_moods(), enumerate_faults())
+        elif opts.command == "pairs":
+            schedules = enumerate_pairs()
         elif opts.command == "switches":
             schedules = enumerate_switches()
         else:
-            seeds = range(opts.start, opts.start + opts.count) if opts.count else count(opts.start)
-            schedules = map(healthy if opts.healthy else scenario, seeds)
-        return int(search(schedules, opts.jobs, opts.out, opts.seconds, opts.most, opts.sometimes) > 0)
+            seeds = count(opts.start)
+            if opts.command == "explore":
+                schedules = (explore(seed, opts.family) for seed in seeds)
+            else:
+                schedules = (explore(seed) if seed % 5 == 0 else scenario(seed) for seed in seeds)
+        if opts.count is not None:
+            schedules = islice(schedules, opts.count)
+        if opts.healthy:
+            schedules = map(healthy_control, schedules)
+        return int(
+            search(schedules, opts.jobs, opts.out, opts.seconds, opts.most, opts.sometimes, opts.shrink_seconds) > 0
+        )
     schedule = Schedule.load(opts.file.read_text())
     if opts.command == "shrink":
         name = opts.property or sorted(run(schedule).properties)[0]

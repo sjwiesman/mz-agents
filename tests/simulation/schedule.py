@@ -31,7 +31,8 @@ class Fault:
         sent   ms after the nth frame is out, which still arrives. Only for kill and cut
 
     kill ends the process. cut ends the connection and leaves the process running, and the runtime hears of it
-    after ms. stall stops the process for ms with its connection open. The other actions change what is sent.
+    after ms. stall pauses one worker. freeze pauses all lanes on its connection for ms.
+    The other actions change what is sent.
     corrupt changes one field of the message, and ms says which and how.
     """
 
@@ -117,6 +118,12 @@ class Schedule:
     # How many bytes each direction of a connection carries in a millisecond. Zero means any number.
     rate: int = 0
     note: str = field(default="", compare=False)
+    # Additional application declarations and source behavior. Old schedules run the original shop.
+    workload: str = "shop"
+    # Independently delay subscription progress, fences and publication.
+    progress_ms: int = 0
+    fence_ms: int = 0
+    publish_ms: int = 0
 
     def dump(self) -> str:
         return json.dumps(asdict(self), indent=1)
@@ -138,9 +145,25 @@ class Schedule:
             worker.stays(self.workers) for worker in self.workers
         )
 
+    def supplied(self) -> bool:
+        """Preserve the premise that the final supply can admit every competing request."""
+        if self.workload not in ("booking", "market", "lookup"):
+            return True
+        rows = {}
+        for edit in sorted(self.edits, key=lambda e: e.at):
+            rows[edit.table, edit.key] = edit.row
+        units = (rows.get(("app.stock", "all")) or {}).get("units", 0)
+        # Even withdrawn holds may already have been promoted.
+        drivers = {
+            (e.table, e.key)
+            for e in self.edits
+            if e.table in ("app.bookings", "app.holds", "app.sales") and e.row is not None
+        }
+        return units >= len(drivers)
+
     def smaller(self):
         """Every schedule with one thing less, except those that only wait for a worker."""
-        return (less for less in self._smaller() if less.served() or not self.served())
+        return (less for less in self._smaller() if less.supplied() and (less.served() or not self.served()))
 
     def _smaller(self):
         """The ones that save most come first."""
@@ -154,7 +177,19 @@ class Schedule:
             faults = tuple(replace(f, worker=f.worker - (f.worker > i)) for f in self.faults if f.worker != i)
             yield replace(self, workers=self.workers[:i] + self.workers[i + 1 :], faults=faults)
         plain = Schedule(())
-        for name in ("jitter", "slots", "batch", "restart", "clerk", "calm", "tick", "rate"):
+        for name in (
+            "jitter",
+            "slots",
+            "batch",
+            "restart",
+            "clerk",
+            "calm",
+            "tick",
+            "rate",
+            "progress_ms",
+            "fence_ms",
+            "publish_ms",
+        ):
             if getattr(self, name) != getattr(plain, name):
                 yield replace(self, **{name: getattr(plain, name)})
         for name in ("edits", "workers", "switches"):
