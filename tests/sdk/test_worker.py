@@ -4,11 +4,12 @@ import asyncio
 import logging
 from contextlib import suppress
 from datetime import UTC, datetime
+from typing import assert_type
 
 import pytest
 from pydantic import BaseModel
 
-from mz_workflows import App, Ctx, ReadCtx
+from mz_workflows import App, Ctx, Page, ReadCtx
 from mz_workflows.sdk.worker import evaluate
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import MAX_BATCH, ProtocolError
@@ -383,3 +384,27 @@ def test_code_that_waits_outside_the_sdk_is_unwound():
     with pytest.raises(ProtocolError, match="only through the SDK"):
         asyncio.run(evaluate(app, job("root"), exchange))
     assert unwound == [True]
+
+
+def test_the_reader_of_a_page_gets_the_value_of_one_record():
+    class Item(BaseModel):
+        id: str
+
+    class Sheet(BaseModel):
+        id: str
+        items: list[Item]
+
+    app = App("pages")
+    sheets = app.view("app.sheets", "id", Sheet)
+
+    @app.decision(over=sheets, page=Page(items="items", key="id", limit=4))
+    def screen(ctx: ReadCtx, sheet: Sheet) -> list[bool]:
+        return [True for _ in sheet.items]
+
+    @app.workflow(over=app.view("app.items", "id", Item), uses=[screen])
+    async def passed(ctx: Ctx, item: Item) -> bool:
+        # The type checker looks at these lines too.
+        assert_type(ctx.rows(screen).get(item.id), bool | None)
+        return assert_type(ctx.rows(screen)[item.id], bool)
+
+    assert screen.element and screen.element.validate_json("true") is True

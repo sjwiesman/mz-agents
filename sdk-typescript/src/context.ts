@@ -178,7 +178,8 @@ function decoderOf(core: Core, source: Readable): Decode {
   }
 }
 
-function itemOf({ name, output, page }: AnyDecision): Type<unknown> {
+/** The type of one item of a decision with a page. */
+export function itemOf({ name, output, page }: AnyDecision): Type<unknown> {
   if (!page) throw new TypeError(`decision ${name} has no page, so use rows`);
   // A recursive list has its parts in its body.
   const { parts } = detailsOf(detailsOf(output).recursive?.body ?? output);

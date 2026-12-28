@@ -37,7 +37,7 @@ def test_a_page_takes_no_rules():
         return Proposal("ok", otherwise="short")
 
     with pytest.raises(ValueError, match="without a page"):
-        app.decision(over=source, rules=transfer, page=Page(items="lines", key="id", limit=4))
+        app.decision(over=source, rules=transfer, page=Page(items="lines", key="id", limit=4))  # ty: ignore[invalid-argument-type]
     fn = app.decision(over=source, rules=transfer)(send)
     row = Item(units=4, price=5)
 

@@ -340,6 +340,22 @@ test("a function reads the result of a saga", async () => {
   await assert.rejects(kit.answering(untyped).run(audit, order), /use Reply\.json/);
 });
 
+test("a reader of a page gets one item, also of a list with a recursive type", async () => {
+  type Nested = readonly Nested[];
+  const Nested = t.recursive<Nested>("Nested", (self) => t.list(self));
+  const Batch = t.record({ id: t.text, orders: t.list(Order) });
+  const batches = view("app.batches", { key: "id", row: Batch });
+  const page = { items: "orders", key: "id", limit: 10 } as const;
+  const rank = decision("rank", { over: batches, output: Nested, page });
+  const count = workflow("count", { over: orders, output: t.integer, reads: [rank] });
+  const app = application("pages", rank, count)
+    .bindings()
+    .bind(rank, { handle: (_ctx, batch) => ({ result: batch.orders.map((): Nested => []) }) })
+    .bind(count, async (ctx, order) => (await ctx.items(rank).getOrWait(order.id)).length);
+  const run = await WorkerTestKit.of(app).answering(on.read(rank, () => [[], []])).run(count, order);
+  assert.equal(run.result(), 2);
+});
+
 test("the responder answers for a model", async () => {
   const answered = await kit
     .answering(on.model(desk, (request) => ModelReply.answer({ text: request.prompt })))

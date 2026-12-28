@@ -429,6 +429,15 @@ class Decide[M](Protocol):
     def __call__[R](self, body: Callable[[ReadCtx, M], R]) -> Decision[R]: ...
 
 
+class DecidePage[M](Protocol):
+    """The function returns the values of a whole page, and a reader gets the one of its key."""
+
+    @overload
+    def __call__[R](self, body: Callable[[ReadCtx, M], Proposal[list[R]]]) -> Decision[R]: ...
+    @overload
+    def __call__[R](self, body: Callable[[ReadCtx, M], list[R]]) -> Decision[R]: ...
+
+
 type Use = View | Function | Observable | Loop
 
 
@@ -893,6 +902,21 @@ class App:
         maintain, commit = self._actions(maintain, commit)
         return self._register(Workflow, over, uses, maintain, commit)
 
+    @overload
+    def decision[M: BaseModel](
+        self, *, over: View[M], uses: Iterable[View | Decision] = (), page: Page
+    ) -> DecidePage[M]: ...
+    @overload
+    def decision[M: BaseModel](
+        self,
+        *,
+        over: View[M],
+        uses: Iterable[View | Decision] = (),
+        rules: Callable[[M], Iterable[Rule]] | None = None,
+        wait: bool = False,
+        place: Place | None = None,
+        page: None = None,
+    ) -> Decide[M]: ...
     def decision[M: BaseModel](
         self,
         *,
@@ -902,7 +926,7 @@ class App:
         wait: bool = False,
         place: Place | None = None,
         page: Page | None = None,
-    ) -> Decide[M]:
+    ) -> Decide[M] | DecidePage[M]:
         """Register a function that decides each row of a view once. The result never changes.
 
         Use it when the first valid answer must stand, such as a quote or who gets the last seat. Use

@@ -2,7 +2,9 @@
 // the real ones.
 import type { Bindings } from "../application.js";
 import type { ModelReply } from "../models.js";
-import { type Type, argumentsSchema, detailsOf, fromArguments, schemaOf, t } from "../schema.js";
+import { type Type, argumentsSchema, fromArguments, schemaOf, t } from "../schema.js";
+import { itemOf } from "../context.js";
+import type { AnyDecision } from "../definitions.js";
 import { runWorker } from "../worker.js";
 import { read, sharedCore, write } from "./codec.js";
 import { readRequest, writeReply } from "./model-wire.js";
@@ -400,11 +402,9 @@ function rowType(source: ReadSource): Type<unknown> {
     case "saga":
     case "agent":
       throw new TypeError("use Reply.json for the result of a saga or an agent");
-    default: {
-      const isPage = "page" in source && source.page !== undefined;
+    default:
       // A page publishes a list, and a reader gets one item of it.
-      return isPage ? present(detailsOf(source.output).parts[0]) : source.output;
-    }
+      return "page" in source && source.page !== undefined ? itemOf(source as AnyDecision) : source.output;
   }
 }
 
