@@ -195,9 +195,10 @@ class ReadCtx:
             customer = ctx.rows(customers)[order.customer]       # waits until there is one
             customer = ctx.rows(customers).get(order.customer)   # None if there is none
         """
+        # The core knows a source only by its name, and another application can use the same one.
         known = self.driver.app.views if isinstance(source, View) else self.driver.app.functions
         owned(known, source, _undeclared(source))
-        return Rows(self, source)
+        return Lookups(self, source)
 
     def _read(self, source: Any, key: str, *, required: bool) -> Any:
         if not isinstance(key, str):
@@ -219,8 +220,10 @@ def _undeclared(source: Any) -> str:
     return f"undeclared view: add {getattr(source, 'name', source)!r} to uses="
 
 
-class Rows[R]:
-    """What ctx.rows returns. It looks up one key at a time, as of the moment that the run reads.
+class Rows[R](Protocol):
+    """What ctx.rows returns, which is the only way to get one.
+
+    It looks up one key at a time, as of the moment that the run reads.
 
         rows[key]       the row. Without one the function stops here, and runs again once there is one
         rows.get(key)   the row, or None if there is none
@@ -232,15 +235,11 @@ class Rows[R]:
     counts as missing. A result that is itself None exists, so rows[key] returns it.
     """
 
-    def __init__(self, ctx: ReadCtx, source: View | Workflow | Decision):
-        self._ctx, self._source = ctx, source
-
-    def __getitem__(self, key: str) -> R:
-        return self._ctx._read(self._source, key, required=True)
+    def __getitem__(self, key: str) -> R: ...
 
     def get(self, key: str) -> R | None:
         """Get the row at this key, or None if there is none. The function runs again when that changes."""
-        return self._ctx._read(self._source, key, required=False)
+        ...
 
     # Without these two Python would try rows[0], rows[1] and so on.
     def __contains__(self, key: object) -> NoReturn:
@@ -248,6 +247,19 @@ class Rows[R]:
 
     def __iter__(self) -> NoReturn:
         raise TypeError("rows are looked up by key. List the keys in a view to go through them")
+
+
+class Lookups(Rows[Any]):
+    """The rows of a source that ctx.rows has checked."""
+
+    def __init__(self, ctx: ReadCtx, source: View | Workflow | Decision):
+        self._ctx, self._source = ctx, source
+
+    def __getitem__(self, key: str) -> Any:
+        return self._ctx._read(self._source, key, required=True)
+
+    def get(self, key: str) -> Any:
+        return self._ctx._read(self._source, key, required=False)
 
 
 class Ctx(ReadCtx):

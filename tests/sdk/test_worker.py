@@ -9,7 +9,7 @@ from typing import assert_type
 import pytest
 from pydantic import BaseModel
 
-from mz_workflows import App, Ctx, Page, ReadCtx
+from mz_workflows import App, Ctx, Page, ReadCtx, Rows
 from mz_workflows.sdk.worker import evaluate
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import MAX_BATCH, ProtocolError
@@ -327,6 +327,9 @@ def test_rows_look_up_one_key_and_a_null_result_exists():
 
     @app.workflow(over=rows, uses=[rows, choose])
     async def root(ctx: Ctx, row: Row) -> bool:
+        # Only ctx.rows checks that the source belongs to this application.
+        with pytest.raises(TypeError, match="Protocols cannot be instantiated"):
+            Rows(ctx, rows)  # ty: ignore
         seen.extend([ctx.rows(rows)["a"], ctx.rows(choose)["a"], ctx.rows(choose).get("a")])
         with pytest.raises(TypeError, match="keys must be text"):
             ctx.rows(rows)[0]  # ty: ignore[invalid-argument-type]
@@ -401,9 +404,10 @@ def test_the_reader_of_a_page_gets_the_value_of_one_record():
     def screen(ctx: ReadCtx, sheet: Sheet) -> list[bool]:
         return [True for _ in sheet.items]
 
-    @app.workflow(over=app.view("app.items", "id", Item), uses=[screen])
+    @app.workflow(over=app.view("app.items", "id", Item), uses=[screen, sheets])
     async def passed(ctx: Ctx, item: Item) -> bool:
         # The type checker looks at these lines too.
+        assert_type(ctx.rows(sheets), Rows[Sheet])
         assert_type(ctx.rows(screen).get(item.id), bool | None)
         return assert_type(ctx.rows(screen)[item.id], bool)
 

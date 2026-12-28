@@ -406,7 +406,11 @@ class Workflow[R](Function):
 
 
 class Decision[R](Function):
-    """What app.decision returns. Read a result with ctx.rows(decision).get(key). None means not made yet."""
+    """What app.decision returns. Read a result with ctx.rows(decision)[key], which waits until it is made.
+
+    ctx.rows(decision).get(key) does not wait. It returns None if the decision is not made yet, and also if
+    its result is None.
+    """
 
     if TYPE_CHECKING:
 
