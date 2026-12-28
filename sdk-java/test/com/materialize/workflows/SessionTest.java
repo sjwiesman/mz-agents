@@ -234,7 +234,7 @@ final class SessionTest {
         var app = app(
                 (ctx, zone) -> {
                     try {
-                        return ctx.read(RATES, zone).orElseThrow().price();
+                        return ctx.read(RATES, zone).orElseWait().price();
                     } catch (Throwable any) {
                         // No operation reaches the core any more, and the result does not count.
                         try {

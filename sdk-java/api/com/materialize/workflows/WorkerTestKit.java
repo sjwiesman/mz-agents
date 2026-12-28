@@ -571,11 +571,18 @@ public final class WorkerTestKit {
         record Finished<O>(O result) implements End<O> {}
 
         /**
-         * A reply was pending.
+         * A reply was pending, or the function needs a row that does not exist.
          *
+         * @param missing the read whose row the function waits for with {@link Lookup#orElseWait}, or empty if
+         *     it waits for something else
          * @param <O> the result
          */
-        record Waiting<O>() implements End<O> {}
+        record Waiting<O>(Optional<Request.Read> missing) implements End<O> {
+            /** A reply was pending. */
+            public Waiting() {
+                this(Optional.empty());
+            }
+        }
 
         /**
          * The function or something it called sleeps. Run it again {@linkplain WorkerTestKit#at at} that time

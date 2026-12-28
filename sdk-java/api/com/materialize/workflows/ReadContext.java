@@ -1,7 +1,5 @@
 package com.materialize.workflows;
 
-import java.util.Optional;
-
 /**
  * What every handler that computes a result can do. A decision gets only this, and a workflow or compute
  * gets a {@link WorkflowContext}, which adds calls, actions, time and results that can change.
@@ -21,9 +19,9 @@ public interface ReadContext {
      * @param view a view that the definition lists in reads
      * @param key the key of the row
      * @param <R> the type of the row
-     * @return the row, or empty if there is none
+     * @return the row, or empty if there is none. {@link Lookup#orElseWait} waits for one
      */
-    <R> Optional<R> read(View<R> view, String key);
+    <R> Lookup<R> read(View<R> view, String key);
 
     /**
      * Reads what a decision decided about a row. The result stays when the row goes away.
@@ -31,10 +29,10 @@ public interface ReadContext {
      * @param decision a decision that the definition lists in reads
      * @param key the key of the row that it decided
      * @param <R> the result
-     * @return the result, or empty if it is not decided yet or the result is null
+     * @return the result, or empty if it is not decided yet
      * @throws IllegalArgumentException if the decision settles a {@link Page}. Use {@link #readItem} for that
      */
-    <R> Optional<R> read(Decision<?, R> decision, String key);
+    <R> Lookup<R> read(Decision<?, R> decision, String key);
 
     /**
      * Reads what a decision over a {@link Page} decided about one record.
@@ -46,8 +44,8 @@ public interface ReadContext {
      * @param decision a decision that the definition lists in reads
      * @param key the key of the record, and not of the page
      * @param <R> the result for one record
-     * @return the result, or empty if it is not decided yet or the result is null
+     * @return the result, or empty if it is not decided yet
      * @throws IllegalArgumentException if the decision settles whole rows. Use {@link #read(Decision, String)}
      */
-    <R> Optional<R> readItem(Decision<?, R[]> decision, String key);
+    <R> Lookup<R> readItem(Decision<?, R[]> decision, String key);
 }

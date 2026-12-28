@@ -125,7 +125,7 @@ public final class Providers {
             return "unpriced";
         }
         try {
-            return ctx.maintain(BOOK, request).await() + "=" + cents.get();
+            return ctx.maintain(BOOK, request).await() + "=" + cents.orElseThrow();
         } catch (EffectRefusedException refused) {
             return "refused";
         }

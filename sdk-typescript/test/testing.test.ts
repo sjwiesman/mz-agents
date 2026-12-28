@@ -68,6 +68,7 @@ const ship = workflow("ship", {
   commits: [book],
 });
 const agree = workflow("agree", { over: orders, output: t.integer, calls: [quote] });
+const need = workflow("need", { over: orders, output: t.text, reads: [rates, votes] });
 const remind = workflow("remind", { over: orders, output: t.text, maintains: [book] });
 const keep = workflow("keep", { over: orders, output: t.text, maintains: [book], commits: [book] });
 const steps = loop("steps", { state: t.integer, input: t.integer });
@@ -83,7 +84,7 @@ const advise = agent("advise", {
   tools: [],
 });
 
-const definition = application("kit-1", ship, agree, remind, keep, count, claim, sell, audit, advise);
+const definition = application("kit-1", ship, agree, need, remind, keep, count, claim, sell, audit, advise);
 
 const proposal = {
   result: "won",
@@ -102,7 +103,7 @@ const noRate = new Error("the zone has no rate");
 const app = definition
   .bindings()
   .bind(quote, async (ctx, order) => {
-    const rate = await ctx.read(rates, order.zone);
+    const rate = await ctx.rows(rates).get(order.zone);
     if (!rate) throw noRate;
     return rate.price * order.boxes;
   })
@@ -119,6 +120,13 @@ const app = definition
     }
   })
   .bind(agree, async (ctx, order) => (await ctx.freeze(quote, order)) + 1)
+  .bind(need, async (ctx, order) => {
+    const known = await ctx.rows(rates).get(order.zone);
+    const vote = await ctx.rows(votes).get(order.id);
+    // The wait is for the first of two reads.
+    const { price } = known ?? (await ctx.rows(rates).getOrWait(order.zone));
+    return `${price} ${vote?.outcome ?? "open"}`;
+  })
   .bind(remind, async (ctx, order) => {
     await ctx.declare.maintain(book, order);
     await ctx.sleepUntil(NOON);
@@ -136,7 +144,7 @@ const app = definition
     return await ctx.commit(send, order);
   })
   .bind(audit, async (ctx, order) => {
-    const sold = await ctx.read(sell, order.id);
+    const sold = await ctx.rows(sell).get(order.id);
     return sold?.status === "succeeded" ? sold.value : "open";
   })
   .bind(advise, { prompt: (order) => `Advise on ${order.id}` })
@@ -257,6 +265,9 @@ test("the kit says why a function did not finish", async () => {
   assert.deepEqual(waiting.requests, [{ kind: "read", source: rates, key: "west" }]);
   assert.throws(() => waiting.result(), /waiting after read of app\.rates/);
   assert.deepEqual((await booking(Reply.pending()).run(ship, order)).end, { kind: "waiting" });
+  const nothing = await kit.answering(() => Reply.absent()).run(need, order);
+  assert.deepEqual(nothing.end, { kind: "waiting", missing: { source: rates, key: "west" } });
+  assert.throws(() => nothing.result(), /waiting.* for app\.rates west/);
   assert.deepEqual((await booking(Reply.unknown("lost")).run(ship, order)).end, { kind: "paused" });
 
   // The function asks for the hold although it does not wait for it.

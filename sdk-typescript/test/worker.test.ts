@@ -61,7 +61,7 @@ interface ShippingCode {
 
 const shippingCode: ShippingCode = {
   async quote(ctx, order) {
-    const rate = await ctx.read(rates, order.zone);
+    const rate = await ctx.rows(rates).get(order.zone);
     return (rate?.price ?? 0) * order.boxes;
   },
   async ship(ctx, order) {
@@ -149,7 +149,7 @@ function deskWith(handlers: Implementation<typeof price>): Bindings {
     .bind(notify, { apply: () => null })
     .bind(claim, {
       async handle(ctx, order) {
-        const rate = await ctx.read(rates, order.zone);
+        const rate = await ctx.rows(rates).get(order.zone);
         return {
           result: `at ${rate?.price}`,
           otherwise: "none",
@@ -462,7 +462,7 @@ test("a missing row is undefined", async () => {
   const rows: unknown[] = [];
   const app = shippingWith({
     async quote(ctx, order) {
-      rows.push(await ctx.read(rates, order.zone));
+      rows.push(await ctx.rows(rates).get(order.zone));
       return 0;
     },
     ship: async (ctx, order) => `${await ctx.call(quote, order)}`,
@@ -489,9 +489,9 @@ test("a caught unwinding still ends the job, and a later job starts from the top
     async quote(ctx, order) {
       events.push("quote");
       try {
-        return (await ctx.read(rates, order.zone))?.price ?? 0;
+        return (await ctx.rows(rates).get(order.zone))?.price ?? 0;
       } catch (error) {
-        await assert.rejects(ctx.read(rates, "East"));
+        await assert.rejects(ctx.rows(rates).get("East"));
         events.push("quote cleaned up");
         throw error;
       }
@@ -635,7 +635,7 @@ test("a context works only while its callback runs", async () => {
   const reads: (() => Promise<unknown>)[] = [];
   const nested = shippingWith({
     quote(ctx, order) {
-      reads.push(() => ctx.read(rates, order.zone));
+      reads.push(() => ctx.rows(rates).get(order.zone));
       return 1;
     },
     async ship(ctx, order) {

@@ -29,7 +29,7 @@ function bindTotal(definition: typeof live) {
   return definition
     .bindings()
     .bind(price, async (ctx, zone) => {
-      const rate = await ctx.read(rates, zone);
+      const rate = await ctx.rows(rates).get(zone);
       return rate ? rate.price : 0;
     })
     .bind(total, async (ctx, order) => {

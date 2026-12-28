@@ -110,6 +110,9 @@ final class CompileTest {
         accepts(tests, "a charge bound to a service", "bind", "app.bind(CHARGE).apply(payments::charge);");
         accepts(tests, "typed results", "run",
                 "long price = ctx.call(QUOTE, order); long rate = ctx.read(RATES, order.zone()).orElseThrow().price();");
+        accepts(tests, "a row that has to exist and one that need not", "run",
+                "long rate = ctx.read(RATES, order.zone()).map(Rate::price).orElseWait(); "
+                        + "java.util.Optional<Rate> other = ctx.read(RATES, \"east\").toOptional();");
         accepts(tests, "time, a frozen answer and a grouped wait", "run",
                 "ctx.sleepUntil(ctx.readAt().plusSeconds(60)); long agreed = ctx.freeze(QUOTE, order); "
                         + "List<String> trucks = ctx.awaitAll(List.of(ctx.commit(BOOK, order), ctx.commit(BOOK, order)));");

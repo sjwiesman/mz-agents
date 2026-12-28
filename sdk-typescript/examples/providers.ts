@@ -141,7 +141,7 @@ export function providers() {
       }
     })
     .bind(invoice, async (ctx, request) => {
-      const cents = await ctx.read(price, request.id);
+      const cents = await ctx.rows(price).get(request.id);
       if (cents === undefined) return "unpriced";
       try {
         return `${await ctx.maintain(book, request)}=${cents}`;

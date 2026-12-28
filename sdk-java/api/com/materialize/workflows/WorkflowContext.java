@@ -3,7 +3,6 @@ package com.materialize.workflows;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
-import java.util.Optional;
 
 /**
  * What a workflow or compute can do. The host of a worker supplies it for one invocation.
@@ -24,9 +23,9 @@ public interface WorkflowContext extends ReadContext {
      * @param workflow a workflow that the definition lists in reads
      * @param key the key of its row
      * @param <R> the result
-     * @return the result, or empty if there is no such row or the result is null
+     * @return the result, or empty if there is no such row
      */
-    <R> Optional<R> read(Workflow<?, R> workflow, String key);
+    <R> Lookup<R> read(Workflow<?, R> workflow, String key);
 
     /**
      * Reads how a saga ended for one row. Like {@link #read(Workflow, String)}, it follows changes and waits
@@ -45,7 +44,7 @@ public interface WorkflowContext extends ReadContext {
      * @param <R> the result if every step went through
      * @return how it ended, or empty if there is no such row
      */
-    <R> Optional<SagaResult<R>> read(Saga<?, R> saga, String key);
+    <R> Lookup<SagaResult<R>> read(Saga<?, R> saga, String key);
 
     /**
      * Reads how the run of an agent over a view ended for one row. Like {@link #read(Workflow, String)}, it
@@ -57,7 +56,7 @@ public interface WorkflowContext extends ReadContext {
      * @return how the run ended, or empty if there is no such row
      * @throws IllegalArgumentException if the agent works on a case. Use {@link #run} for that
      */
-    <R> Optional<AgentRun<R>> read(Agent<?, R> agent, String key);
+    <R> Lookup<AgentRun<R>> read(Agent<?, R> agent, String key);
 
     /**
      * Asks a compute for its current answer. An equal question shares the answer, so the compute may not

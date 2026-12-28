@@ -366,7 +366,7 @@ final class ContextTest {
         app.bind(SCREEN).handle((_, _) -> Proposal.of(new Boolean[0]));
         app.bind(main).handle((ctx, order) -> {
             long price = ctx.read(PRICE, order.id()).orElseThrow();
-            Optional<String> claim = ctx.read(CLAIM, order.id());
+            Lookup<String> claim = ctx.read(CLAIM, order.id());
             // Each record of a page has its own result under its own key.
             boolean passed = ctx.readItem(SCREEN, order.id()).orElseThrow();
             fails(IllegalArgumentException.class, "use readItem", () -> ctx.read(SCREEN, order.id()));

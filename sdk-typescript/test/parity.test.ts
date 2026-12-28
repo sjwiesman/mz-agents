@@ -116,8 +116,8 @@ function workflowKit() {
       return `${run.output.text} ${receipts.join()}`;
     })
     .bind(report, async (ctx, order) => {
-      const run = await ctx.read(triage, order.id);
-      const sale = await ctx.read(sell, order.id);
+      const run = await ctx.rows(triage).get(order.id);
+      const sale = await ctx.rows(sell).get(order.id);
       return `${describeRun(run)}, ${describeSale(sale)}`;
     });
   return { kit: WorkerTestKit.of(app), starts: () => starts };

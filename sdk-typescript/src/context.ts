@@ -5,6 +5,7 @@
 import type { AnyAgent, AnyLoop } from "./advanced.js";
 import type { AnyAction, AnyCompute, AnyDecision, AnyObservable, Readable } from "./definitions.js";
 import { type Effect, ObservationFailed, type Outcome, Refused, Unknown } from "./effects.js";
+import type { Rows } from "./handlers.js";
 import { readAgentRun, runAgent } from "./internal/advanced-agents.js";
 import { invoke, present } from "./internal/advanced-host.js";
 import { runLoop } from "./internal/advanced-loops.js";
@@ -119,22 +120,31 @@ type Decode = (json: string) => unknown;
 
 function readsOf(host: Host, requireKnown: RequireKnown) {
   const { core } = host;
-  const fetch = async (source: Readable, key: string, decoder: () => Decode): Promise<unknown> =>
-    host.request(`read of ${source.name}`, async () => {
-      requireKnown(source);
-      // This rejects a source of the wrong kind before the core records a read.
-      const decode = decoder();
-      // The messages of the core would replace half of a surrogate pair and read another key.
-      if (typeof key !== "string" || !key.isWellFormed()) {
-        throw new TypeError(`${source.kind} ${source.name}: a key is valid Unicode text`);
-      }
-      const { value } = await host.ask({ read: { source: sourceName(source), key } });
-      return value === undefined ? undefined : decode(value);
+  // This rejects a source that has no rows before the core records a read.
+  const rowsOf = (source: Readable, decode: Decode): Rows<unknown> => {
+    const fetch = async (key: string, required: boolean): Promise<unknown> =>
+      host.request(`read of ${source.name}`, async () => {
+        // The messages of the core would replace half of a surrogate pair and read another key.
+        if (typeof key !== "string" || !key.isWellFormed()) {
+          throw new TypeError(`${source.kind} ${source.name}: a key is valid Unicode text`);
+        }
+        const { value } = await host.ask({ read: { source: sourceName(source), key, required } });
+        return value === undefined ? undefined : decode(value);
+      });
+    return Object.freeze({
+      get: async (key: string) => fetch(key, false),
+      getOrWait: async (key: string) => fetch(key, true),
     });
+  };
   return {
-    read: async (source: Readable, key: string) => fetch(source, key, () => decoderOf(core, source)),
-    readItem: async (decision: AnyDecision, key: string) =>
-      fetch(decision, key, () => plain(core, itemOf(decision))),
+    rows: (source: Readable) => {
+      requireKnown(source);
+      return rowsOf(source, decoderOf(core, source));
+    },
+    items: (decision: AnyDecision) => {
+      requireKnown(decision);
+      return rowsOf(decision, plain(core, itemOf(decision)));
+    },
   };
 }
 
@@ -155,7 +165,7 @@ function decoderOf(core: Core, source: Readable): Decode {
     case "workflow":
       return plain(core, source.output);
     case "decision":
-      if (source.page) throw new TypeError(`decision ${name} has a page, so use readItem`);
+      if (source.page) throw new TypeError(`decision ${name} has a page, so use items`);
       return plain(core, source.output);
     case "saga":
       return (json) => readSagaResult(core, source, json);
@@ -169,7 +179,7 @@ function decoderOf(core: Core, source: Readable): Decode {
 }
 
 function itemOf({ name, output, page }: AnyDecision): Type<unknown> {
-  if (!page) throw new TypeError(`decision ${name} has no page, so use read`);
+  if (!page) throw new TypeError(`decision ${name} has no page, so use rows`);
   // A recursive list has its parts in its body.
   const { parts } = detailsOf(detailsOf(output).recursive?.body ?? output);
   return present(parts[0], `type of an item of ${name}`);

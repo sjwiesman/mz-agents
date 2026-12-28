@@ -150,10 +150,14 @@ export function requests(): void {
   const app = application("types-2", plan).bindings();
 
   app.bind(plan, async (ctx, order) => {
-    const claimed = await ctx.read(claim, order.id);
+    const claimed = await ctx.rows(claim).get(order.id);
     same<Equal<typeof claimed, string | undefined>>(true);
-    const ranked = await ctx.readItem(rank, order.id);
+    const ranked = await ctx.items(rank).get(order.id);
     same<Equal<typeof ranked, number | undefined>>(true);
+    const needed = await ctx.rows(claim).getOrWait(order.id);
+    same<Equal<typeof needed, string>>(true);
+    const place = await ctx.items(rank).getOrWait(order.id);
+    same<Equal<typeof place, number>>(true);
     const cost = await ctx.observe(price, order.zone);
     same<Equal<typeof cost, number>>(true);
     const held = await ctx.maintain(slot, order);
@@ -169,9 +173,9 @@ export function requests(): void {
     same<Equal<typeof known, Outcome<string> | undefined>>(true);
 
     // @ts-expect-error a decision with a page has a result for each item
-    await ctx.read(rank, order.id);
+    await ctx.rows(rank).get(order.id);
     // @ts-expect-error a decision without a page has one result
-    await ctx.readItem(claim, order.id);
+    await ctx.items(claim).get(order.id);
     // @ts-expect-error only an action that the workflow also commits can stay for good
     await ctx.maintain(slot, order, 60_000);
     // @ts-expect-error await each declare before all
@@ -188,7 +192,7 @@ export function providersAndDecisions(): void {
 
   app.bind(claim, {
     async handle(ctx, order) {
-      const rate = await ctx.read(rates, order.zone);
+      const rate = await ctx.rows(rates).get(order.zone);
       same<Equal<typeof rate, Rate | undefined>>(true);
       // @ts-expect-error a decision only reads
       void ctx.commit;
@@ -222,15 +226,15 @@ export function contexts(): void {
 
   app.bind(quote, async (ctx, order) => {
     same<Equal<typeof order, Order>>(true);
-    const rate = await ctx.read(rates, order.zone);
+    const rate = await ctx.rows(rates).get(order.zone);
     same<Equal<typeof rate, Rate | undefined>>(true);
 
     // @ts-expect-error the compute does not list this view
-    await ctx.read(orders, order.id);
+    await ctx.rows(orders).get(order.id);
     // @ts-expect-error a view with the same row is still another view
-    await ctx.read(archivedRates, order.zone);
+    await ctx.rows(archivedRates).get(order.zone);
     // @ts-expect-error a key is text
-    await ctx.read(rates, order.boxes);
+    await ctx.rows(rates).get(order.boxes);
     // @ts-expect-error the compute lists no actions
     await ctx.commit(book, order);
     return (rate?.price ?? 0) * order.boxes;
