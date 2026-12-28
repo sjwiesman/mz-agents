@@ -411,12 +411,12 @@ MUTANTS = {
         "progress",
     ),
     "hide a request that can never be granted": Mutant(
-        program(("stuck_impasses + ambiguous_impasses", "ambiguous_impasses")),
+        program(("let causes = (stuck_for_good", "let causes = (stuck_for_good | filter((_, _) -> (0, 1) eq)")),
         Schedule((order("x", "ship", 2), order("x", "ship", 3, at=500))),
         "progress",
     ),
     "hide a row that is there twice": Mutant(
-        program(("stuck_impasses + ambiguous_impasses", "stuck_impasses")),
+        program(("(ambiguities | map((owner, row)", "(ambiguities | filter((_, _) -> (0, 1) eq) | map((owner, row)")),
         doubled(order("x", "price"), Edit(300, COPIES, "app.orders/x", {})),
         "ambiguous",
     ),
@@ -429,6 +429,41 @@ MUTANTS = {
         program((" + stopped_requests", "")),
         doubled(stock(9), Edit(0, COPIES, "app.stock/a", {"units": 8}), order("x", "hold")),
         "ambiguous",
+    ),
+    "hide a limit that is there twice and has no number": Mutant(
+        program(
+            (
+                "let ambiguous_numbers = ambiguous |",
+                "let ambiguous_numbers = facts_in(row, (name, _)) * ambiguous(row, _) |- (name, row) | distinct;\n"
+                "let unused_numbers = ambiguous |",
+            )
+        ),
+        doubled(Edit(0, "app.stock", "a", {"units": None}), Edit(0, COPIES, "app.stock/a", {}), order("x", "hold")),
+        "ambiguous",
+    ),
+    "grant from a limit that is there twice": Mutant(
+        program(
+            (
+                "(facts_in | join(authoritative, (_, (row, _)) -> row))",
+                "(facts_in | min | map((_, row) -> row))",
+            )
+        ),
+        doubled(stock(9), Edit(0, COPIES, "app.stock/a", {"units": 8}), order("x", "hold")),
+        "explained",
+    ),
+    "count one of two votes": Mutant(
+        program(
+            (
+                "let votes = labels | join(authoritative, ((s, id), ((label, body), _)) -> ((s, id, label), body));",
+                "let votes = labels | min | map(((s, id), (label, body)) -> ((s, id, label), body));",
+            )
+        ),
+        doubled(
+            Edit(0, "app.cases", "c", {}),
+            Edit(900, "app.ballots", "c", {"outcome": "yes"}),
+            Edit(900, COPIES, "app.ballots/c", {"outcome": "no"}),
+        ),
+        "first vote",
     ),
     "hide a vote that is there twice": Mutant(
         program((" + stopped_reviews", "")),
@@ -512,9 +547,7 @@ MUTANTS = {
         "no silent call",
         requires=("a person took an answer back",),
     ),
-    "hide a hold that cannot be undone": Mutant(
-        program((" + undo_failures + impasse_failures | min", " + impasse_failures | min")), UNDO, "balanced"
-    ),
+    "hide a hold that cannot be undone": Mutant(program((" + undo_failures\n", "\n")), UNDO, "balanced"),
     "wait forever for a silent worker": Mutant(
         program(('output "overdue" = leases_now |', 'output "overdue" = leases_now | filter((_, _) -> (0, 1) eq) |')),
         # Worker zero gets the only slot before its replacement arrives. Its second send

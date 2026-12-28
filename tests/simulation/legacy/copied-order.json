@@ -1,0 +1,102 @@
+{
+ "edits": [
+  {
+   "at": 0,
+   "table": "app.prices",
+   "key": "a",
+   "row": {
+    "cents": -2
+   }
+  },
+  {
+   "at": 0,
+   "table": "app.orders",
+   "key": "x",
+   "row": {
+    "kind": "price",
+    "sku": "a",
+    "units": 1
+   }
+  },
+  {
+   "at": 137,
+   "table": "app.copies",
+   "key": "x",
+   "row": {}
+  },
+  {
+   "at": 550,
+   "table": "app.prices",
+   "key": "a",
+   "row": {
+    "cents": 1
+   }
+  },
+  {
+   "at": 606,
+   "table": "app.copies",
+   "key": "x",
+   "row": null
+  },
+  {
+   "at": 1455,
+   "table": "app.orders",
+   "key": "quote",
+   "row": {
+    "kind": "price",
+    "sku": "a",
+    "units": 1
+   }
+  }
+ ],
+ "workers": [
+  {
+   "at": 0,
+   "code": 1,
+   "build": 1,
+   "until": 500,
+   "killed": false,
+   "process": 1
+  },
+  {
+   "at": 1500,
+   "code": 1,
+   "build": 1,
+   "until": 0,
+   "killed": false,
+   "process": 3
+  },
+  {
+   "at": 1500,
+   "code": 1,
+   "build": 1,
+   "until": 0,
+   "killed": false,
+   "process": 3
+  },
+  {
+   "at": 1500,
+   "code": 1,
+   "build": 1,
+   "until": 0,
+   "killed": false,
+   "process": 3
+  }
+ ],
+ "faults": [],
+ "moods": [],
+ "switches": [],
+ "slots": 4,
+ "jitter": 0,
+ "restart": 50,
+ "calm": 3000,
+ "clerk": 0,
+ "batch": 128,
+ "tick": 10,
+ "rate": 0,
+ "note": "isolation 4",
+ "workload": "isolation",
+ "progress_ms": 0,
+ "fence_ms": 10,
+ "publish_ms": 0
+}

@@ -12,9 +12,9 @@ import pytest
 
 from mz_workflows_runtime.replay import Fingerprint, replay
 
-from .generate import FAMILIES, PATHS, explore, healthy, healthy_control, scenario
+from .generate import FAMILIES, PATHS, explore, healthy, healthy_control, price, scenario
 from .run import Result, run
-from .schedule import Fault, Schedule, Switch, Worker
+from .schedule import Edit, Fault, Schedule, Switch, Worker
 from .search import alike, shrink
 
 REGRESSIONS = sorted(Path(__file__).parent.glob("regressions/*.json"))
@@ -26,6 +26,25 @@ def test_regression(path):
     """Each file is the smallest schedule that once broke the property in its note."""
     schedule = Schedule.load(path.read_text())
     assert not run(schedule).broken
+
+
+def test_an_old_schedule_keeps_its_copy():
+    """Saved before copies named their table. The second row still arrives, and still goes away."""
+    result = run(Schedule.load((Path(__file__).parent / "legacy" / "copied-order.json").read_text()))
+    assert not result.broken
+    assert result.reached["a duplicate driver kept its history"]
+    assert result.reached["app.orders had two rows for a key"]
+    assert ("fulfil", "x") in result.answers
+
+
+def test_a_smaller_schedule_of_copies_is_sound():
+    """The shrinker takes rows away one by one. What is left must not break a property by itself."""
+    pair, relay = Edit(0, "app.pairs", "p", {"first": "b", "second": "c"}), Edit(0, "app.relays", "p", {})
+    copy = Edit(300, "app.copies", "app.prices/c", {"cents": 4})
+    plan = Schedule((price(1, "b"), price(2, "c"), pair, relay, copy), workload="copies", clerk=0)
+    for n in range(len(plan.edits)):
+        result = run(replace(plan, edits=plan.edits[:n] + plan.edits[n + 1 :]))
+        assert not result.broken, (plan.edits[n], result.broken)
 
 
 @pytest.mark.parametrize("path", PATHS)

@@ -285,11 +285,18 @@ let ambiguous_sites = questions(row, slot) * ambiguous(row, _) |- (slot, row);
 let stopped_nodes = ambiguous_sites((n, p), row) * first((n, p), _) |- (n, row);
 let stopped_reads = stopped_nodes((o, q), row) * walk::reached((o, q), _) * ?eligible(o, _) |- (o, row);
 
+--   live_names          view -> the start of the name of each live field
 --   ambiguous_numbers   live field -> its row, such as halls.seats/West
 --   stopped_requests    owner -> the row with the number that it lacks
 --
+-- halls declares seats as live, so live_names has halls -> "halls.seats/". Do
+-- not look for the name among the numbers. If both rows of West have NULL for
+-- seats there is no number, and West is there twice all the same.
+--
 -- waiting.ddp lists the same requests as missing a number.
-let ambiguous_numbers = facts_in(row, (name, _)) * ambiguous(row, _) |- (name, row) | distinct;
+let live_names = input "live_names" : (Text, Text);
+let ambiguous_numbers = ambiguous | map(((s, k), _) -> (s, k))
+    | join(live_names, (s, (k, start)) -> ((start, k) append, (s, k)));
 let stopped_requests = missing_number | map(((p, name), _) -> (name, p))
     | join(ambiguous_numbers, (_, (p, row)) -> (p, row))
     | join(request_names, (_, (row, (_, o, _, _))) -> (o, row));
@@ -307,29 +314,28 @@ let ambiguities = stopped_drivers + stopped_reads + stopped_requests + stopped_r
 -- of the cut in which it began. Nobody has to ask for a retry here, because the
 -- row goes away with its cause.
 --
---   Impasse          a Failure without its time
---   impasses         key in mw.failures -> Impasse
---   impasses_new     (key, Impasse) -> the time, in the cut of that time only
---   impasses_since   the same for as long as it lasts
+--   Cause          why an owner stands still, and nothing about how it is shown
+--   causes         Cause -> ()
+--   causes_new     Cause -> the time, in the cut of that time only
+--   causes_since   the same for as long as it lasts
 --
--- The key of an ambiguity has the source and the key of the row. A source has
--- no slash and the name of a function never has one, so no two keys are equal.
-struct Impasse = { kind: Text, owner: Owner, name: Text, args: Text, why: Text };
-let stuck_impasses = stuck_for_good | map(((r, owner : Owner), (name, args, why)) ->
-    (((((owner.workflow, ":") append, owner.key) append, (" ", r) append) append, name),
-        Impasse { kind = "stuck", owner, name, args, why }));
-let ambiguous_impasses = ambiguities | map((owner : Owner, (s, k)) ->
-    ((((owner.workflow, ":") append, owner.key) append, ((s, "/") append, k) append),
-        Impasse { kind = "ambiguous", owner, name = s, args = k, why = "more than one row has this key" }));
-let impasses = stuck_impasses + ambiguous_impasses;
-let impasses_at = impasses | lift;
-let impasses_new = impasses_at - (impasses_at | delay((_, (_, (t))) -> ((t, 1) add)))
+-- A cause that differs in any field is another one and starts anew. So the time
+-- of a stuck request starts again if its target changes. The time of an
+-- ambiguity depends on the owner and the key alone. A third row or another
+-- value leaves it as it is.
+struct Misfit = { resource: Text, owner: Owner, name: Text, target: Text, why: Text };
+struct Ambiguity = { owner: Owner, row: RowKey };
+enum Cause = Stuck Misfit | Ambiguous Ambiguity;
+let causes = (stuck_for_good | map(((resource, owner), (name, target, why)) ->
+        (Misfit { resource, owner, name, target, why } inject Stuck, ())))
+    + (ambiguities | map((owner, row) -> (Ambiguity { owner, row } inject Ambiguous, ())));
+let causes_at = causes | lift;
+let causes_new = causes_at - (causes_at | delay((_, (_, (t))) -> ((t, 1) add)))
     | reduce((_, rows) -> rows map ((row, n) -> ((n, 0) gt, (row, 1))) filter)
-    | map((k, (v, (t))) -> ((k, v), t));
-var impasses_since : (((Text, Text), Impasse), Epoch);
-let still_there = impasses | map((k, v) -> ((k, v), ()));
-let impasses_now = impasses_new + (impasses_since(k, t) * still_there(k, _) * !impasses_new(k, _) |- (k, t));
-set impasses_since = impasses_now;
+    | map((cause, (_, (t))) -> (cause, t));
+var causes_since : (Cause, Epoch);
+let causes_now = causes_new + (causes_since(c, t) * causes(c, _) * !causes_new(c, _) |- (c, t));
+set causes_since = causes_now;
 
 -- 10. What does everybody else see?
 --
@@ -339,6 +345,9 @@ set impasses_since = impasses_now;
 --
 --   refused_undos   resource -> (its Failure so far, the time) for a hold that
 --                   nobody wants and that its provider will not take back
+--
+-- The key of an ambiguity has the source and the key of the row. A source has
+-- no slash and the name of a function never has one, so no two keys are equal.
 struct Failure = { kind: Text, owner: Owner, name: Text, args: Text, why: Text, since: Epoch };
 let raised_failures = failed_nodes(n, why) * recorded(n, e) * !invalid(n, _) |- (n, (why, e))
     | map(((o : Owner, q : Question), (why, e)) -> ((((o.workflow, ":") append, o.key) append, q.fn),
@@ -361,9 +370,14 @@ let refused_undos_now = known_undos + new_undos;
 set refused_undos = refused_undos_now;
 let undo_failures = refused_undos_now | map((r, ((owner, name, target, why), t)) -> ((r, name),
     Failure { kind = "refused", owner, name, args = target, why, since = t }));
-let impasse_failures = impasses_now | map(((k, Impasse { kind, owner, name, args, why }), since) ->
-    (k, Failure { kind, owner, name, args, why, since }));
-output "failures" = raised_failures + lost_failures + call_failures + undo_failures + impasse_failures | min;
+let stuck_failures = causes_now(Stuck(c), since) |- (c, since) | map((c : Misfit, since) ->
+    (((((c.owner.workflow, ":") append, c.owner.key) append, (" ", c.resource) append) append, c.name),
+        Failure { kind = "stuck", owner = c.owner, name = c.name, args = c.target, why = c.why, since }));
+let ambiguous_failures = causes_now(Ambiguous(c), since) |- (c, since) | map((Ambiguity { owner, row = (source, key) }, since) ->
+    ((((owner.workflow, ":") append, owner.key) append, ((source, "/") append, key) append),
+        Failure { kind = "ambiguous", owner, name = source, args = key, why = "more than one row has this key", since }));
+output "failures" = raised_failures + lost_failures + call_failures + undo_failures
+    + stuck_failures + ambiguous_failures | min;
 
 -- Place in the program
 --   intake       says who was running what, and frees the slot of a lost run

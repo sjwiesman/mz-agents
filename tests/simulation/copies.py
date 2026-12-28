@@ -87,7 +87,11 @@ def edits(rng: Random):
     if rng.randrange(3):
         yield from history(rng, "app.prices", rng.choice("bcd"), {"cents": 7})
     if rng.randrange(2):
-        yield from history(rng, "app.stock", rng.choice("ab"), {"units": 60})
+        sku = rng.choice("ab")
+        yield from history(rng, "app.stock", sku, {"units": 60})
+        if rng.randrange(3) == 0:
+            # The number goes away, and the second row stays.
+            yield Edit(rng.randrange(300, 1200), "app.stock", sku, {"units": None})
     rows: list[tuple[str, str, dict, dict]] = []
     for i in range(rng.randint(2, 4)):
         kind = rng.choice(["price", "hold", "hold", "ship"])
@@ -162,12 +166,14 @@ def paired(tables: Tables, key: str) -> tuple[str | None, Row | None]:
     prices = tables.get("app.prices", {})
     if twice(tables, "app.prices", row["first"]):
         return None, ("app.prices", row["first"])
+    if row["first"] not in prices:
+        return "None", None
     first = prices[row["first"]]["cents"]
     if first > ENOUGH:
         return str(first), None
     if twice(tables, "app.prices", row["second"]):
         return None, ("app.prices", row["second"])
-    return f"{first}+{prices[row['second']]['cents']}", None
+    return f"{first}+{prices.get(row['second'], {}).get('cents', 0)}", None
 
 
 def owed(world: "World") -> dict[Owner, Row]:
@@ -217,6 +223,24 @@ def judge(world: "World", row: tuple, tables: Tables):
         table = {"fulfil": "app.orders", "pair": "app.pairs"}.get(workflow)
         if table and twice(tables, table, key):
             world.result.broke("ambiguous", f"{workflow}:{key} answered at {epoch - START} for one of two rows")
+    elif kind == "bindings" and workflow == "verdict" and row[11] == "resolved" and not world.proposals.bound(row):
+        voted(world, row)
+
+
+def voted(world: "World", row: tuple):
+    """A proposal ends with the first vote that was the only one, whatever the dataflow says about the others."""
+    key, encoded, admission, start, end = row[2], row[4], row[5], row[6], row[13]
+    for stamp, past, _ in world.past:
+        votes = variants(past, "app.ballots", admission)
+        if stamp > start and len(votes) == 1 and votes[0]["outcome"] in ("yes", "no"):
+            want = "approved" if votes[0]["outcome"] == "yes" else "declined"
+            if (end, json.loads(encoded)) != (stamp, want):
+                world.result.broke(
+                    "first vote", f"{key} is {encoded} at {end - START}, expected {want} at {stamp - START}"
+                )
+            world.reach("a vote was the only one")
+            return
+    world.result.broke("first vote", f"{key} is {encoded} at {end - START}, and no vote was ever the only one")
 
 
 def check(world: "World", blocked: set[str]):
@@ -242,7 +266,9 @@ def check(world: "World", blocked: set[str]):
         value, _ = paired(tables, key)
         if answers.get(("pair", key)) != value:
             broke("progress", f"pair:{key} is {answers.get(('pair', key))!r}, expected {value!r}")
-        # A reader has no failure of its own. It waits.
+    for key in tables.get("app.relays", {}):
+        # A reader has no failure of its own. It waits. A pair that does not exist reads as None.
+        value = paired(tables, key)[0] if key in tables.get("app.pairs", {}) else "None"
         heard = None if value is None else f"heard {value}"
         if answers.get(("relay", key)) != heard:
             broke("progress", f"relay:{key} is {answers.get(('relay', key))!r}, expected {heard!r}")

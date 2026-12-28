@@ -267,6 +267,9 @@ def test_a_key_with_two_rows_is_a_failure():
             await until(demo, why, [("sit", "B", "ambiguous", "app.halls", "East")])
             await demo.expect({"quote:A": 4, "sit:A": "West", "quote:B": 5})
 
+            # Without a number in either row there are still two of them.
+            demo.db.execute("UPDATE app.halls SET seats = NULL WHERE hall = 'East'")
+
             # An equal second row is one too many as well.
             demo.db.execute("INSERT INTO app.rates VALUES ('West', 4)")
             rate = ("quote", "A", "ambiguous", "app.rates", "West")

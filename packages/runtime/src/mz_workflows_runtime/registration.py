@@ -66,6 +66,9 @@ def registration(
     yield "constants", Update(UNIT, 1)
     for source in sorted(deployed.tracked):
         yield "tracked", Update(source)
+    for view in app.views:
+        for field in view.live_fields:
+            yield "live_names", Update(view.name, fact(view.name, field, ""))
     for pool in app.pools:
         live = pool.live
         for measure, field in (("limit", live.field), ("price", live.price_field)):

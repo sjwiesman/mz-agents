@@ -286,7 +286,7 @@ class World:
             if kind == "balances" and workflow == "used" and key.startswith("stock/"):
                 sku = key.removeprefix("stock/")
                 used = rest[-1] or 0
-                limit = tables.get("app.stock", {}).get(sku, {}).get("units", 0)
+                limit = tables.get("app.stock", {}).get(sku, {}).get("units") or 0
                 # An existing allocation may outlive a drop in supply.
                 if used < 0 or used > max(limit, self.used[sku]):
                     self.result.broke(
