@@ -641,11 +641,11 @@ class Engine:
         # Tails through E are drained and every assignment is registered.
         # Only fetch arrangements need to retain older snapshots.
         oldest = min(pins, default=epoch)
-        trims = [f"trim mw::{name} {epoch}" for name in (*TAILS, "witnesses")]
+        floors = dict.fromkeys((*TAILS, "witnesses"), epoch)
         if oldest > self.floor:
-            trims.extend(f"trim mw::{name} {oldest}" for name in LOOKUPS)
+            floors.update(dict.fromkeys(LOOKUPS, oldest))
             self.floor = oldest
-        await self.db.request("\n".join(["open", *trims, "shut"]))
+        await self.db.trim(floors)
 
     async def rest(self):
         """Tell whoever asked that nothing is left to do.

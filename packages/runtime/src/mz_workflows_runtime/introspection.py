@@ -24,8 +24,10 @@ TAILS = (
 )
 VERBS = ("observe", "maintain", "commit", "promote", "undo", "sample", "lookup")
 AGE = (int, range(2))
+EVALUATION_QUEUE = (*AGE, str)
 OWNER = (str, str)
 SERVICE = (OWNER, str, range(len(VERBS)))
+SERVICE_QUEUE = (*AGE, str, str, str, range(len(VERBS)))
 HEARTBEAT_MS = 5000
 
 type Batch = dict[str, list[tuple]]
@@ -88,14 +90,14 @@ class Introspection:
         for key, value in versions(delta.pop("evaluation_queue", [])):
             fields = (None,) * 3
             if value is not None:
-                (since, alone), fn = checked((AGE, str), value)
+                since, alone, fn = checked(EVALUATION_QUEUE, value)
                 fields = since, bool(alone), fn
             add("evaluation_versions", *checked(OWNER, key), stamp, *fields)
         for key, value in versions(delta.pop("service_queue", [])):
             fields = (None,) * 6
             if value is not None:
-                (since, alone), details = checked((AGE, SERVICE), value)
-                fields = since, bool(alone), *service_fields(details)
+                since, alone, workflow, name, handler, kind = checked(SERVICE_QUEUE, value)
+                fields = since, bool(alone), *service_fields(((workflow, name), handler, kind))
             add("service_versions", checked(str, key), stamp, *fields)
         for process, phase in versions(delta.pop("isolation", [])):
             add("isolation_versions", checked(int, process), stamp, phase)

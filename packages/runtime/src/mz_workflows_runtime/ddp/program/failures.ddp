@@ -339,7 +339,8 @@ set causes_since = causes_now;
 
 -- 10. What does everybody else see?
 --
---   failures   (what is stuck, its function or action) -> the row in mw.failures
+--   failures   (what is stuck, its function or action) -> the fields of the
+--              row in mw.failures
 --
 -- Only what the engine has given up on is here. Everything else sorts itself out.
 --
@@ -377,7 +378,8 @@ let ambiguous_failures = causes_now(Ambiguous(c), since) |- (c, since) | map((Am
     ((((owner.workflow, ":") append, owner.key) append, ((source, "/") append, key) append),
         Failure { kind = "ambiguous", owner, name = source, args = key, why = "more than one row has this key", since }));
 output failures = raised_failures + lost_failures + call_failures + undo_failures
-    + stuck_failures + ambiguous_failures | min;
+    + stuck_failures + ambiguous_failures | min
+    | map((k, f : Failure) -> (k, (f.kind, f.owner.workflow, f.owner.key, f.name, f.args, f.why, f.since)));
 
 -- Place in the program
 --   intake       says who was running what, and frees the slot of a lost run

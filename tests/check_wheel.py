@@ -77,13 +77,16 @@ def check_source(source: Path):
 def check_runtime():
     from mz_workflows_runtime import deployment, engine, programs, waits
 
-    expected = {*programs.DEFINITIONS, *(f"program/{part}" for part in programs.PARTS), "waits"}
+    expected = {*programs.DEFINITIONS, *(f"program/{part}" for part in (*programs.PARTS, "durable")), "waits"}
     ddp = programs.DDP_ROOT
     assert {path.relative_to(ddp).with_suffix("").as_posix() for path in ddp.rglob("*.ddp")} == expected
     assert engine.PROGRAM and waits.QUERY
-    for script in ("bridge.sql", "inputs.sql"):
+    assert programs.durable()
+    scripts = sorted(path.name for path in deployment.ROOT.glob("*.sql"))
+    assert "inputs.sql" in scripts
+    for script in scripts:
         conn = Mock()
-        deployment._script(conn, script)
+        deployment._script(conn, script, "out")
         assert conn.execute.called, script
 
 

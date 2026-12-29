@@ -230,7 +230,7 @@ class Desk:
     async def result(self, name: str) -> tuple[str, str] | None:
         """The value and status of one decision, or None before it is decided."""
         for row in await self.db.peek("bindings", self.db.epoch, ("book", name)):
-            _, _, _, value, status, _, _ = row.value
+            value, status = row.value[7:9]
             return value, status
         return None
 
@@ -242,7 +242,7 @@ class Desk:
         """The reasons each request is still waiting, by the name of its owner."""
         found: dict[str, list[tuple[str, str, int]]] = {}
         for row in await self.db.peek("waiting", self.db.epoch):
-            (_, owner), _, _, reason, name, needs, _ = row.value
+            _, owner, _, _, reason, name, needs, _ = row.value
             found.setdefault(owner, []).append((reason, name, needs))
         return {owner: sorted(rows) for owner, rows in found.items()}
 

@@ -842,7 +842,7 @@ async def compare(desk, model, t, old, busy):
     async def peek(name):
         return await desk.db.peek(name, t)
 
-    now = {row.key: (row.value[3], row.value[4]) for row in await peek("bindings")}
+    now = {row.key: (row.value[7], row.value[8]) for row in await peek("bindings")}
     assert now == model.decided, t
     won = {row.key for row in await peek("won_now") if not row.value}
     wins = {(model_resource(model, n), n) for n in model.granted if model_resource(model, n)}

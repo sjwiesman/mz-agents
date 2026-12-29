@@ -360,7 +360,7 @@ def test_a_missing_row_needs_a_last_read_that_found_nothing(fault):
             await db.advance(pulse("finish", relay.job.id, (1, len(relay.rows)), 2))
             assert not await db.peek("invalid", 2) and not await db.peek("live", 2)
             [waits] = await db.peek("missing_rows", 2)
-            assert waits == Update(("price:a", "price:"), (("price", "a"), "price", "", "app.terms", "acme", 2))
+            assert waits == Update(("price:a", "price:"), ("price", "a", "price", "", "app.terms", "acme", 2))
             # Nothing runs while the row is away.
             assert not await db.peek("evaluate", 2)
             await db.advance([("rows", Update(("app.terms", "acme"), '{"qty":2}'))])

@@ -384,7 +384,7 @@ def test_a_vote_can_last_one_cut():
         desk.decide("3", [pool.take("x", 5)])
         assert await desk.cut() == ["2"] and desk.refused == ["1", "3"]
         rows = await desk.db.peek("bindings", desk.db.epoch)
-        assert sorted((r.key, r.value[3], r.value[4]) for r in rows if isinstance(r.value, tuple)) == [
+        assert sorted((r.key, r.value[7], r.value[8]) for r in rows if isinstance(r.value, tuple)) == [
             (("book", "1"), "no", "direct"),
             (("book", "2"), "yes", "pending"),
             (("book", "3"), "no", "direct"),
@@ -397,7 +397,7 @@ def test_a_vote_can_last_one_cut():
         assert await desk.balance("cap/x") == 6
         [binding] = await desk.db.peek("bindings", desk.db.epoch, ("book", "2"))
         assert isinstance(binding.value, tuple)
-        assert (binding.value[1], binding.value[5], binding.value[6]) == (voted - 1, "ok", voted)
+        assert (binding.value[1], binding.value[9], binding.value[10]) == (voted - 1, "ok", voted)
 
     drive(scenario, workers=1)
 

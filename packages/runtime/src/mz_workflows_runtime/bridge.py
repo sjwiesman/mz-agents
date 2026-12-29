@@ -52,8 +52,9 @@ async def cuts(stream: AsyncIterator[tuple]) -> AsyncGenerator[Cut]:
     raise ConnectionError("input subscription ended")
 
 
-# The admission, when it started, its owner and review, the value, the status, the proof and when it ended.
-BINDING = (str, int, ((str, str), (str, str, str)), str, str, str, int)
+# The admission, when it started, its owner, source, accept label and request, the value, the status, the proof and
+# when it ended.
+BINDING = (str, int, str, str, str, str, str, str, str, str, int)
 
 
 class Waiting(NamedTuple):
@@ -90,9 +91,9 @@ class Failure(NamedTuple):
     since: int
 
 
-FAILURE = (str, (str, str), str, str, str, int)
-MISSING_ROW = ((str, str), str, str, str, str, int)
-WAITING = ((str, str), str, str, str, str, int, int)
+FAILURE = (str, str, str, str, str, str, int)
+MISSING_ROW = (str, str, str, str, str, str, int)
+WAITING = (str, str, str, str, str, str, int, int)
 
 
 def mirror_rows(epoch: int, changes: dict[str, list[Update]]) -> list[tuple]:
@@ -119,18 +120,21 @@ def mirror_rows(epoch: int, changes: dict[str, list[Update]]) -> list[tuple]:
         encoded = None
         if row_value is not None:
             if kind == "bindings":
-                admission, start, ((_, driver), (source, accept, request)), encoded, status, proof, end = checked(
+                admission, start, _, driver, source, accept, request, encoded, status, proof, end = checked(
                     BINDING, row_value
                 )
                 binding = (admission, start, driver, source, accept, request, status, proof, end)
             elif kind == "balances":
                 balance = checked(int, row_value)
             elif kind == "waiting":
-                encoded = json.dumps(Waiting(*checked(WAITING, row_value))._asdict())
+                owner, name, *fields = checked(WAITING, row_value)
+                encoded = json.dumps(Waiting((owner, name), *fields)._asdict())
             elif kind == "missing_rows":
-                encoded = json.dumps(MissingRow(*checked(MISSING_ROW, row_value))._asdict())
+                owner, name, *fields = checked(MISSING_ROW, row_value)
+                encoded = json.dumps(MissingRow((owner, name), *fields)._asdict())
             elif kind == "failures":
-                failure = Failure(*checked(FAILURE, row_value))
+                what, owner, name, *fields = checked(FAILURE, row_value)
+                failure = Failure(what, (owner, name), *fields)
                 if failure.kind == "ambiguous":
                     # The key of a row is plain text. The arguments of the other kinds are JSON already.
                     failure = failure._replace(args=json.dumps(failure.args))

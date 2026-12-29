@@ -1,36 +1,4 @@
--- Every build of the application, which is one version of its declarations and
--- code. The fingerprint identifies the encoded artifact. The runtime needs
--- nothing else to know the application.
-CREATE TABLE deployment (artifact bytea, fingerprint text);
-
--- The newest activation says which build runs. An older build can come back, so
--- the same fingerprint can appear again under a higher number.
-CREATE TABLE activations (n bigint, fingerprint text);
-CREATE VIEW activation AS SELECT n, fingerprint FROM activations ORDER BY n DESC LIMIT 1;
-CREATE VIEW installed AS SELECT fingerprint FROM activation;
-CREATE DEFAULT INDEX ON installed;
-
--- Every session that claimed its first worker. The runtime keeps its receipts in memory, so
--- a second session would repeat what the first one completed.
-CREATE TABLE sessions (session text);
-
--- One append-only stream conveys both live answers and diagnostic values.
--- A null amount removes a balance. Other retractable kinds use
--- a null encoded payload to remove a key. JSON null is the text 'null'.
-CREATE TABLE mirror (
-    kind text, workflow text, row_key text, epoch bigint, encoded text,
-    admission text, admitted_at bigint, driver_key text, review_source text,
-    accept_label text, request text, status text, proof text, finished_at bigint,
-    amount bigint
-);
-
--- Select the newest version before removing tombstones. Otherwise an old
--- answer would reappear as soon as the workflow became invalid.
-CREATE VIEW mirror_heads AS
-SELECT DISTINCT ON (kind, workflow, row_key) *
-FROM mirror
-ORDER BY kind, workflow, row_key, epoch DESC;
-CREATE INDEX mirror_heads_idx ON mirror_heads (kind, workflow, row_key);
+-- The views that applications read, over mirror_heads and delivery_log.
 
 -- Only a currently justified reactive answer belongs in workflow_outputs.
 -- Readers that need the last known answer during repair use decision_status
@@ -49,19 +17,6 @@ LEFT JOIN workflow_outputs o USING (workflow, row_key)
 WHERE s.kind = 'standing' AND s.encoded IS NOT NULL;
 CREATE INDEX status_idx ON decision_status (workflow, row_key);
 
--- Maintenance can retract any version strictly behind its durable head.
-CREATE VIEW obsolete AS
-SELECT m.* FROM mirror m JOIN mirror_heads h USING (kind, workflow, row_key)
-WHERE m.epoch < h.epoch;
-CREATE DEFAULT INDEX ON obsolete;
-
--- Operation history is an application projection. Worker reads use the
--- DDIR receipt at the invocation epoch, independent of mirror progress.
-CREATE TABLE delivery_log (
-    operation text, owner text, resource text, kind text, action text, subkey text,
-    target text, previous text, result text, refusal text, status text,
-    started_ms bigint, epoch bigint, settled_at bigint
-);
 CREATE VIEW operation_history AS SELECT * FROM delivery_log WHERE kind <> 'observe';
 CREATE INDEX history_idx ON operation_history (operation);
 
@@ -75,15 +30,6 @@ WHERE status = 'unknown' AND NOT EXISTS (
     SELECT 1 FROM delivery_log later WHERE later.operation = d.operation AND later.status <> 'unknown'
 );
 CREATE INDEX unknown_idx ON unknown_outcomes (operation);
-
--- A person who found out inserts one row here. With a receipt the action
--- happened, and the receipt must fit what the action returns. Without one it did
--- not happen, and refusal can say why. A null target above marks an undo, whose
--- receipt is the JSON value null.
---
---   INSERT INTO mw.settlements (operation, receipt) VALUES ('...', '"truck 9"')
---   INSERT INTO mw.settlements (operation, refusal) VALUES ('...', 'no such booking')
-CREATE TABLE settlements (operation text NOT NULL, receipt jsonb, refusal text);
 
 -- A refused update leaves the previous successful effect in place. So does one
 -- with an unknown outcome until it is settled. A successful undo supersedes that effect with a null target.
@@ -144,14 +90,6 @@ SELECT workflow, row_key, body->>'encoded' AS encoded, (body->>'encoded')::jsonb
 FROM final_bindings WHERE status <> 'pending';
 CREATE INDEX final_key ON final_outputs (workflow, row_key);
 
--- What each build declares. A view over each table shows the active build, so an
--- activation switches all of them at one timestamp.
---
--- Rules read the live fields when the engine decides. A pool whose limit is a
--- field of a view, or comes from a provider, has no fixed limit here.
-CREATE TABLE live_fields (fingerprint text, source text, field text);
-CREATE TABLE build_pools (fingerprint text, pool text, fixed_limit bigint, priced boolean);
-CREATE TABLE build_counters (fingerprint text, counter text);
 CREATE VIEW pools AS SELECT pool, fixed_limit, priced FROM build_pools JOIN installed USING (fingerprint);
 CREATE VIEW counters AS SELECT counter FROM build_counters JOIN installed USING (fingerprint);
 
@@ -259,5 +197,3 @@ SELECT encoded::jsonb->'owner'->>0 AS workflow, encoded::jsonb->'owner'->>1 AS r
        encoded::jsonb->>'reason' AS reason, (encoded::jsonb->>'since')::bigint AS since
 FROM mirror_heads WHERE kind = 'failures' AND encoded IS NOT NULL;
 CREATE INDEX failures_idx ON failures (workflow, row_key);
-
-CREATE TABLE retries (workflow text NOT NULL, row_key text NOT NULL);

@@ -8,16 +8,18 @@ import asyncio
 import os
 import sys
 import time
+from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 
 import psycopg
 
-from mz_workflows_runtime.deployment import DeployError, activate, connected, deploy, install
+from mz_workflows_runtime.deployment import DeployError, activate, connected, deploy, install, publish
 from mz_workflows_runtime.engine import Effect
-from mz_workflows_runtime.listener import WORKERS, SessionError, listen
+from mz_workflows_runtime.listener import WORKERS, SessionError, listen, resume
 from mz_workflows_runtime.maintenance import can_retract, maintain
 from mz_workflows_runtime.prefix import connect
 from mz_workflows_runtime.replay import Fingerprint, replay
+from mz_workflows_runtime.server import ServerError
 
 DEFAULT_URL = "postgresql://materialize@localhost:16875/materialize"
 
@@ -50,10 +52,8 @@ def allow_connections(workers: int) -> None:
         )
 
 
-async def run(url: str, port: int, workers: int, allow_repeats: bool, journal: Path | None, limit: int) -> None:
-    async with listen(
-        url, port=port, workers=workers, allow_repeats=allow_repeats, journal=journal, journal_limit=limit
-    ) as address:
+async def run(runtime: AbstractAsyncContextManager[str]) -> None:
+    async with runtime as address:
         print(address, flush=True)
         await asyncio.Event().wait()
 
@@ -79,8 +79,17 @@ def switch(conn: psycopg.Connection, fingerprint: str, patience: float, force: b
     activate(conn, fingerprint, force=force)
 
 
+def first(error: BaseException) -> BaseException:
+    while isinstance(error, BaseExceptionGroup):
+        error = error.exceptions[0]
+    return error
+
+
 async def cleanup(url: str, limit: int) -> None:
     async with await connect(url) as db:
+        query = "SELECT 1 FROM information_schema.tables WHERE table_schema = 'mw' AND table_name = 'mirror'"
+        if not await (await db.execute(query)).fetchall():
+            return  # The tables of a DDIR runtime hold nothing that is superseded.
         await can_retract(db)
         while await maintain(db, limit=limit):
             pass
@@ -96,6 +105,19 @@ def main() -> None:
     actions = parser.add_subparsers(dest="command", required=True)
     command = actions.add_parser("install", parents=[database], help="Install an artifact into Materialize")
     command.add_argument("artifact", type=Path, help="The file that mz-workflows-sdk build wrote")
+    command.add_argument(
+        "--durable",
+        action="store_true",
+        help="Prepare it for an engine on a DDIR runtime of Materialize. Create the runtime with "
+        "INPUTS (source_events FROM mw.source_events), start the engine, and then run publish",
+    )
+    command = actions.add_parser(
+        "publish", parents=[database], help="Create the public views over the results of a DDIR runtime"
+    )
+    command.add_argument("schema", help="The OUTPUT SCHEMA of the runtime, in the same database")
+    command.add_argument(
+        "--wait", type=float, default=60, help="Seconds to wait for the tables of the runtime (default: %(default)s)"
+    )
     command = actions.add_parser(
         "deploy", parents=[database], help="Add another build of the installed application, and print its fingerprint"
     )
@@ -112,7 +134,15 @@ def main() -> None:
         action="store_true",
         help="Activate it without a worker, and without code that can undo its open work",
     )
-    command = actions.add_parser("run", parents=[database], help="Run the installed application")
+    command = actions.add_parser(
+        "run",
+        parents=[database],
+        help="Run the installed application. In a container USING DDIR RUNTIME it needs no URL, and goes on where an "
+        "earlier engine stopped",
+    )
+    command.add_argument(
+        "--host", default="127.0.0.1", help="Address to listen on for workers. In a container use 0.0.0.0"
+    )
     command.add_argument(
         "--port", type=int, default=8888, help="Port for workers, or 0 for any free one (default: %(default)s)"
     )
@@ -145,23 +175,38 @@ def main() -> None:
         case "install":
             artifact = opts.artifact.read_bytes()
             with psycopg.connect(opts.url, autocommit=True) as conn:
-                install(conn, artifact)
-        case "deploy" | "activate":
+                install(conn, artifact, durable=opts.durable)
+        case "deploy" | "activate" | "publish":
             try:
                 with psycopg.connect(opts.url, autocommit=True) as conn:
-                    if opts.command == "deploy":
+                    if opts.command == "publish":
+                        publish(conn, opts.schema, patience=opts.wait)
+                    elif opts.command == "deploy":
                         print(deploy(conn, opts.artifact.read_bytes()))
                     else:
                         switch(conn, opts.fingerprint, opts.wait, opts.force)
             except DeployError as error:
                 sys.exit(str(error))
         case "run":
-            limit = opts.journal_limit << 20
             allow_connections(opts.workers)
+            if "MZ_DDIR_RUNTIME_URL" in os.environ:
+                if opts.journal or opts.allow_repeats:
+                    parser.error("a DDIR runtime keeps its own log and repeats nothing: --journal and --allow-repeats")
+                runtime = resume(opts.host, opts.port, workers=opts.workers)
+            else:
+                runtime = listen(
+                    opts.url,
+                    opts.host,
+                    opts.port,
+                    workers=opts.workers,
+                    allow_repeats=opts.allow_repeats,
+                    journal=opts.journal,
+                    journal_limit=opts.journal_limit << 20,
+                )
             try:
-                asyncio.run(run(opts.url, opts.port, opts.workers, opts.allow_repeats, opts.journal, limit))
-            except* SessionError as group:
-                sys.exit(str(group.exceptions[0]))
+                asyncio.run(run(runtime))
+            except* (SessionError, ServerError) as group:
+                sys.exit(str(first(group)))
         case "replay":
             asyncio.run(rerun(opts.journal, opts.dataflow_workers))
         case "maintain":

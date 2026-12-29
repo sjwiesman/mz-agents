@@ -391,6 +391,8 @@ let finished = indexed_old | join(resolutions, (id, ((k, start, body), (_, resul
 
 -- Replace just the closing keys, add new admissions and carry everything
 -- else. The bindings tail distinguishes pending, direct and reviewed rows.
+-- Its value is flat, like that of every published output, so that a table can
+-- have a column for each field.
 let unchanged = decisions - (decisions(k, v) * closed_keys(k, _) |- (k, v));
 
 -- unchanged excludes the old pending row before bindings_now introduces
@@ -400,7 +402,9 @@ set decisions = bindings_now;
 output bindings = bindings_now | map((key, d : Decision) ->
     let (status, proof) = d.status match (
         Pending (_ -> ("pending", "")), Final (_ -> ("direct", "")), Resolved (body -> ("resolved", body))
-    ) in (key, (d.id, d.start, d.body, d.value, status, proof, d.end)));
+    ) in
+    let (owner, (source, accept, request)) = d.body in
+    (key, (d.id, d.start, owner.workflow, owner.key, source, accept, request, d.value, status, proof, d.end)));
 
 --   terminal   business key -> value available to graph readers
 --

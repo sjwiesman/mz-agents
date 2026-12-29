@@ -155,6 +155,9 @@ def source_change(
         case "by_hand" if n is not None and p is not None:
             # providers.finding checks these before they reach the dataflow.
             value = (n, payload, p)
+        case "written" if n is not None:
+            # recovery.py finds the action of this operation, and makes a row of by_hand.
+            return channel, Update(source, (n, payload), diff)
         case _:
             raise ValueError(f"invalid source event for {channel!r}")
     return channel, Update((source, key), value, diff)

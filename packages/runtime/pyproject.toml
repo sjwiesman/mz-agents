@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Runs workflow applications on Materialize and DDIR"
 requires-python = ">=3.13"
 dependencies = [
+    "aiohttp>=3.12,<4",
     "mz-workflows-contracts",
     "psycopg[binary]>=3.2",
     "websockets>=15.0",

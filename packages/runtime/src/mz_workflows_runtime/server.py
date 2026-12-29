@@ -131,6 +131,11 @@ class Server:
         self.epoch = epoch
         return epoch
 
+    async def trim(self, floors: dict[str, int]):
+        """Forget the history of these outputs before these epochs."""
+        trims = [f"trim mw::{name} {epoch}" for name, epoch in floors.items()]
+        await self.request("\n".join(["open", *trims, "shut"]))
+
 
 async def point(db: Server, name: str, epoch: int, key: Term) -> Term | None:
     """An indexed answer is absent or has exactly one copy at the retained pin."""

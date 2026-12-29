@@ -832,6 +832,7 @@ name = "mz-workflows-runtime"
 version = "0.1.0"
 source = { editable = "packages/runtime" }
 dependencies = [
+    { name = "aiohttp" },
     { name = "mz-workflows-contracts" },
     { name = "psycopg", extra = ["binary"] },
     { name = "websockets" },
@@ -839,6 +840,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "aiohttp", specifier = ">=3.12,<4" },
     { name = "mz-workflows-contracts", editable = "packages/contracts" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },
     { name = "websockets", specifier = ">=15.0" },

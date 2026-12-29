@@ -30,7 +30,9 @@ FROM (
     FROM policy_rows JOIN page_fields ON driver = source JOIN installed USING (fingerprint)
 ) pages, jsonb_array_elements(items) WITH ORDINALITY AS elements(item, ord);
 
-CREATE VIEW source_events AS
+-- Everything that the engine follows. source_events is this view, or a
+-- materialized view of it for a DDIR runtime.
+CREATE VIEW source_rows AS
 SELECT 'rows'::text AS channel, source, k, payload, NULL::text AS label,
        NULL::bigint AS n, NULL::bigint AS p FROM input_rows
 UNION ALL
@@ -39,9 +41,7 @@ UNION ALL
 SELECT 'labels', source, k, payload, fields ->> 'outcome', NULL::bigint, NULL::bigint
 FROM policy_rows WHERE jsonb_typeof(fields -> 'outcome') = 'string'
 UNION ALL
-SELECT 'by_hand', action, operation, coalesce(receipt::text, refusal, 'it did not happen'), NULL,
-       (receipt IS NOT NULL)::int::bigint, (target IS NULL)::int::bigint
-FROM settlements JOIN unknown_outcomes USING (operation)
+SELECT channel, source, k, payload, NULL, n, p FROM findings
 UNION ALL
 SELECT 'builds', fingerprint, '', encode(artifact, 'base64'), NULL, NULL::bigint, NULL::bigint FROM deployment
 UNION ALL

@@ -69,14 +69,15 @@ output transfer = granted(id, _) * !commands(id, _) |- (id, ());
 let dated_jobs = (together | map((job, t) -> (job, (t, 0))))
     + (apart | map((job, t) -> (job, (t, 1))));
 let unassigned = dated_jobs(job, age) * !matched(job, _) |- (job, age);
-output evaluation_queue = unassigned(Evaluate(o), age) * ready_jobs(Evaluate(o), (fn, _))
-    |- (o, (age, fn));
+output evaluation_queue = unassigned(Evaluate(o), (since, lone)) * ready_jobs(Evaluate(o), (fn, _))
+    |- (o, (since, lone, fn));
 
 -- One service job per resource, even if several applicants want it.
 -- Identify the winning owner and handler without giving away the target.
 let service_details = ready_calls(r, k) * offers(k, offer) |- (r, offer)
     | map((r, a : Offer) -> (r, (a.owner, a.request.name, a.request.kind enlist unweave .0 head)));
-output service_queue = unassigned(Service(r), age) * service_details(r, v) |- (r, (age, v));
+output service_queue = unassigned(Service(r), (since, lone)) * service_details(r, ((workflow, key), handler, kind))
+    |- (r, (since, lone, workflow, key, handler, kind));
 let starts_dated = selected | join(dated_jobs);
 output evaluation_starts = starts_dated(Evaluate(o), (id, age)) * ready_jobs(Evaluate(o), (fn, _))
     |- (id, (age, o, fn));

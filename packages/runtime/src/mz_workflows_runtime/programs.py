@@ -41,3 +41,19 @@ PARTS = (
 def source(*parts: str) -> str:
     """Join named files in declaration order, including the walkthroughs."""
     return "\n".join((DDP_ROOT / f"{part}.ddp").read_text(encoding="utf-8") for part in parts)
+
+
+# These outputs have rows in one cut only. The engine needs them for the mirror, and a table would be empty again at
+# once. durable.ddp keeps what SQL should see of them.
+MOMENTARY = ("history", "releases", "evaluation_starts", "service_starts", "lease_starts", "evaluation_ends")
+
+
+def durable() -> str:
+    """The program for a DDIR runtime of Materialize, which outlives the engine."""
+    text = source(*DEFINITIONS, *(f"program/{part}" for part in (*PARTS, "durable")))
+    for name in MOMENTARY:
+        old, new = f"\noutput {name} =", f"\nlet {name} ="
+        if text.count(old) != 1:
+            raise ValueError(f"expected one output {name}")
+        text = text.replace(old, new)
+    return text

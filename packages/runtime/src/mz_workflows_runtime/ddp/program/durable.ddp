@@ -1,0 +1,127 @@
+-- What survives the engine?
+--
+-- A DDIR runtime of Materialize runs this program for an engine in a container.
+-- The runtime keeps every input and every var in Materialize. The engine keeps
+-- nothing. It can crash at 40 and come back at 55, and it asks this file what it
+-- was doing.
+--
+--   time   engine                             what the runtime knows
+--    12    assigns the booking of A17         open job (2,12), no operation
+--    14    lets the worker send it            open job (2,12) as operation X
+--    40    crashes                            the same
+--    55    comes back and reads open_jobs     X may have happened
+--    55    settles X as unknown               a doubt, and nobody books again
+--
+-- The outputs are tables that SQL can read, and the views of runtime.sql give
+-- them their public names. Only this file has outputs for tables alone. The
+-- private server of the tests runs the program without it.
+
+-- 1. What was the engine doing?
+--
+--   under_way_now   (slot, start) -> (job, workflow, key, resource, handler,
+--                   kind, operation)
+--   open_jobs       the same with the end of its lease, or 0 before it has one
+--
+--   job          resource   handler    kind       operation
+--   evaluation      .        function    -1            .      its worker computes
+--   call         booking     action     0 to 6         .      it waits for permission
+--   call         booking     action     0 to 6         X      it may have been sent
+--   call         booking       .        -1             .      it got no permission
+--
+-- The vars of the other files hold what was true when a cut opened. These are
+-- their values when it closes. So a job that starts at 12 is listed at 12, and
+-- one that returns at 20 is not listed at 20.
+let evaluating_now = eval_starts + (evaluating(id, v) * !wire_done(id, _) |- (id, v));
+let calling_now = (unchecked + reserved | map((id, v) -> (id, ("", v)))) + open_orders + granted;
+let jobs_now = held + (assigned | map((id, (job, _)) -> (id, job)));
+let under_way_now = (evaluating_now | map((id, (o : Owner, q : Question)) ->
+        (id, ("evaluation", o.workflow, o.key, "", q.fn, -1, ""))))
+    + (calling_now | map((id, (op, v : Reservation)) ->
+        let offer = v.offer in
+        (id, ("call", offer.owner.workflow, offer.owner.key, v.resource, offer.request.name,
+            offer.request.kind enlist unweave .0 head, op))))
+    + (jobs_now(id, Service(r)) * !calling_now(id, _) |- (id, ("call", "", "", r, "", -1, "")));
+output open_jobs = (under_way_now(id, (job, fn, key, r, name, kind, op)) * leases_now(id, due)
+        |- (id, (job, fn, key, r, name, kind, op, due)))
+    + (under_way_now(id, (job, fn, key, r, name, kind, op)) * !leases_now(id, _)
+        |- (id, (job, fn, key, r, name, kind, op, 0)));
+
+-- 2. Which outcomes can a person settle?
+--
+--   in_doubt   operation -> (action, 1 for an undo)
+--
+-- A person writes the operation and a receipt to mw.settlements. The type of the
+-- receipt depends on the action, so the engine looks the operation up here before
+-- it feeds by_hand. The answer waits in the table until then.
+output in_doubt = open_doubts | map((_, d : Doubt) ->
+    (d.operation, (d.offer.request.name, (d.offer.request.kind, () inject Undo) eq)));
+
+-- 3. What has happened so far?
+--
+--   history      resource -> one settled operation, in the cut that settled it
+--   operations   operation -> the same with its resource and the time, for good
+--
+-- lift adds the time of the change, as in inputs.ddp. The end of the pulse at 13
+-- is a change too, and distinct keeps a row with a negative count. So a time
+-- counts only while history has its row. A var carries the rows from cut to cut.
+-- An operation can have two rows, one for a doubt and one for its answer.
+let history_at = history | lift;
+let history_times = history_at - (history_at | delay((_, (_, (t))) -> ((t, 1) add)))
+    | distinct | map((r, (h : History, (t))) -> ((r, h), t));
+let history_present = history | map((r, h) -> ((r, h), ())) | distinct;
+let logged = history_times((r, h), t) * history_present((r, h), _) |- (r, (h, t))
+    | map((r, (h : History, t)) ->
+        (h.operation, (((h.owner.workflow, ":") append, h.owner.key) append, r, h.kind, h.name, h.key,
+            h.target, h.old, h.answer, h.status, h.start, t)));
+var logged_before : (Text, (Text, Text, Text, Text, Text, Text, Text, Text, Text, Millis, Millis));
+let log_now = logged_before + logged;
+set logged_before = log_now;
+output operations = log_now;
+
+--   releases         (admission, label) -> value, in the cut of the admission
+--   release_labels   the same for as long as the decision exists
+--
+-- Two members of a page share an admission.
+var labels_before : ((Text, Text), Json);
+let admissions_now = bindings_now | map((_, d : Decision) -> (d.id, ())) | distinct;
+let labels_known = labels_before + releases | distinct | map(((id, label), v) -> (id, (label, v)));
+let labels_now = labels_known(id, (label, v)) * admissions_now(id, _) |- ((id, label), v);
+set labels_before = labels_now;
+output release_labels = labels_now;
+
+-- 4. Who is there?
+--
+--   slot_builds     slot -> (build, process) while its worker is connected
+--   engine          () -> (session, slots for each build, the last input that
+--                   arrived, the cut of this row, number of the activation)
+--   engine_status   the same, for SQL
+--   codes           (build, language) -> digest of the code of its first worker
+--
+-- The engine replaces its row every few seconds. It is the first to stop when
+-- the engine does. The session names the runtime and not the engine, so the
+-- operations of two engines have IDs of one family. They differ because the start
+-- of an assignment is part of an ID, and time never goes back.
+--
+-- Two workers that claim one build must run the same code, also if one of them
+-- came to an earlier engine. Nothing here reads codes. The engine reads it back
+-- from the events that the runtime keeps.
+output slot_builds = connected;
+input engine : ((), (Text, int, Millis, Millis, int));
+output engine_status = engine;
+input codes : ((Text, Text), Text);
+
+--   source_events   channel -> a row of mw.source_events
+--
+-- The runtime needs a declaration for each of its inputs. Nothing here reads
+-- this one either. The engine follows the same view, checks its rows and feeds
+-- them to the inputs of the other files. It alone knows which cut a reply
+-- belongs to, so all rows of a cut have to come from it.
+input source_events : (Text, (Option(Text), Option(Text), Option(Text), Option(Text), Option(int), Option(int)));
+
+-- Place in the program
+--   assignment, intake, delivery   say what runs when a cut closes
+--   doubts, failures               the open outcomes and the leases
+--   admission                      decisions and the values of their labels
+--   recovery.py                    settles what an earlier engine left open,
+--                                  follows in_doubt, and feeds engine and codes
+--   runtime.sql                    serves the rest

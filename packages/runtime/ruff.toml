@@ -6,7 +6,7 @@ extend = "../../pyproject.toml"
 extend-select = ["TID251"]
 
 [lint.flake8-tidy-imports.banned-api]
-"asyncio".msg = "Only the listener, its connections and server.py wait for the world. The engine takes one journal entry at a time."
+"asyncio".msg = "Only the listener, its connections, server.py and host.py wait for the world. The engine takes one journal entry at a time."
 "datetime.date.today".msg = "Use the epoch of a cut."
 "datetime.datetime.now".msg = "Use the epoch of a cut."
 "datetime.datetime.today".msg = "Use the epoch of a cut."
@@ -21,6 +21,8 @@ extend-select = ["TID251"]
 [lint.per-file-ignores]
 "src/mz_workflows_runtime/cli.py" = ["TID251"]
 "src/mz_workflows_runtime/connections.py" = ["TID251"]
+"src/mz_workflows_runtime/deployment.py" = ["TID251"]
+"src/mz_workflows_runtime/host.py" = ["TID251"]
 "src/mz_workflows_runtime/inbox.py" = ["TID251"]
 "src/mz_workflows_runtime/listener.py" = ["TID251"]
 "src/mz_workflows_runtime/server.py" = ["TID251"]

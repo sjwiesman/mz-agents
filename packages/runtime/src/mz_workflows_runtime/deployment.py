@@ -6,24 +6,54 @@
 
 The runtime follows all three through its subscription. An activation is an edit with a timestamp, like the edit
 of an order. builds.ddp explains what it does to the work at hand.
+
+An engine on a DDIR runtime of Materialize has no connection to SQL. Its results are tables that the runtime makes,
+and Materialize makes them once it knows the program. So the installation has two halves:
+
+    install(durable=True)   everything that the runtime reads, with mw.source_events as a materialized view
+    CREATE DDIR RUNTIME     reads mw.source_events
+    CREATE CONTAINER        runs the engine, which hands its program to the runtime
+    publish                 the public views over the tables of the runtime
 """
 
+import time
 from collections.abc import Iterable
 from typing import LiteralString, cast
 
 import psycopg
+from psycopg import sql
 
 from mz_workflows_contracts.protocol.session import ProtocolError
 
+from .host import OUTPUTS
 from .install import adapter
 from .registration import genuine
 from .registry import Deployed, driver, load
 from .server import ROOT
 from .upgrade import conflicts, orphans
 
+# What people wrote to mw.settlements, as the engine takes it. The action is in the results of the engine. A DDIR
+# runtime cannot read its own results through its input, so there the engine finds the action itself.
+FINDINGS = """
+    CREATE VIEW findings AS
+    SELECT 'by_hand' AS channel, action AS source, operation AS k,
+           coalesce(receipt::text, refusal, 'it did not happen') AS payload,
+           (receipt IS NOT NULL)::int::bigint AS n, (target IS NULL)::int::bigint AS p
+    FROM settlements JOIN unknown_outcomes USING (operation)
+"""
+WRITTEN = """
+    CREATE VIEW findings AS
+    SELECT 'written' AS channel, operation AS source, '' AS k,
+           coalesce(receipt::text, refusal, 'it did not happen') AS payload,
+           (receipt IS NOT NULL)::int::bigint AS n, NULL::bigint AS p
+    FROM settlements
+"""
 
-def _script(conn: psycopg.Connection, name: str):
-    for statement in (ROOT / name).read_text(encoding="utf-8").split(";"):
+
+def _script(conn: psycopg.Connection, name: str, schema: str = ""):
+    """Run a file. schema takes the place of {schema}, for the tables of a DDIR runtime."""
+    quoted = sql.Identifier(schema).as_string() if schema else ""
+    for statement in (ROOT / name).read_text(encoding="utf-8").replace("{schema}", quoted).split(";"):
         if statement.strip():
             conn.execute(cast(LiteralString, statement))
 
@@ -42,26 +72,64 @@ def prepare(conn: psycopg.Connection):
     _autocommit(conn)
     conn.execute("CREATE SCHEMA mw")
     conn.execute("SET search_path=mw")
-    _script(conn, "bridge.sql")
-    _script(conn, "introspection.sql")
+    for script in ("deployment.sql", "mirror.sql", "bridge.sql", "introspection.sql", "capacity.sql"):
+        _script(conn, script)
+    conn.execute(FINDINGS)
 
 
-def install(conn: psycopg.Connection, artifact: bytes):
-    """Install an encoded application in a database that has its views."""
+def install(conn: psycopg.Connection, artifact: bytes, *, durable: bool = False):
+    """Install an encoded application in a database that has its views.
+
+    durable is for an engine on a DDIR runtime. No view of the application can read the results then, because the
+    runtime would have to exist before its own input.
+    """
     deployed = load(artifact)
     if not any(map(driver, deployed.functions.values())):
         raise ValueError("expected a workflow")
     _autocommit(conn)
-    if not conn.execute("SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = 'mw'").fetchall():
+    prepared = conn.execute("SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = 'mw'").fetchall()
+    if durable:
+        if prepared:
+            raise ValueError("the schema mw exists. A durable installation starts without it, and without prepare")
+        conn.execute("CREATE SCHEMA mw")
+        conn.execute("SET search_path=mw")
+        _script(conn, "deployment.sql")
+        conn.execute(WRITTEN)
+    elif not prepared:
         prepare(conn)
     conn.execute("SET search_path=mw")
     # A missing application view fails here, before any row is written. The same call then works once
     # the view exists. A second installation fails here too.
     conn.execute(adapter(deployed))
     _script(conn, "inputs.sql")
-    conn.execute("CREATE INDEX input_idx ON source_events (source,k)")
+    if durable:
+        conn.execute("CREATE MATERIALIZED VIEW source_events AS SELECT * FROM source_rows")
+    else:
+        conn.execute("CREATE VIEW source_events AS SELECT * FROM source_rows")
+        conn.execute("CREATE INDEX input_idx ON source_events (source,k)")
     _register(conn, deployed)
     conn.execute("INSERT INTO activations VALUES (0,%s)", (deployed.fingerprint,))
+
+
+def publish(conn: psycopg.Connection, schema: str, *, patience: float = 0):
+    """Create the public views over the tables that a DDIR runtime has made in this schema of the same database.
+
+    The tables appear once the engine has started for the first time. patience says how many seconds to wait.
+    """
+    _autocommit(conn)
+    end = time.monotonic() + patience
+    query = """
+        SELECT t.name FROM mz_catalog.mz_objects t JOIN mz_catalog.mz_schemas s ON s.id = t.schema_id
+        JOIN mz_catalog.mz_databases d ON d.id = s.database_id
+        WHERE d.name = current_database() AND s.name = %s
+    """
+    while missing := OUTPUTS.keys() - {name for (name,) in conn.execute(query, (schema,)).fetchall()}:
+        if time.monotonic() >= end:
+            raise DeployError([f"the schema {schema} has no {', '.join(sorted(missing))}. Has the engine started?"])
+        time.sleep(0.5)
+    conn.execute("SET search_path=mw")
+    for script in ("runtime.sql", "bridge.sql", "runtime_introspection.sql", "capacity.sql"):
+        _script(conn, script, schema)
 
 
 def _register(conn: psycopg.Connection, deployed: Deployed):
@@ -138,9 +206,13 @@ def activate(conn: psycopg.Connection, fingerprint: str, *, force: bool = False)
     if reasons := conflicts(known.values(), known[fingerprint]):
         raise DeployError(reasons)
     if not force:
-        if reasons := orphans(conn, known[active], known[fingerprint]):
+        try:
+            reasons, workers = orphans(conn, known[active], known[fingerprint]), connected(conn, fingerprint)
+        except psycopg.errors.UndefinedTable as error:
+            raise DeployError(["the results are not published here, so run mz-workflows publish first"]) from error
+        if reasons:
             raise DeployError(reasons)
-        if not connected(conn, fingerprint):
+        if not workers:
             raise DeployError([f"no worker of build {fingerprint} is connected"])
     conn.execute("INSERT INTO activations SELECT max(n) + 1, %s::text FROM activations", (fingerprint,))
 
