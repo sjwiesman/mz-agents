@@ -12,9 +12,10 @@
 --    55    comes back and reads open_jobs     X may have happened
 --    55    settles X as unknown               a doubt, and nobody books again
 --
--- The outputs are tables that SQL can read, and the views of runtime.sql give
--- them their public names. Only this file has outputs for tables alone. The
--- private server of the tests runs the program without it.
+-- The outputs are tables that SQL can read. Those of the scheduler are public as
+-- they are, and the views of runtime.sql give the others their public names. Only
+-- this file has outputs for tables alone. The private server of the tests runs the
+-- program without it.
 
 -- 1. What was the engine doing?
 --
@@ -91,11 +92,9 @@ output release_labels = labels_now;
 
 -- 4. Who is there?
 --
---   slot_builds     slot -> (build, process) while its worker is connected
---   engine          () -> (session, slots for each build, the last input that
---                   arrived, the cut of this row, number of the activation)
---   engine_status   the same, for SQL
---   codes           (build, language) -> digest of the code of its first worker
+--   engine   () -> (session, slots for each build, the last input that arrived,
+--            the cut of this row, number of the activation)
+--   codes    (build, language) -> digest of the code of its first worker
 --
 -- The engine replaces its row every few seconds. It is the first to stop when
 -- the engine does. The session names the runtime and not the engine, so the
@@ -105,20 +104,72 @@ output release_labels = labels_now;
 -- Two workers that claim one build must run the same code, also if one of them
 -- came to an earlier engine. Nothing here reads codes. The engine reads it back
 -- from the events that the runtime keeps.
-output slot_builds = connected;
 input engine : ((), (Text, int, Millis, Millis, int));
-output engine_status = engine;
 input codes : ((Text, Text), Text);
+let session_now = engine | map((_, (session, _, _, _, _)) -> ((), session));
 
---   source_events   channel -> a row of mw.source_events
+-- 5. What does SQL see of the scheduler?
 --
--- The runtime needs a declaration for each of its inputs. Nothing here reads
--- this one either. The engine follows the same view, checks its rows and feeds
--- them to the inputs of the other files. It alone knows which cut a reply
--- belongs to, so all rows of a cut have to come from it.
-input source_events : (Text, (Option(Text), Option(Text), Option(Text), Option(Text), Option(int), Option(int)));
+-- These are the tables of mw_introspection. They have the names and the columns
+-- of introspection.sql as far as they can, and keep what is true now. What has
+-- ended is only in operations.
+--
+--   runtimes    session -> slots for each build
+--   progress    session -> (last input, cut of this row, activation)
+--   slots       session -> (slot, process, build) while the worker is connected
+--   processes   session -> (process, number of its slots)
+--
+-- There is one session for all engines of a runtime. published_through tells
+-- whether one is running. A worker that leaves is gone from slots at once. After a
+-- crash the slots stay until the next engine starts.
+output runtimes = engine | map((_, (session, slots, _, _, _)) -> (session, slots));
+output progress = engine | map((_, (session, _, received, published, n)) -> (session, (received, published, n)));
+output slots = connected | map((slot, (build, process)) -> ((), (slot, process, build)))
+    | join(session_now, (_, (row, session)) -> (session, row));
+output processes = connected | map((_, (_, process)) -> process) | count
+    | map((process, n) -> ((), (process, n)))
+    | join(session_now, (_, (row, session)) -> (session, row));
+
+--   running   session -> (slot, start, job, workflow, key, resource, handler,
+--             verb, operation, end of the lease)
+--   leases    session -> (slot, start, end of the lease)
+--
+-- A call has an operation once it may have been sent. A call that got no
+-- permission has no handler, and ends at the next cut. What a job does not have
+-- is None, which is NULL in SQL. Kinds count from 0, and -1 means that there is
+-- none, so the names start with an empty one.
+output running = open_jobs | map(((slot, start), (job, fn, key, r, name, kind, op, due)) ->
+        let verb = ((kind, 1) add, ",observe,maintain,commit,promote,undo,sample,lookup" split ",") get in
+        ((), (slot, start, job,
+            (fn, (fn, "") ne) branch Option map_variant None (_ -> ()),
+            (key, (fn, "") ne) branch Option map_variant None (_ -> ()),
+            (r, (r, "") ne) branch Option map_variant None (_ -> ()),
+            (name, (name, "") ne) branch Option map_variant None (_ -> ()),
+            (verb, (verb, "") ne) branch Option map_variant None (_ -> ()),
+            (op, (op, "") ne) branch Option map_variant None (_ -> ()),
+            (due, (due, 0) ne) branch Option map_variant None (_ -> ()))))
+    | join(session_now, (_, (row, session)) -> (session, row));
+output leases = open_jobs | filter((_, (_, _, _, _, _, _, _, due)) -> (due, 0) ne)
+    | map(((slot, start), (_, _, _, _, _, _, _, due)) -> ((), (slot, start, due)))
+    | join(session_now, (_, (row, session)) -> (session, row));
+
+--   evaluation_queue   session -> (workflow, key, since, alone, function)
+--   service_queue      session -> (resource, since, alone, workflow, key, handler, verb)
+--   isolation          session -> (process, phase)
+output evaluation_queue = queued_evaluations | map((o : Owner, (since, lone, fn)) ->
+        ((), (o.workflow, o.key, since, lone, fn)))
+    | join(session_now, (_, (row, session)) -> (session, row));
+output service_queue = queued_services | map((r, (since, lone, fn, key, name, kind)) ->
+        ((), (r, since, lone,
+            (fn, (fn, "") ne) branch Option map_variant None (_ -> ()),
+            (key, (fn, "") ne) branch Option map_variant None (_ -> ()), name,
+            ((kind, 1) add, ",observe,maintain,commit,promote,undo,sample,lookup" split ",") get)))
+    | join(session_now, (_, (row, session)) -> (session, row));
+output isolation = isolated | map((process, phase) -> ((), (process, phase)))
+    | join(session_now, (_, (row, session)) -> (session, row));
 
 -- Place in the program
+--   sources.py                     adds the rows of Materialize after this file
 --   assignment, intake, delivery   say what runs when a cut closes
 --   doubts, failures               the open outcomes and the leases
 --   admission                      decisions and the values of their labels

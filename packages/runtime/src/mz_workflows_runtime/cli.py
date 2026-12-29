@@ -13,7 +13,7 @@ from pathlib import Path
 
 import psycopg
 
-from mz_workflows_runtime.deployment import DeployError, activate, connected, deploy, install, publish
+from mz_workflows_runtime.deployment import DeployError, activate, connected, create_runtime, deploy, install, publish
 from mz_workflows_runtime.engine import Effect
 from mz_workflows_runtime.listener import WORKERS, SessionError, listen, resume
 from mz_workflows_runtime.maintenance import can_retract, maintain
@@ -108,13 +108,20 @@ def main() -> None:
     command.add_argument(
         "--durable",
         action="store_true",
-        help="Prepare it for an engine on a DDIR runtime of Materialize. Create the runtime with "
-        "INPUTS (source_events FROM mw.source_events), start the engine, and then run publish",
+        help="Prepare it for an engine on a DDIR runtime of Materialize. Then run create-runtime, create a "
+        "container with the engine and this artifact, and run publish",
     )
+    command = actions.add_parser(
+        "create-runtime",
+        parents=[database],
+        help="Create the DDIR runtime of a durable installation. It reads the views of the application",
+    )
+    command.add_argument("artifact", type=Path, help="The file that was installed")
+    command.add_argument("name", help="The runtime, as schema.name")
+    command.add_argument("--size", required=True, help="The size of its replica")
     command = actions.add_parser(
         "publish", parents=[database], help="Create the public views over the results of a DDIR runtime"
     )
-    command.add_argument("schema", help="The OUTPUT SCHEMA of the runtime, in the same database")
     command.add_argument(
         "--wait", type=float, default=60, help="Seconds to wait for the tables of the runtime (default: %(default)s)"
     )
@@ -155,6 +162,12 @@ def main() -> None:
         help="Run on a database that an earlier session has used. Actions that it completed can happen again",
     )
     command.add_argument(
+        "--artifact",
+        type=Path,
+        default=os.getenv("MZ_WORKFLOWS_ARTIFACT"),
+        help="The application, for an engine in a container USING DDIR RUNTIME (default: $MZ_WORKFLOWS_ARTIFACT)",
+    )
+    command.add_argument(
         "--journal",
         type=Path,
         help="Record every input in this new file, so that replay can repeat the session. "
@@ -176,11 +189,14 @@ def main() -> None:
             artifact = opts.artifact.read_bytes()
             with psycopg.connect(opts.url, autocommit=True) as conn:
                 install(conn, artifact, durable=opts.durable)
+        case "create-runtime":
+            with psycopg.connect(opts.url, autocommit=True) as conn:
+                create_runtime(conn, opts.artifact.read_bytes(), opts.name, opts.size)
         case "deploy" | "activate" | "publish":
             try:
                 with psycopg.connect(opts.url, autocommit=True) as conn:
                     if opts.command == "publish":
-                        publish(conn, opts.schema, patience=opts.wait)
+                        publish(conn, patience=opts.wait)
                     elif opts.command == "deploy":
                         print(deploy(conn, opts.artifact.read_bytes()))
                     else:
@@ -192,7 +208,9 @@ def main() -> None:
             if "MZ_DDIR_RUNTIME_URL" in os.environ:
                 if opts.journal or opts.allow_repeats:
                     parser.error("a DDIR runtime keeps its own log and repeats nothing: --journal and --allow-repeats")
-                runtime = resume(opts.host, opts.port, workers=opts.workers)
+                if opts.artifact is None or not Path(opts.artifact).is_file():
+                    parser.error("a DDIR runtime needs the application: --artifact or $MZ_WORKFLOWS_ARTIFACT")
+                runtime = resume(Path(opts.artifact).read_bytes(), opts.host, opts.port, workers=opts.workers)
             else:
                 runtime = listen(
                     opts.url,

@@ -29,9 +29,11 @@ def term(value: Term) -> str:
             raise ValueError(f"not a DDIR term: {value!r}")
 
 
-def order(value: Term) -> tuple:
-    """A sort key for terms of any shape. Integers come before text, and text before tuples."""
+def order(value: Term | None) -> tuple:
+    """A sort key for terms of any shape. None comes first, then integers, text and tuples."""
     match value:
+        case None:
+            return (-1,)
         case int():
             return 0, value
         case str():
@@ -102,18 +104,22 @@ class Image:
         count = 1
         while len(nodes) < count:
             kind, arg = self.take(2)
-            if kind > 2:
-                raise ValueError("expected integers, tuples and lists")
-            # The base of an integer, or the one length that every list has.
-            extra = self.take(1, "q")[0] if (kind == 0 and arg >= 5) or (kind == 2 and arg == 2) else 0
-            children = (0, arg, 1)[kind]
+            if kind > 3 or (kind == 3 and arg != 2):
+                raise ValueError("expected integers, tuples, lists and options")
+            # The base of an integer, the one length that every list has, or whether all rows have the same lane.
+            extra = self.take(1, "q")[0] if (kind == 0 and arg >= 5) or (kind == 2 and arg == 2) or kind == 3 else 0
+            if kind == 3 and extra:
+                extra = 1 + self.take(1)[0]
+            children = (0, arg, 1, arg)[kind]
             nodes.append((kind, arg, extra, range(count, count + children)))
             count += children
 
         # Tuple fields have one entry per parent. A list's child has one entry per item across
-        # all parents. Each list ends where the next begins.
+        # all parents. Each list ends where the next begins. A lane of an option has an entry for
+        # each parent that is in it.
         counts = [rows]
         ends = {}
+        tags = {}
         for i, (kind, arg, extra, _) in enumerate(nodes):
             n = counts[i]
             if kind == 1:
@@ -121,6 +127,9 @@ class Image:
             elif kind == 2:
                 ends[i] = [extra * (j + 1) for j in range(n)] if arg == 2 else self.take(n, WIDTHS[arg])
                 counts.append(ends[i][-1] if n else 0)
+            elif kind == 3:
+                tags[i] = (extra - 1,) * n if extra else self.take(n, "B")
+                counts.extend([n - sum(tags[i]), sum(tags[i])])
         columns: dict[int, Any] = {}
         for i, (kind, arg, base, _) in enumerate(nodes):
             if kind == 0:
@@ -139,6 +148,10 @@ class Image:
             elif kind == 2:
                 text = bytes(fields[0])
                 columns[i] = [text[a:b].decode() for a, b in zip((0, *ends[i]), ends[i], strict=False)]
+            elif kind == 3:
+                # None is the first lane, and holds nothing.
+                some = iter(fields[1])
+                columns[i] = [next(some) if tag else None for tag in tags[i]]
         return list(columns[0])
 
 

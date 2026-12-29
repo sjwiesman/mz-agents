@@ -27,14 +27,14 @@
 --
 --   connected       slot -> the build and the process of its worker, for as long as it is connected
 --   current_build   () -> the build that is active
---   slots           slot -> process for the workers of that build
+--   open_slots      slot -> process for the workers of that build
 --
 -- A worker of another build keeps its connection. It can finish what it has
 -- started, and it is ready if its build becomes active.
 input workers as connected : (int, (Text, int));
 input active as current_build : ((), Text);
 let active_build = current_build | map((_, build) -> (build, ()));
-let slots = connected | map((slot, (build, process)) -> (build, (slot, process)))
+let open_slots = connected | map((slot, (build, process)) -> (build, (slot, process)))
     | join(active_build, (_, (worker, _)) -> worker);
 
 -- 2. When did this build take over?

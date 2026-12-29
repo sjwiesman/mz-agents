@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # The modules of each project and what it requires.
 PACKAGES = {
     "packages/contracts": (["src/mz_workflows_contracts"], {"protobuf"}),
-    "packages/runtime": (["src/mz_workflows_runtime"], {"mz-workflows-contracts", "psycopg", "websockets"}),
+    "packages/runtime": (["src/mz_workflows_runtime"], {"aiohttp", "mz-workflows-contracts", "psycopg", "websockets"}),
     "sdk-core/python": (["mz_workflows_host"], {"mz-workflows-contracts", "protobuf"}),
     ".": (
         ["src/mz_workflows"],

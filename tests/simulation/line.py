@@ -21,7 +21,7 @@ Job = tuple[str, str]
 NAME = 'job match (Service (r -> ("", r)), Evaluate (o -> o))'
 PROBES = f"""
 output line_ready = ready_jobs | map((job, _) -> ({NAME}, ()));
-output line_slots = slots;
+output line_slots = open_slots;
 output line_busy = hosted(id, _) * held(id, job) |- (id, job)
     | map((id : AssignmentId, job) -> (id.slot, {NAME}));
 output line_started = assigned | map((id : AssignmentId, (job, _)) -> (id, {NAME}));

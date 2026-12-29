@@ -87,14 +87,14 @@ output service_starts = starts_dated(Service(r), (id, age)) * service_details(r,
 --
 -- A reserved process may still be draining ordinary work. A newly
 -- secluded job starts in this cut and enters hosted in the next.
-let newly_alone = secluded(_, slot) * slots(slot, process) |- (process, ());
+let newly_alone = secluded(_, slot) * open_slots(slot, process) |- (process, ());
 let alone_now = lone_rooms + newly_alone | distinct;
 output isolation = (alone_now | map((process, _) -> (process, "running")))
     + (kept(process, _) * !alone_now(process, _) |- (process, "reserved"));
 
 -- A lease starts once, when an evaluation starts or a call gets permission.
 -- A finish ends the lease. A rejected stream still releases its slot.
-output lease_starts = begun | join(leases, (_, ((id, t), ms)) -> (id, (t, ms) add));
+output lease_starts = begun | join(time_limits, (_, ((id, t), ms)) -> (id, (t, ms) add));
 let raised_tickets = raises | map(((t, _), _) -> (t, ())) | distinct;
 output evaluation_ends = (closing(id, (t, _, _, _)) * invalid_stream(t, _) |- (id, "invalid"))
     + (closing(id, (t, _, _, _)) * !invalid_stream(t, _) * raised_tickets(t, _) |- (id, "raised"))

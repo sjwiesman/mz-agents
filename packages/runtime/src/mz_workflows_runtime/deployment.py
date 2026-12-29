@@ -7,13 +7,13 @@
 The runtime follows all three through its subscription. An activation is an edit with a timestamp, like the edit
 of an order. builds.ddp explains what it does to the work at hand.
 
-An engine on a DDIR runtime of Materialize has no connection to SQL. Its results are tables that the runtime makes,
-and Materialize makes them once it knows the program. So the installation has two halves:
+An engine on a DDIR runtime of Materialize has no connection to SQL. The runtime reads the views and tables itself,
+and makes the tables of the results once it knows the program. So the installation has two halves:
 
-    install(durable=True)   everything that the runtime reads, with mw.source_events as a materialized view
-    CREATE DDIR RUNTIME     reads mw.source_events
-    CREATE CONTAINER        runs the engine, which hands its program to the runtime
-    publish                 the public views over the tables of the runtime
+    install(durable=True)    the tables that people and deployments write
+    create_runtime           a DDIR runtime that reads them and the views of the application
+    CREATE CONTAINER         runs the engine, which hands its program to the runtime
+    publish                  the public views over the results
 """
 
 import time
@@ -26,10 +26,11 @@ from psycopg import sql
 from mz_workflows_contracts.protocol.session import ProtocolError
 
 from .host import OUTPUTS
-from .install import adapter
+from .install import adapter, relation
 from .registration import genuine
 from .registry import Deployed, driver, load
 from .server import ROOT
+from .sources import layout, sources
 from .upgrade import conflicts, orphans
 
 # What people wrote to mw.settlements, as the engine takes it. The action is in the results of the engine. A DDIR
@@ -41,19 +42,10 @@ FINDINGS = """
            (receipt IS NOT NULL)::int::bigint AS n, (target IS NULL)::int::bigint AS p
     FROM settlements JOIN unknown_outcomes USING (operation)
 """
-WRITTEN = """
-    CREATE VIEW findings AS
-    SELECT 'written' AS channel, operation AS source, '' AS k,
-           coalesce(receipt::text, refusal, 'it did not happen') AS payload,
-           (receipt IS NOT NULL)::int::bigint AS n, NULL::bigint AS p
-    FROM settlements
-"""
 
 
-def _script(conn: psycopg.Connection, name: str, schema: str = ""):
-    """Run a file. schema takes the place of {schema}, for the tables of a DDIR runtime."""
-    quoted = sql.Identifier(schema).as_string() if schema else ""
-    for statement in (ROOT / name).read_text(encoding="utf-8").replace("{schema}", quoted).split(";"):
+def _script(conn: psycopg.Connection, name: str):
+    for statement in (ROOT / name).read_text(encoding="utf-8").split(";"):
         if statement.strip():
             conn.execute(cast(LiteralString, statement))
 
@@ -80,8 +72,8 @@ def prepare(conn: psycopg.Connection):
 def install(conn: psycopg.Connection, artifact: bytes, *, durable: bool = False):
     """Install an encoded application in a database that has its views.
 
-    durable is for an engine on a DDIR runtime. No view of the application can read the results then, because the
-    runtime would have to exist before its own input.
+    durable is for an engine on a DDIR runtime, see create_runtime. No view of the application can read the results
+    then, because the runtime would have to exist before its own input.
     """
     deployed = load(artifact)
     if not any(map(driver, deployed.functions.values())):
@@ -94,42 +86,59 @@ def install(conn: psycopg.Connection, artifact: bytes, *, durable: bool = False)
         conn.execute("CREATE SCHEMA mw")
         conn.execute("SET search_path=mw")
         _script(conn, "deployment.sql")
-        conn.execute(WRITTEN)
-    elif not prepared:
-        prepare(conn)
-    conn.execute("SET search_path=mw")
-    # A missing application view fails here, before any row is written. The same call then works once
-    # the view exists. A second installation fails here too.
-    conn.execute(adapter(deployed))
-    _script(conn, "inputs.sql")
-    if durable:
-        conn.execute("CREATE MATERIALIZED VIEW source_events AS SELECT * FROM source_rows")
     else:
+        if not prepared:
+            prepare(conn)
+        conn.execute("SET search_path=mw")
+        # A missing application view fails here, before any row is written. The same call then works once
+        # the view exists. A second installation fails here too.
+        conn.execute(adapter(deployed))
+        _script(conn, "inputs.sql")
         conn.execute("CREATE VIEW source_events AS SELECT * FROM source_rows")
         conn.execute("CREATE INDEX input_idx ON source_events (source,k)")
     _register(conn, deployed)
     conn.execute("INSERT INTO activations VALUES (0,%s)", (deployed.fingerprint,))
 
 
-def publish(conn: psycopg.Connection, schema: str, *, patience: float = 0):
-    """Create the public views over the tables that a DDIR runtime has made in this schema of the same database.
+def create_runtime(conn: psycopg.Connection, artifact: bytes, name: str, size: str):
+    """Create the DDIR runtime for the engine of a durable installation.
+
+    It reads every view that the application declares, so each must be a materialized view or a table. Another view or
+    another column needs another runtime, which starts from nothing.
+    """
+    _autocommit(conn)
+    inputs = sql.SQL(", ").join(
+        sql.SQL("{} FROM {}").format(sql.Identifier(label), relation(source.relation))
+        for label, source in sources(load(artifact)).items()
+    )
+    [(database,)] = conn.execute("SELECT current_database()").fetchall()
+    conn.execute(
+        sql.SQL("CREATE DDIR RUNTIME {} (SIZE {}) INPUTS ({}) OUTPUT DATABASE {}").format(
+            relation(name), sql.Literal(size), inputs, sql.Identifier(database)
+        )
+    )
+
+
+def publish(conn: psycopg.Connection, *, patience: float = 0):
+    """Create the public views over the results of a DDIR runtime, whose tables are in this database.
 
     The tables appear once the engine has started for the first time. patience says how many seconds to wait.
     """
     _autocommit(conn)
     end = time.monotonic() + patience
     query = """
-        SELECT t.name FROM mz_catalog.mz_objects t JOIN mz_catalog.mz_schemas s ON s.id = t.schema_id
-        JOIN mz_catalog.mz_databases d ON d.id = s.database_id
-        WHERE d.name = current_database() AND s.name = %s
+        SELECT s.name, t.name FROM mz_catalog.mz_objects t JOIN mz_catalog.mz_schemas s ON s.id = t.schema_id
+        JOIN mz_catalog.mz_databases d ON d.id = s.database_id WHERE d.name = current_database()
     """
-    while missing := OUTPUTS.keys() - {name for (name,) in conn.execute(query, (schema,)).fetchall()}:
+    expected = {(schema, name) for schema, tables in OUTPUTS.items() for name in tables}
+    while missing := expected - set(conn.execute(query).fetchall()):
         if time.monotonic() >= end:
-            raise DeployError([f"the schema {schema} has no {', '.join(sorted(missing))}. Has the engine started?"])
+            names = ", ".join(".".join(table) for table in sorted(missing))
+            raise DeployError([f"these tables do not exist: {names}. Has the engine started?"])
         time.sleep(0.5)
     conn.execute("SET search_path=mw")
     for script in ("runtime.sql", "bridge.sql", "runtime_introspection.sql", "capacity.sql"):
-        _script(conn, script, schema)
+        _script(conn, script)
 
 
 def _register(conn: psycopg.Connection, deployed: Deployed):
@@ -180,7 +189,16 @@ def deploy(conn: psycopg.Connection, artifact: bytes) -> str:
     conn.execute("SET search_path=mw")
     known, _ = builds(conn)
     if new.fingerprint not in known:
-        if reasons := conflicts(known.values(), new):
+        reasons = conflicts(known.values(), new)
+        # Only an engine without a DDIR runtime writes its results to this table.
+        durable = not conn.execute(
+            "SELECT 1 FROM information_schema.tables WHERE table_schema = 'mw' AND table_name = 'mirror'"
+        ).fetchall()
+        if durable and any(layout(new) != layout(build) for build in known.values()):
+            reasons.append(
+                "the DDIR runtime reads other views or columns than this build declares, so create a new one"
+            )
+        if reasons:
             raise DeployError(reasons)
         _register(conn, new)
     return new.fingerprint

@@ -1,7 +1,5 @@
 -- All projections share one frontier with the signed rows. The original
 -- payload remains available for exact evidence and for the worker.
-CREATE TABLE page_fields (fingerprint text, workflow text, driver text, items text, member text);
-
 CREATE VIEW policy_rows AS
 SELECT source, k, payload, CASE WHEN source <> '' AND k IS NOT NULL THEN payload::jsonb END AS fields
 FROM input_rows WHERE source <> '' AND k IS NOT NULL;
@@ -30,8 +28,8 @@ FROM (
     FROM policy_rows JOIN page_fields ON driver = source JOIN installed USING (fingerprint)
 ) pages, jsonb_array_elements(items) WITH ORDINALITY AS elements(item, ord);
 
--- Everything that the engine follows. source_events is this view, or a
--- materialized view of it for a DDIR runtime.
+-- Everything that the engine follows. An engine on a DDIR runtime does without
+-- this file, and sources.py takes its place.
 CREATE VIEW source_rows AS
 SELECT 'rows'::text AS channel, source, k, payload, NULL::text AS label,
        NULL::bigint AS n, NULL::bigint AS p FROM input_rows

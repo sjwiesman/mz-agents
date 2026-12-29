@@ -1,5 +1,5 @@
 -- What people and applications write, and what says which build runs. inputs.sql
--- turns it into input for the engine.
+-- turns it into input for the engine. A DDIR runtime reads the tables themselves.
 
 -- Every build of the application, which is one version of its declarations and
 -- code. The fingerprint identifies the encoded artifact. The runtime needs
@@ -21,6 +21,7 @@ CREATE DEFAULT INDEX ON installed;
 CREATE TABLE live_fields (fingerprint text, source text, field text);
 CREATE TABLE build_pools (fingerprint text, pool text, fixed_limit bigint, priced boolean);
 CREATE TABLE build_counters (fingerprint text, counter text);
+CREATE TABLE page_fields (fingerprint text, workflow text, driver text, items text, member text);
 
 -- A person who found out inserts one row here. With a receipt the action
 -- happened, and the receipt must fit what the action returns. Without one it did

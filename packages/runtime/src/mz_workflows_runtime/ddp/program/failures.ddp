@@ -194,15 +194,15 @@ let revived = failed_nodes(n, _) * recorded(n, e) |- (n, e) | map(((o, q), e) ->
 
 -- 6. How long may a worker take?
 --
---   leases    action or observable -> how long a call may take, "" for a run
---   leased    assignment -> when that is over
---   overdue   assignment -> () from then on
+--   time_limits   action or observable -> how long a call may take, "" for a run
+--   leased        assignment -> when that is over
+--   overdue       assignment -> () from then on
 --
 -- The time is that of Materialize, like every other time in this program. The
 -- lease of a call begins when it is sent, because the wait for permission is not
 -- the fault of its worker. engine.py closes the connection of an overdue worker
 -- and reports the job as lost, unless its reply is already in line.
-input leases : (Text, Millis);
+input leases as time_limits : (Text, Millis);
 let authorized_at = authorize | lift;
 let authorize_time = authorized_at - (authorized_at | delay((_, (_, (t))) -> ((t, 1) add)))
     | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
@@ -210,7 +210,7 @@ let sent_calls = commands | map((id, ((_, (_, offer : Offer)), _)) -> ((), (id, 
     | join(authorize_time, (_, ((id, name), t)) -> (name, (id, t)));
 let begun = sent_calls + (eval_starts | map((id : AssignmentId, _) -> ("", (id, id.epoch))));
 var leased : (AssignmentId, Epoch);
-let leases_now = (leased(id, t) * !done(id, _) |- (id, t)) + (begun | join(leases, (_, ((id, t), ms)) -> (id, (t, ms) add)));
+let leases_now = (leased(id, t) * !done(id, _) |- (id, t)) + (begun | join(time_limits, (_, ((id, t), ms)) -> (id, (t, ms) add)));
 set leased = leases_now;
 output overdue = leases_now | delay((_, due) -> (due)) | map((id, _) -> (id, ()));
 

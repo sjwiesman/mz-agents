@@ -14,24 +14,24 @@
 
 -- 1. Remove work already in progress on both sides of the match.
 --
---   occupied   slot -> ()       1, 3
---   running    Job -> ()        the two jobs on those slots
---   hosted     (slot, start) -> the process of a job that still runs
---   free       slot -> process  2 -> 2 if each worker has a process of its own
+--   occupied       slot -> ()       1, 3
+--   running_jobs   Job -> ()        the two jobs on those slots
+--   hosted         (slot, start) -> the process of a job that still runs
+--   free           slot -> process  2 -> 2 if each worker has a process of its own
 --
 -- held already excludes this timestamp's completions. Each held ID must
 -- contribute one job and one occupied slot for the subtractions to balance.
 let occupied = held | map((id : AssignmentId, _) -> (id.slot, ()));
-let running = held | map((_, job) -> (job, ()));
+let running_jobs = held | map((_, job) -> (job, ()));
 var placed : (AssignmentId, int);
 let hosted = placed(id, process) * held(id, _) |- (id, process);
-let free = slots - (slots(slot, process) * occupied(slot, _) |- (slot, process));
+let free = open_slots - (open_slots(slot, process) * occupied(slot, _) |- (slot, process));
 
 --   ready_jobs   Job -> current payload
 --
 -- Demand can change while work runs. A change to the arguments of A17 must
 -- wait for its worker to finish. The job key stays the same across edits.
-let ready_jobs = demand - (demand(job, v) * running(job, _) |- (job, v));
+let ready_jobs = demand - (demand(job, v) * running_jobs(job, _) |- (job, v));
 
 -- 2. Carry the arrival time, independently of the payload.
 --
@@ -70,7 +70,7 @@ let arrivals = needed - (needed(job, ()) * still_waiting(job, _) |- (job, ()));
 let candidates_at = ready_jobs | lift;
 let changes_at = candidates_at - (candidates_at | delay((_, (_, (t))) -> ((t, 1) add)))
     | distinct | map((_, (_, (t))) -> ((), t));
-let slots_at = slots | lift;
+let slots_at = open_slots | lift;
 let connections = slots_at - (slots_at | delay((_, (_, (t))) -> ((t, 1) add)))
     | distinct | map((_, (_, (t))) -> ((), t));
 
@@ -162,7 +162,7 @@ let crew = (hosted | map((id : AssignmentId, process) -> (process, (0, id.slot))
     + (free | map((slot, process) -> (process, (1, slot))));
 let lone_rooms = hosted(id, process) * held(id, job) |- (job, process)
     | join(alone, (_, (process, _)) -> (process, ())) | distinct;
-let open_rooms = slots | map((_, process) -> (process, ())) | distinct;
+let open_rooms = open_slots | map((_, process) -> (process, ())) | distinct;
 let rooms = crew(process, v) * open_rooms(process, _) * !lone_rooms(process, _) |- (process, v)
     | reduce((_, workers) ->
         let running = workers map (((idle, _), _) -> (1, idle) sub) fold_add in
@@ -304,10 +304,10 @@ let selected = matched | map((job, slot) -> ((), (job, slot)))
 let assigned = selected | join(ready_jobs, (job, (id, v)) -> (id, (job, v)));
 set busy = held + (assigned | map((id, (job, _)) -> (id, job)));
 set placed = hosted + (assigned | map((id : AssignmentId, _) -> (id.slot, id))
-    | join(slots, (_, (id, process)) -> (id, process)));
+    | join(open_slots, (_, (id, process)) -> (id, process)));
 
 -- Place in the program
---   inputs      slots, held and reply_time describe the worker pool
+--   inputs      open_slots, held and reply_time describe the worker pool
 --   graph, providers and calls supply demand
 --   intake and delivery retain the question or offer selected here
 --   dispatch routes the two kinds of assignment to the pump

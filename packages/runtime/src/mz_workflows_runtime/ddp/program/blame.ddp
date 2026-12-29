@@ -86,7 +86,7 @@ let concerned = (continuing | map((o, _) -> (o inject Evaluate, ())))
     + (offers | map((k : Applicant, _) -> (k.resource inject Service, ())))
     + (candidates_for_service + (open_doubts + new_doubts | map((r, d : Doubt) -> (r, d.offer)))
         | map((r, _) -> (r inject Service, ())))
-    + running
+    + running_jobs
     | distinct;
 let deaths_now = counted | join(concerned, (job, (n, _)) -> (job, n));
 let deaths_kept = deaths_now(job, n) * !survived(job, _) |- (job, n);

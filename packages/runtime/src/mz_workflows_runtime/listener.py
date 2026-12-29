@@ -31,7 +31,6 @@ from .inbox import Inbox
 from .journal import Boot, Fenced, Idle, writer
 from .packets import MESSAGE
 from .prefix import connect
-from .programs import durable
 from .recovery import HOST_INPUTS, DurableEngine, recover
 from .registry import Deployed, load
 from .server import Server, server
@@ -297,6 +296,7 @@ async def listen(
 
 @asynccontextmanager
 async def resume(
+    artifact: bytes,
     host: str = "127.0.0.1",
     port: int = 0,
     *,
@@ -309,6 +309,9 @@ async def resume(
 
     This goes on where an earlier engine has stopped, whatever stopped it. It has no connection to SQL. The rows
     of the application come from the runtime, and its results are tables of the runtime.
+
+    The artifact says which views the application declares. It can be that of any build that shares the runtime.
+    mw.activations says which build runs.
     """
     if workers < 1:
         raise ValueError("workers must be positive")
@@ -321,7 +324,7 @@ async def resume(
         if not isinstance(effect, Claim | Publish):
             await side.emit(effect)
 
-    async with connect(durable(), HOST_INPUTS) as db:
+    async with connect(load(artifact), HOST_INPUTS) as db:
         found = await recover(db)
         if drain is not None:
             drain.server = db

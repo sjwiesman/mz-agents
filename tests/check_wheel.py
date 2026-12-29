@@ -86,7 +86,7 @@ def check_runtime():
     assert "inputs.sql" in scripts
     for script in scripts:
         conn = Mock()
-        deployment._script(conn, script, "out")
+        deployment._script(conn, script)
         assert conn.execute.called, script
 
 

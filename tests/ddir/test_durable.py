@@ -1,6 +1,6 @@
 """An engine that keeps nothing, on a runtime that outlives it.
 
-The runtime is the one of tests/host.py. Here it reads mw.source_events from Materialize, and its outputs are there
+The runtime is the one of tests/host.py. Here it reads the relations from Materialize, and its outputs are there
 too, as with the real one. Each engine is a new one that knows nothing of the last.
 """
 
@@ -27,7 +27,9 @@ from mz_workflows_runtime.deployment import DeployError, install, prepare, publi
 from mz_workflows_runtime.host import OUTPUTS, Superseded
 from mz_workflows_runtime.listener import database_time, resume
 from mz_workflows_runtime.prefix import connect
-from tests.host import Changes, Crash, Runtime, environment, source_row
+from mz_workflows_runtime.registry import load
+from mz_workflows_runtime.sources import sources
+from tests.host import Changes, Crash, Runtime, environment, relations, shaped
 from tests.reference.db import scratch
 
 
@@ -88,26 +90,34 @@ class Shop:
 
 def tables(db: psycopg.Connection):
     """The outputs of the runtime. One insert carries a whole commit, so they change together."""
-    db.execute("CREATE SCHEMA engine_out")
-    db.execute("CREATE TABLE engine_out.log (name text, fields jsonb, diff bigint)")
-    for name, columns in OUTPUTS.items():
-        picked = []
-        for i, column in enumerate(columns.split(", ")):
-            label, kind = column.split(" ", 1)
-            value = {"text": f"fields ->> {i}", "bigint": f"(fields -> {i})::bigint", "jsonb": f"fields -> {i}"}[kind]
-            picked.append(f"{value} AS {label}")
-        query = f"""
-            CREATE VIEW engine_out.{name} AS SELECT {", ".join(picked)}
-            FROM (SELECT fields FROM engine_out.log WHERE name = '{name}' GROUP BY fields HAVING sum(diff) > 0) held
-        """
-        db.execute(cast(LiteralString, query))
+    db.execute("CREATE SCHEMA fake")
+    db.execute("CREATE TABLE fake.log (name text, fields jsonb, diff bigint)")
+    casts = {
+        "text": "fields ->> {0}",
+        "bigint": "(fields ->> {0})::bigint",
+        "boolean": "(fields -> {0})::bigint = 1",
+        "jsonb": "fields -> {0}",
+    }
+    for schema, outputs in OUTPUTS.items():
+        db.execute(cast(LiteralString, f"CREATE SCHEMA {schema}"))
+        for name, columns in outputs.items():
+            picked = [
+                f"{casts[kind].format(i)} AS {label}"
+                for i, (label, kind) in enumerate(column.split(" ", 1) for column in columns.split(", "))
+            ]
+            query = f"""
+                CREATE VIEW {schema}.{name} AS SELECT {", ".join(picked)}
+                FROM (SELECT fields FROM fake.log WHERE name = '{name}' GROUP BY fields HAVING sum(diff) > 0) held
+            """
+            db.execute(cast(LiteralString, query))
 
 
 @dataclass
 class Demo:
     db: psycopg.Connection
     world: Shop
-    runtime: Runtime
+    # The other side of a fake runtime. A real one is out of reach.
+    runtime: Runtime | None = None
     engines: int = 0
 
     def rows(self, query: LiteralString):
@@ -140,8 +150,8 @@ class Demo:
     async def engine(self, workers: int = 2):
         """One engine with its workers, which end with it like containers do."""
         self.engines += 1
-        async with resume(workers=workers, timeout=40) as address:
-            app = self.world.app()
+        app = self.world.app()
+        async with resume(app.build_artifact(), workers=workers, timeout=40) as address:
             work = [asyncio.create_task(serve(app, address)) for _ in range(workers)]
             try:
                 yield
@@ -163,7 +173,8 @@ async def durable(mz: str, orders: dict[str, int]):
             db.execute("INSERT INTO app.orders VALUES (%s, %s)", order)
         install(db, world.app().build_artifact(), durable=True)
         tables(db)
-        publish(db, "engine_out")
+        publish(db)
+        found = sources(load(world.app().build_artifact()))
         async with await connect(url) as clock, await connect(url) as log:
 
             async def write(_: int, changes: Changes):
@@ -174,21 +185,23 @@ async def durable(mz: str, orders: dict[str, int]):
                 ]
                 if rows:
                     values = ",".join(["(%s, %s::jsonb, %s)"] * len(rows))
-                    query = f"INSERT INTO engine_out.log VALUES {values}"
+                    query = f"INSERT INTO fake.log VALUES {values}"
                     await log.execute(query, [field for row in rows for field in row])
 
-            async def source() -> AsyncIterator[tuple[int, list]]:
-                pending, begun = [], False
+            async def source() -> AsyncIterator[tuple[int, Changes]]:
+                pending: Changes = {}
+                begun = False
                 async with await connect(url) as conn:
-                    query = "SUBSCRIBE mw.source_events WITH (PROGRESS)"
-                    async for stamp, progress, diff, *row in conn.cursor().stream(query):
+                    query = cast(LiteralString, f"SUBSCRIBE ({relations(found)}) WITH (PROGRESS)")
+                    async for stamp, progress, diff, name, cells in conn.cursor().stream(query):
                         if not progress:
-                            pending.append((source_row(*row), int(stamp), int(diff)))
+                            row = shaped(found[name].shape, json.loads(cells))
+                            pending.setdefault(name, []).append((row, int(stamp), int(diff)))
                         elif not begun:
                             begun = True  # The snapshot comes after this one.
                         else:
                             yield int(stamp), pending
-                            pending = []
+                            pending = {}
 
             runtime = Runtime(lambda: database_time(clock), source)
             runtime.watchers.append(write)
@@ -225,7 +238,7 @@ def test_a_new_engine_repeats_nothing(mz):
             async with demo.engine():
                 await demo.until(ANSWERS, [answer("B", 2), answer("C", 3)])
                 await demo.until(
-                    "SELECT count(*) FROM mw.operation_history WHERE kind = 'undo'",
+                    "SELECT count(*) FROM mw.operation_history WHERE kind = 'maintain' AND target IS NULL",
                     [(1,)],
                 )
                 assert demo.rows("SELECT session FROM mw_introspection.runtimes") == [(session,)]
@@ -242,17 +255,19 @@ def test_an_engine_can_end_at_any_commit(mz, seed):
         random = Random(seed)
         orders = {f"K{i}": i + 1 for i in range(5)}
         async with durable(mz, orders) as demo, asyncio.timeout(240):
+            runtime = demo.runtime
+            assert runtime
             demo.world.random, demo.world.slow = random, 0.15
             changed = False
             for _ in range(12):
-                target, when = demo.runtime.commits + random.randint(1, 40), random.choice(["before", "after"])
+                target, when = runtime.commits + random.randint(1, 40), random.choice(["before", "after"])
                 kind = random.choice(["commit", "commit", "moment"])
 
                 def fault(number: int, now: str, target=target, when=when, kind=kind):
                     if kind == "commit" and number >= target and now == when:
                         raise Crash
 
-                demo.runtime.fault = fault
+                runtime.fault = fault
                 with suppress(TimeoutError, BaseExceptionGroup, Exception):
                     async with asyncio.timeout(None if kind == "commit" else random.random() * 3), demo.engine():
                         while True:
@@ -263,14 +278,14 @@ def test_an_engine_can_end_at_any_commit(mz, seed):
                     demo.db.execute("UPDATE app.orders SET boxes = 50 WHERE id = 'K0'")
             if not changed:
                 demo.db.execute("UPDATE app.orders SET boxes = 50 WHERE id = 'K0'")
-            demo.runtime.fault = lambda number, when: None
+            runtime.fault = lambda number, when: None
             async with demo.engine():
                 await demo.until(ANSWERS, [answer(id, n) for id, n in ({**orders, "K0": 50}).items()], 60)
                 await demo.until(SETTLED, [(0,)])
                 await demo.until("SELECT count(*) FROM mw_introspection.running", [(0,)])
             assert demo.engines == 13
             # Nobody was told twice, whether by a worker or by the person.
-            assert Counter(key for _, key in demo.world.told) == Counter(orders)
+            assert Counter(key for _, key in demo.world.told) == Counter(list(orders))
             # One operation for each target. The service saw some of them more than once, with the same ID.
             assert set(Counter(demo.world.booked.values()).values()) == {1}, demo.world.booked
 
@@ -304,10 +319,7 @@ def test_the_two_halves_of_an_installation(mz):
         db.execute("CREATE TABLE app.orders (id text, boxes int)")
         install(db, Shop().app().build_artifact(), durable=True)
         with pytest.raises(DeployError, match="Has the engine started"):
-            publish(db, "engine_out")
-        assert db.execute(
-            "SELECT name FROM mz_materialized_views WHERE name = 'source_events' AND id LIKE 'u%'"
-        ).fetchall()
+            publish(db)
     with scratch(mz) as db:
         prepare(db)
         with pytest.raises(ValueError, match="without prepare"):

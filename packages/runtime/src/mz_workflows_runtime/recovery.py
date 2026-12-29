@@ -4,9 +4,9 @@ A DDIR runtime of Materialize keeps the inputs and the state of the dataflow. Th
 connections are gone after a crash. The next engine starts like this:
 
     1  commit nothing            an earlier engine that still runs can commit no more
-    2  read what is in effect    the rows, the registration, the workers and the jobs of durable.ddp
+    2  read what is in effect    the registration, the workers and the jobs of durable.ddp
     3  commit the losses         every old worker leaves, and each of its jobs ends
-    4  read the first cut        commit only what differs from the rows in effect
+    4  read the first cut        commit only what differs from the events in effect
     5  go on                     as if every worker process had died and come back
 
 Step 3 is one commit, and before it nothing has changed. So an engine that crashes in between leaves the same work
@@ -40,7 +40,8 @@ from .introspection import HEARTBEAT_MS
 from .providers import finding, silence
 from .registration import transition
 
-HOST_INPUTS = (*INPUTS, "codes", "engine")
+# mw.retries goes into the dataflow by itself.
+HOST_INPUTS = (*(name for name in INPUTS if name != "retries"), "codes", "engine")
 RESTART = "the engine ended before the worker did"
 
 # The job, its owner, the resource, the handler, the kind, the operation and the end of the lease.

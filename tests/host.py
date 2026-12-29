@@ -5,6 +5,7 @@ refuses what that one refuses. Its log, its tables and its rules for time are ke
 mistakes in how the engine uses the interface. It shows none in the host itself.
 """
 
+import ast
 import asyncio
 import json
 import re
@@ -19,7 +20,9 @@ from aiohttp import web
 
 from mz_workflows_runtime.codec import Term, Update, term
 from mz_workflows_runtime.host import parse
+from mz_workflows_runtime.install import relation
 from mz_workflows_runtime.server import Server, Tail, server
+from mz_workflows_runtime.sources import Source
 
 TOKEN = "secret"
 type Row = tuple[Any, Any]
@@ -79,12 +82,15 @@ class Collections:
 
 
 class Runtime:
-    def __init__(self, now: Callable[[], Awaitable[int]], source: Callable[[], AsyncIterator[tuple[int, list]]]):
-        """source yields an upper bound and the changes of source_events before it, as ((key, value), time, diff)."""
+    def __init__(self, now: Callable[[], Awaitable[int]], source: Callable[[], AsyncIterator[tuple[int, Changes]]]):
+        """source yields an upper bound and the changes of the relations before it, as ((key, value), time, diff)."""
         self.now, self.source = now, source
         self.manifest: dict[str, Any] | None = None
         self.db: Server
         self.inputs, self.outputs = Collections(), Collections()
+        self.columns: dict[str, list[list[str]]] = {}
+        # Changes of the relations that the program has not seen yet.
+        self.unread: list[tuple[str, Row, int, int]] = []
         self.committed = 0
         self.kept: Counter[tuple[str, str, str]] = Counter()
         self.floor = self.held = 0
@@ -148,8 +154,11 @@ class Runtime:
         program = manifest["program"]
         outputs = set(re.findall(r"^output (\w+)", program, re.M))
         inputs = set(re.findall(r"^input (\w+)", program, re.M))
-        assert outputs == manifest["outputs"].keys() | set(manifest["lookups"])
-        assert inputs == {*manifest["events"], "source_events"}
+        tables = [name for schema in manifest["outputs"].values() for name in schema]
+        assert len(tables) == len(set(tables))
+        assert outputs == {*tables, *manifest["lookups"]}
+        assert not manifest["events"].keys() & manifest["inputs"].keys()
+        assert inputs == manifest["events"].keys() | manifest["inputs"].keys()
         assert manifest["clock"] == "events"
         self.manifest = manifest
         started = asyncio.Event()
@@ -163,7 +172,10 @@ class Runtime:
         assert self.manifest
         async with server(program, inputs) as db:
             self.db = db
-            self.tails = {name: await db.tail(name) for name in self.manifest["outputs"]}
+            self.columns = {
+                name: columns for tables in self.manifest["outputs"].values() for name, columns in tables.items()
+            }
+            self.tails = {name: await db.tail(name) for name in self.columns}
             self.committed = await self.now() - 1
             await self.close([], self.committed)
             self.running.set()
@@ -171,17 +183,28 @@ class Runtime:
 
     async def follow_source(self):
         async for upper, changes in self.source():
-            self.inputs.close(upper, {"source_events": changes})
+            self.unread.extend((name, *change) for name, rows in changes.items() for change in rows)
+            self.inputs.close(upper, changes)
 
     async def close(self, rows: list, time: int):
-        assert self.manifest
+        # The outputs are complete at a time only once the relations are.
+        while self.inputs.upper <= time:
+            await asyncio.sleep(0.002)
+        feeds = [
+            f"feed mw {name} {spell(key)} val={spell(value)} diff={diff} time={at}"
+            for name, (key, value), at, diff in self.unread
+            if at <= time
+        ]
+        self.unread = [change for change in self.unread if change[2] > time]
+        if feeds:
+            await self.db.request("\n".join(["open", *feeds, "shut"]))
         await self.db.advance(rows, time)
         changes: Changes = defaultdict(list)
         for name, tail in self.tails.items():
             for row in tail.drain(time):
                 changes[name].append(((row.key, row.value), row.time, row.diff))
                 width = sum(len(part) if isinstance(part, tuple) else 1 for part in (row.key, row.value))
-                assert width == len(self.manifest["outputs"][name]), (name, row)
+                assert width == len(self.columns[name]), (name, row)
         for watch in self.watchers:
             await watch(time, changes)
         self.outputs.close(time + 1, changes)
@@ -272,7 +295,7 @@ class Runtime:
 
 
 def spell(value: Any) -> str:
-    """A term of source_events can have an Optional, which parse gives back as None or its value."""
+    """A term of a relation can have an Option, which parse gives back as None or its value."""
     if isinstance(value, Option):
         return "inject(0,tuple())" if value.value is None else f"inject(1,{spell(value.value)})"
     if type(value) is tuple:
@@ -291,8 +314,40 @@ class Option:
         return hash(self.value)
 
 
-def source_row(channel: str, *rest: Any) -> Row:
-    return channel, tuple(map(Option, rest))
+def relations(found: dict[str, Source]) -> str:
+    """A query for all relations of a runtime at once. Each row is a name and its columns as JSON."""
+    casts = {"text": "{0}::text", "json": "to_jsonb({0})::text", "boolean": "{0}::int", "bigint": "{0}"}
+    arms = []
+    for name, source in found.items():
+        cells = ", ".join(casts[kind].format(f'"{column}"') for column, kind in source.columns)
+        table = relation(source.relation).as_string()
+        arms.append(f"SELECT '{name}' AS name, jsonb_build_array({cells})::text AS cells FROM {table}")
+    return " UNION ALL ".join(arms)
+
+
+def shaped(shape: str, cells: list[Any]) -> Row:
+    """Arrange the columns of a row as its input declares them, like the host of a runtime does."""
+    rest = iter(cells)
+
+    def build(node: ast.expr) -> Any:
+        match node:
+            case ast.Tuple(parts):
+                return tuple(map(build, parts))
+            case ast.Call():
+                return Option(next(rest))
+            case ast.Name("Owner"):
+                return next(rest), next(rest)
+            case _:
+                return next(rest)
+
+    tree = ast.parse(shape, mode="eval").body
+    assert isinstance(tree, ast.Tuple)
+    key, value = map(build, tree.elts)
+    # Parentheses always make a tuple in DDIR, also around one field.
+    if shape[tree.elts[1].col_offset - 1] == "(":
+        value = (value,)
+    assert not list(rest)
+    return key, value
 
 
 def environment(env: dict[str, str]):
