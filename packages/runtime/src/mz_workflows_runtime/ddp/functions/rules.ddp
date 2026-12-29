@@ -96,7 +96,7 @@ func read_rules<I> {
         (i, (rule, (((rule.units, room neg) max, room) min, v) mul)));
     let live = priced | filter((_, (rule : Rule, _)) -> (rule.part, 3) eq);
     let fixed = priced - live
-        | map((i, (Rule { part, condition, name, event, lasts, .. }, n)) -> ((i, part, condition, name, event, lasts), n)) | sum
+        | map((i, (Rule { part, condition, name, event, lasts, .. }, n)) -> ((i, part, condition, name, event, lasts), n)) | scale | count
         | map(((i, part, condition, name, event, lasts), n) ->
             (i, (Rule { part, condition, name, units = n, event, rate = "", lasts }, n)));
     output postings = (metered | map((i, rule) -> (i, (rule, 0)))) + live + fixed;
@@ -120,6 +120,6 @@ func read_rules<I> {
     output negative = measured | map((i, rule : Rule) -> (rule.name, ((i, rule.condition), rule.units)))
         | join(facts, (_, ((k, n), v)) ->
             let room = (2000000000000000, ((v, v neg) max, 1) max) div in
-            (k, (((n, room neg) max, room) min, v) mul)) | sum | filter((_, n) -> (n, 0) lt) | map((k, _) -> k);
+            (k, (((n, room neg) max, room) min, v) mul)) | scale | count | filter((_, n) -> (n, 0) lt) | map((k, _) -> k);
     output blocked = unknown + (negative | map((i, _) -> (i, ()))) | distinct;
 }

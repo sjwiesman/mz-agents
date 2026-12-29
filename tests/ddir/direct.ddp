@@ -30,39 +30,40 @@ struct WireRequest = { kind: int, name: Text, key: Text, target: Text, update: i
 -- A permanent ticket also carries a proposal, positioned page results,
 -- rules and review alternatives. These feed guards and admission
 -- without manufacturing an EndSite for each test case.
-let wire_replies = input "replies" : (Ticket, Owner);
-let wire_final_reads = input "final_reads" : (Ticket, (RowKey, int));
-let wire_proposals = input "proposals" : (Ticket, Proposal);
-let wire_results = input "results" : (Ticket, (int, Json));
-let wire_decision_rules = input "decision_rules" : (Ticket, Policy);
-let wire_branches = input "branches" : (Ticket, (Text, Json));
+input replies as wire_replies : (Ticket, Owner);
+input final_reads as wire_final_reads : (Ticket, (RowKey, int));
+input proposals as wire_proposals : (Ticket, Proposal);
+input results as wire_results : (Ticket, (int, Json));
+input decision_rules as wire_decision_rules : (Ticket, Policy);
+input branches as wire_branches : (Ticket, (Text, Json));
 
 -- Graph tests supply individual answers and read positions. A call cites a
 -- handle. Resolve it either through a cached reference or through the local
 -- question-to-handle relation. It also says whether the caller freezes the answer.
-let wire_returns = input "returns" : (Ticket, (Question, NodeInput));
-let wire_evidence = input "evidence" : (Ticket, (Question, ReadInput));
-let wire_references = input "references" : ((Ticket, Text), Reference);
-let wire_local_handles = input "local_handles" : ((Ticket, Question), Text);
-let wire_calls = input "calls" : (Ticket, (Question, EdgeInput));
+input returns as wire_returns : (Ticket, (Question, NodeInput));
+input evidence as wire_evidence : (Ticket, (Question, ReadInput));
+input references as wire_references : ((Ticket, Text), Reference);
+input local_handles as wire_local_handles : ((Ticket, Question), Text);
+input calls as wire_calls : (Ticket, (Question, EdgeInput));
 
 -- A declaration and a use have different positions. Keep operation IDs on
 -- the uses. Attach acquisition evidence, provider counts and rules to the
 -- question whose proof will replace them.
-let wire_receipt_uses = input "receipt_uses" : ((Ticket, Question, int), (int, Text));
-let wire_intents = input "intents" : (Ticket, (Question, WireIntent));
-let wire_compensations = input "compensations" : (Ticket, (Question, Text, Json, Acquisition));
-let wire_stock = input "stock" : (Ticket, (Question, StockInput));
-let wire_rules = input "rules" : (Ticket, (Question, RuleInput));
+input receipt_uses as wire_receipt_uses : ((Ticket, Question, int), (int, Text));
+input intents as wire_intents : (Ticket, (Question, WireIntent));
+input compensations as wire_compensations : (Ticket, (Question, Text, Json, Acquisition));
+input stock as wire_stock : (Ticket, (Question, StockInput));
+input rules as wire_rules : (Ticket, (Question, RuleInput));
 
 -- builds.ddp is missing here, because one build is enough. Say directly which
 -- workers can take jobs and in which process they run, and when an activation asks to try everything again.
-let slots = input "slots" : (int, int);
-let activated = input "activated" : ((), Epoch);
+input slots : (int, int);
+input activated : ((), Epoch);
 
 -- blame.ddp is missing here, because it needs to know how each job ended. Say
 -- directly which jobs have to run alone.
-let alone = input "alone" : (Owner, ()) | map((o, _) -> (o inject Evaluate, ()));
+input alone as raw_alone : (Owner, ());
+let alone = raw_alone | map((o, _) -> (o inject Evaluate, ()));
 
 -- failures.ddp is missing here, because it reads the inbox. Say directly who has
 -- to wait after a failure and which failed calls somebody asks to try again.
@@ -71,18 +72,18 @@ let alone = input "alone" : (Owner, ()) | map((o, _) -> (o inject Evaluate, ()))
 --   resting_calls   resource for which nothing is sent -> ()
 --   revived         failed call -> ()
 --   retries_new     owner -> the time at which somebody asked for a retry
-let resting = input "resting" : (Owner, ());
-let resting_calls = input "resting_calls" : (Text, ());
-let revived = input "revived" : ((Owner, Question), ());
-let retries_new = input "retries_new" : (Owner, Epoch);
+input resting : (Owner, ());
+input resting_calls : (Text, ());
+input revived : ((Owner, Question), ());
+input retries_new : (Owner, Epoch);
 
 -- 3. What does the harness observe?
 --
 -- Return the exact assignment independently of a proposed write. For an
--- evaluation, assigned carries the owner and question. For a service, the
+-- evaluation, assigned_now carries the owner and question. For a service, the
 -- empty workflow field lets tests recognize the resource in the same shape.
-let wire_done = input "done" : (AssignmentId, ()) ;
-output "assigned" = assigned | map((id, (job, call)) ->
+input done as wire_done : (AssignmentId, ());
+output assigned_now = assigned | map((id, (job, call)) ->
     (id, (job match (Service (r -> ("", r)), Evaluate (owner -> owner)), call)));
 
 --   delivery   assignment -> (operation, resource, original offer, bound)
@@ -90,11 +91,11 @@ output "assigned" = assigned | map((id, (job, call)) ->
 -- Only commands appear here. Tests of skip and transfer messages need the
 -- production dispatch fragment. Expose seals directly to check step history
 -- without conflating it with an ordinary reusable answer.
-output "delivery" = commands | map((id, ((op, (r, (owner, (kind, name, key, target, update, delay),
+output delivery = commands | map((id, ((op, (r, (owner, (kind, name, key, target, update, delay),
         old, receipt, prior, since))), limit)) ->
     (id, (op, r, WireOffer { owner, request = (kind enlist unweave .0 head, name, key, target, update, delay),
         old, receipt, prior, since }, limit)));
-output "seals" = seals;
+output seals_now = seals;
 
 -- Place in the experiment
 --   direct.py assembles the runtime fragments without intake, validation

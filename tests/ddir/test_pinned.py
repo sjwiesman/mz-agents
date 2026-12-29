@@ -26,7 +26,7 @@ PROBE = (
     PROGRAM.replace(
         "let settled = external + local_records;",
         """
-let injected = input "inject_record" : (Text, (Owner, int, Text, Text, int, Text, int));
+input inject_record as injected : (Text, (Owner, int, Text, Text, int, Text, int));
 let settled = external + local_records + (injected
     | map((r, (owner, kind, name, target, ok, v, expires)) ->
         (r, Record { owner, request = (((), kind) branch Operation, name, "", target, 0, -1),
@@ -34,9 +34,9 @@ let settled = external + local_records + (injected
 """,
     )
     + """
-output "dependencies" = wire_intents | map((_, (_, v : WireIntent)) -> (v.resource, (v.awaited, v.observed)));
-output "consumed" = wire_receipt_uses | map((_, (_, op)) -> (op, ()));
-output "costs_at" = wire_rules | flatmap((_, (_, v : RuleInput)) -> (v.resource, v.policy.terms) cap_list)
+output dependencies_at = wire_intents | map((_, (_, v : WireIntent)) -> (v.resource, (v.awaited, v.observed)));
+output consumed_at = wire_receipt_uses | map((_, (_, op)) -> (op, ()));
+output costs_at = wire_rules | flatmap((_, (_, v : RuleInput)) -> (v.resource, v.policy.terms) cap_list)
     | filter((_, rule : Rule) -> (rule.event, "held") eq) | map((r, rule : Rule) -> (r, rule.units));
 """
 )
@@ -181,14 +181,14 @@ def test_mixed_wait_at_pin(missing):
             await db.stage(relay.rows[:3])
             late = [change for name in missing for change in pulse("inject_record", resources[name], records[name], 12)]
             await db.advance(late, 12)
-            assert not await db.peek("dependencies", 12)
+            assert not await db.peek("dependencies_at", 12)
             await db.stage(relay.rows[3:])
             await db.advance(pulse("finish", relay.job.id, (1, len(relay.rows)), 13), 13)
             assert not await db.peek("invalid", 13)
-            deps = {row.key: row.value for row in await db.peek("dependencies", 13)}
+            deps = {row.key: row.value for row in await db.peek("dependencies_at", 13)}
             for name in ("a", "b"):
                 assert deps[resources[name]] == (int(name in missing), 0)
-            assert {row.key for row in await db.peek("consumed", 13)} == (
+            assert {row.key for row in await db.peek("consumed_at", 13)} == (
                 set() if missing else {resources["a"], resources["b"]}
             )
             if missing and "obs" not in missing:

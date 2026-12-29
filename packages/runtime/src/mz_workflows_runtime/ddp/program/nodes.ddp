@@ -189,7 +189,7 @@ let updated_versions = call replace_rows {
 let all_versions = updated_versions::rows;
 let recorded = all_versions | join(reachable, (n, (v, _)) -> (n, v));
 set versions = recorded;
-output "witnesses" = current_reads | join(recorded, (n, (read : Read, e)) -> (read.source, (read.key, n, e)));
+output witnesses = current_reads | join(recorded, (n, (read : Read, e)) -> (read.source, (read.key, n, e)));
 
 -- Place in the program
 --   intake and resolver   selected facts and the owners allowed to write

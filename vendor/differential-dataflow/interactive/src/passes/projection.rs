@@ -165,8 +165,10 @@ impl Builder {
         }
     }
 
-    fn shape_site(&mut self, shape: &CollShape) -> Site {
-        Site { diff: shape.diff.clone(), ..self.site(shape.key.clone(), shape.val.clone()) }
+    /// The fields of a pair. The pass leaves a program with rows of other shapes alone.
+    fn shape_site(&mut self, shape: &CollShape) -> Result<Site, String> {
+        let (key, val) = shape.pair()?;
+        Ok(Site { diff: shape.diff.clone(), ..self.site(key, val) })
     }
 
     fn edge(&mut self, from: usize, to: usize) {
@@ -209,10 +211,11 @@ impl Builder {
     }
 
     fn scale(&mut self, from: &Site, input: &Site) {
-        self.key_identity(from, input);
-        // The factor affects multiplicity even when the output value is unread.
-        for id in from.all() { self.edge(id, input.val[1]); }
-        for &id in &from.val { self.edge(id, input.val[0]); }
+        self.presence(from, input);
+        // The factor affects multiplicity even when the output row is unread.
+        for id in from.all() { for &factor in &input.val { self.edge(id, factor); } }
+        // The input's key is the output row, a pair.
+        for side in 0..2 { for &id in from.fields(side) { self.edge(id, input.key[side]); } }
     }
 
     fn lift(&mut self, from: &Site, input: &Site) {
@@ -422,14 +425,14 @@ fn build_scope(
         .iter()
         .enumerate()
         .map(|(i, shape)| {
-            known(shape, &format!("import {i}")).map(|shape| builder.shape_site(&shape))
+            known(shape, &format!("import {i}")).and_then(|shape| builder.shape_site(&shape))
         })
         .collect::<Result<Vec<_>, _>>()?;
     let vars = shapes
         .vars
         .iter()
         .enumerate()
-        .map(|(i, shape)| known(shape, &format!("var {i}")).map(|shape| builder.shape_site(&shape)))
+        .map(|(i, shape)| known(shape, &format!("var {i}")).and_then(|shape| builder.shape_site(&shape)))
         .collect::<Result<Vec<_>, _>>()?;
     let mut plan = PlannedScope {
         imports,
@@ -461,22 +464,21 @@ fn build_scope(
         match (item, &shapes.items[i]) {
             (Item::Op(node), ItemShapes::Op(shape)) => {
                 let shape = known(shape, &format!("item {i}"))?;
-                let output = builder.shape_site(&shape);
+                let output = builder.shape_site(&shape)?;
                 let mut stages = Vec::new();
                 match node {
                     Node::Linear { input, ops } => {
                         let mut before = plan.at(input)?.clone();
                         let steps = shapes::linear_shapes(
                             ops,
-                            before.shape.0.clone(),
-                            before.shape.1.clone(),
+                            Shape::Prod(vec![before.shape.0.clone(), before.shape.1.clone()]),
                             level,
                         )?;
                         if ops.is_empty() {
                             builder.identity(&output, &before);
                         }
                         for (j, op) in ops.iter().enumerate() {
-                            let (key, val) = steps[j + 1].clone();
+                            let (key, val) = shapes::pair(&steps[j + 1])?;
                             let after = if j + 1 == ops.len() {
                                 output.clone()
                             } else {
@@ -583,7 +585,7 @@ fn build_scope(
     }
     for (i, export) in scope.exports.iter().enumerate() {
         let shape = known(&shapes.exports[i], &format!("export {i}"))?;
-        let site = builder.shape_site(&shape);
+        let site = builder.shape_site(&shape)?;
         let source = plan.at(&export.value)?.clone();
         builder.identity(&site, &source);
         if export.shape.is_some() {
@@ -792,17 +794,18 @@ fn fuse_reduce_maps(scope: &mut st::Scope, shapes: &ScopeShapes, level: Level) -
         let j = *j;
         if counts[j] != 1 || !matches!(&scope.items[j], Item::Op(Node::Reduce { .. })) { continue; }
         let Some(shape) = &input_shapes[i] else { continue };
-        let Ok(steps) = shapes::linear_shapes(ops, shape.key.clone(), shape.val.clone(), level) else { continue };
+        let Ok(steps) = shapes::linear_shapes(ops, shape.row.clone(), level) else { continue };
         let mut projections = Vec::new();
-        for (op, (key, val)) in ops.iter().zip(&steps) {
-            let LinearOp::Project(lambda) = op else { break };
-            let Some(projection) = Projection::of(lambda, &Shape::Prod(vec![key.clone(), val.clone()])).and_then(|p| p.value(key, val)) else { break };
+        for (op, row) in ops.iter().zip(&steps) {
+            let (LinearOp::Project(lambda), Ok((key, val))) = (op, shapes::pair(row)) else { break };
+            let Some(projection) = Projection::of(lambda, row).and_then(|p| p.value(&key, &val)) else { break };
             projections.push(projection);
         }
         if projections.is_empty() { continue; }
         let Item::Op(Node::Reduce { input, reducer, .. }) = &mut scope.items[j] else { unreachable!() };
         let Some(shape) = shapes.of(input) else { continue };
-        for projection in &projections { *reducer = reducer.project(projection, &shape.key, &shape.val, &shape.diff); }
+        let Ok((key, val)) = shape.pair() else { continue };
+        for projection in &projections { *reducer = reducer.project(projection, &key, &val, &shape.diff); }
         changed += projections.len();
         let Item::Op(Node::Linear { ops, .. }) = &mut scope.items[i] else { unreachable!() };
         ops.drain(..projections.len());
@@ -855,17 +858,9 @@ pub fn pushdown(
     program: &mut st::Program,
     source: &dyn Fn(&Source) -> Option<st::RowShape>,
 ) -> Result<usize, String> {
-    pushdown_timed(program, source, &mut super::Measurement::default())
-}
-
-pub(super) fn pushdown_timed(
-    program: &mut st::Program,
-    source: &dyn Fn(&Source) -> Option<st::RowShape>,
-    inference: &mut super::Measurement,
-) -> Result<usize, String> {
     let root = program.root_width();
     let original = program.clone();
-    let (mut shapes, problems) = inference.infer(program, source);
+    let (mut shapes, problems) = shapes::infer(program, source);
     if !problems.conflicts.is_empty() || !problems.unknown.is_empty() {
         return Ok(0);
     }
@@ -873,7 +868,7 @@ pub(super) fn pushdown_timed(
     let mut changed = 0;
     for _ in 0..16 {
         let fused = fuse_reduce_maps(&mut program.root, &shapes, Level::root(root));
-        let (checked, problems) = inference.infer(program, source);
+        let (checked, problems) = shapes::infer(program, source);
         if !problems.conflicts.is_empty() || !problems.unknown.is_empty() || checked.exports != exports { break; }
         let mut builder = Builder::default();
         let Ok(plan) = build_scope(&mut builder, &program.root, &checked, None, Level::root(root)) else { break };
@@ -882,7 +877,7 @@ pub(super) fn pushdown_timed(
         }
         let live = builder.graph.closure();
         let masked = rewrite_scope(&mut program.root, &plan, &live);
-        let (checked, problems) = inference.infer(program, source);
+        let (checked, problems) = shapes::infer(program, source);
         if !problems.conflicts.is_empty() || !problems.unknown.is_empty() || checked.exports != exports { break; }
         changed += fused + masked;
         if fused + masked == 0 { return Ok(changed); }
@@ -900,9 +895,9 @@ mod tests {
 
     #[test]
     fn masking_and_reduce_fusion_reach_a_fixed_point() {
-        let text = r#"let rows = input 0 : (int, int);
+        let text = r#"input 0 as rows : (int, int);
             let dead = rows | map((k,v) -> ((k,v),v)) | distinct;
-            output "out" = rows;"#;
+            output out = rows;"#;
         let mut program = lower::lower_tree(parse::pipe::parse(text));
         let exports = shapes::infer(&program, &|_| None).0.exports;
         assert!(pushdown(&mut program, &|_| None).unwrap() > 0);
@@ -914,10 +909,10 @@ mod tests {
 
     #[test]
     fn declared_feedback_shapes_keep_their_fields() {
-        let text = r#"let rows = input 0 : (int, int);
+        let text = r#"input 0 as rows : (int, int);
             s: { var x : (int, int); set x = rows | map((k,v) -> (k,v)); }
             let dead = rows | map((k,v) -> (v,k));
-            output "out" = rows;"#;
+            output out = rows;"#;
         let mut program = lower::lower_tree(parse::pipe::parse(text));
         // The unrelated map can still be masked; violating the feedback declaration
         // would reject the whole candidate, including the unrelated field masks.
@@ -926,7 +921,7 @@ mod tests {
         assert!(problems.conflicts.is_empty() && problems.unknown.is_empty());
         let ItemShapes::Sub(child) = &shapes.items[0] else { panic!("expected child") };
         let shape = child.vars[0].as_ref().unwrap();
-        assert_eq!((&shape.key, &shape.val), (&Shape::Int, &Shape::Int));
+        assert_eq!(shape.row, Shape::Prod(vec![Shape::Int, Shape::Int]));
     }
 
     #[test]
@@ -965,29 +960,28 @@ mod tests {
 
     #[test]
     fn reduction_expressions_conservatively_keep_input_values() {
-        let source = "let x = input 0 : (int, (int, int)) | map((k, v) -> (k, v));\n";
-        let count = format!("{source}output \"out\" = x | count;\n");
-        let distinct = format!("{source}output \"out\" = x | distinct;\n");
-        let mut count = lower::lower_tree(parse::pipe::parse(&count));
-        let mut distinct = lower::lower_tree(parse::pipe::parse(&distinct));
-        // Count projects its values away as it is lowered, so the map's value goes unread.
-        assert_eq!(pushdown(&mut count, &|_| None).unwrap(), 2);
-        assert_eq!(pushdown(&mut distinct, &|_| None).unwrap(), 0);
+        let source = "input 0 as x_in : (int, (int, int)); let x = x_in | map((k, v) -> (k, v));\n";
+        // A reduce is handed its values, so they count as read. Dropping them first leaves them unread.
+        for (reduce, masks) in [("count", 0), ("distinct", 0), ("map((k, _) -> (k, ())) | reduce((_, vals) -> vals)", 2)] {
+            let text = format!("{source}output out = x | {reduce};\n");
+            let mut program = lower::lower_tree(parse::pipe::parse(&text));
+            assert_eq!(pushdown(&mut program, &|_| None).unwrap(), masks, "{reduce}");
+        }
     }
 
     #[test]
     fn an_unexported_inspect_still_reads_its_input() {
-        let text = "let x = input 0 : (int, (int, int)) | map((k, v) -> (k, v));
-                    let seen = x | inspect(seen);
-                    output \"out\" = x | count;";
+        let text = "input 0 as x_in : (int, (int, int)); let x = x_in | map((k, v) -> (k, v));
+                    let seen = x | inspect(\"seen\");
+                    output out = x | map((k, _) -> k) | count;";
         let mut program = lower::lower_tree(parse::pipe::parse(text));
         assert_eq!(pushdown(&mut program, &|_| None).unwrap(), 0);
     }
 
     #[test]
     fn count_keeps_its_grouping_key() {
-        let text = "let x = input 0 : ((int, int), ()) | map((k, v) -> (k, v));
-                    output \"out\" = x | count | map(((a, _), n) -> ((a), n));";
+        let text = "input 0 as x_in : ((int, int), ()); let x = x_in | map((k, v) -> (k, v));
+                    output out = x | map((k, _) -> k) | count | map(((a, _), n) -> ((a), n));";
         let mut program = lower::lower_tree(parse::pipe::parse(text));
         // Count still groups by both key fields. Its reader projects the key.
         assert_eq!(pushdown(&mut program, &|_| None).unwrap(), 0);
@@ -995,16 +989,15 @@ mod tests {
 
     #[test]
     fn inserted_projections_keep_statement_labels() {
-        let text = "let source = input 0 : ((int, int), ());
+        let text = "input 0 as source : ((int, int), ());
                     let left = source | map((row, ()) -> (row, ()));
-                    let merged = source + left;
-                    let counted = source | count;
-                    output \"merged\" = merged | map((row, ()) -> (row.0, ()));
-                    output \"counts\" = counted | map(((a, _), n) -> (a, n));";
+                    output merged = source + left | map((row, ()) -> (row.0, ()));
+                    let counted = source | map((k, _) -> k) | count;
+                    output counts = counted | map(((a, _), n) -> (a, n));";
         let mut program = lower::lower_tree(parse::pipe::parse(text));
         crate::passes::optimize(&mut program);
         assert_eq!(program.root.labels, [
-            "merged", "counted", "counted", "output merged", "output counts",
+            "merged", "merged", "counted", "counted", "counts",
         ]);
         assert!(pushdown(&mut program, &|_| None).unwrap() > 0);
         crate::passes::optimize(&mut program);
@@ -1012,18 +1005,16 @@ mod tests {
         // mask. It keeps the statement it serves; reduce keeps its grouping key.
         assert_eq!(program.root.labels.len(), program.root.items.len());
         assert_eq!(program.root.labels, [
-            "merged", "merged", "counted", "counted",
-            "output merged", "output counts",
+            "merged", "merged", "merged", "counted", "counted", "counts",
         ]);
     }
 
     #[test]
     fn distinct_projects_only_after_deduplicating_full_rows() {
         use crate::server::Server;
-        let text = "let x = input 0 : ((int, int), ())
-                    | map((row, ()) -> (row, ()));
-                    output \"out\" = x | distinct
-                    | map((row, ()) -> (row.0, ())) | count;";
+        let text = "input 0 as x_in : ((int, int), ()); let x = x_in | map((row, ()) -> (row, ()));
+                    output out = x | distinct
+                    | map((row, ()) -> row.0) | count;";
         let mut original = lower::lower_tree(parse::pipe::parse(text));
         crate::passes::optimize(&mut original);
         let mut projected = original.clone();
@@ -1046,12 +1037,12 @@ mod tests {
 
     #[test]
     fn concat_projects_both_arms_of_a_feedback_loop() {
-        let text = "let source = input 0 : ((int, int), ());
+        let text = "input 0 as source : ((int, int), ());
                     let initial = source | map((row, ()) -> ((row.0, row.1), ()));
                     toy: {
                         set state = (initial) + (state | filter((row, ()) -> 0));
                     }
-                    output \"out\" = toy::state | map((row, ()) -> ((row.0), ())) | count;";
+                    output out = toy::state | map((row, ()) -> (row.0)) | count;";
         let mut program = lower::lower_tree(parse::pipe::parse(text));
         crate::passes::optimize(&mut program);
         assert!(pushdown(&mut program, &|_| None).unwrap() >= 2);
@@ -1062,33 +1053,31 @@ mod tests {
 
     #[test]
     fn flatmap_reads_only_the_list_it_explodes() {
-        let text = "let x = input 0 : (int, (List(int), List(int)))
-                    | map((k, v) -> (k, v));
-                    output \"out\" = x | flatmap((k, v) -> (k, v.0) cap_list) | count;";
+        let text = "input 0 as x_in : (int, (List(int), List(int))); let x = x_in | map((k, v) -> (k, v));
+                    output out = x | flatmap((k, v) -> (k, v.0) cap_list) | map((k, _) -> (k, ())) | reduce((_, vals) -> vals);";
         let mut program = lower::lower_tree(parse::pipe::parse(text));
         assert_eq!(pushdown(&mut program, &|_| None).unwrap(), 1);
     }
 
     #[test]
     fn lift_does_not_read_an_unused_value() {
-        let text = "let x = input 0 : (int, (int, int))
-                    | map((k, v) -> (k, v));
-                    output \"out\" = x | lift | map((k, (v, time)) -> (k, time));";
+        let text = "input 0 as x_in : (int, (int, int)); let x = x_in | map((k, v) -> (k, v));
+                    output out = x | lift | map((k, (v, time)) -> (k, time));";
         let mut program = lower::lower_tree(parse::pipe::parse(text));
         assert_eq!(pushdown(&mut program, &|_| None).unwrap(), 2);
     }
 
     #[test]
     fn half_join_reads_keys_and_time_without_unused_payloads() {
-        let text = "let a = input 0 : ((int, int), ())
-                    | map(((k, x), ()) -> (k, x));
-                    let b = input 1 : ((int, int, int), ())
-                    | map(((k, y, z), ()) -> (k, (y, z)));
-                    output \"out\" = a | lift
-                    | half_join(b, 0, (k, ((x, yz), t)) -> (k, (x, t))) | count;";
+        let text = "input 0 as a_in : ((int, int), ()); let a = a_in | map(((k, x), ()) -> (k, x));
+                    input 1 as b_in : ((int, int, int), ());
+                    let b = b_in | map(((k, y, z), ()) -> (k, (y, z)));
+                    output out = a | lift
+                    | half_join(b, 0, (k, ((x, yz), t)) -> (k, (x, t)))
+                    | map((k, _) -> k) | count;";
         let mut program = lower::lower_tree(parse::pipe::parse(text));
         crate::passes::optimize(&mut program);
-        // Count needs neither the payload nor the joined data time in the output.
+        // The count's input needs neither the payload nor the joined data time in the output.
         assert_eq!(pushdown(&mut program, &|_| None).unwrap(), 5);
         assert_eq!(pushdown(&mut program, &|_| None).unwrap(), 0);
         let (_, check) = shapes::infer(&program, &|_| None);
@@ -1097,9 +1086,10 @@ mod tests {
 
     #[test]
     fn half_join_with_unit_payload_reaches_a_fixed_point() {
-        let text = r#"let rows = input 0 : (int, ());
-            output "out" = rows | lift
-                | half_join(rows, 0, (k, (_, t)) -> (k, ((), t))) | count;"#;
+        let text = r#"input 0 as rows : (int, ());
+            output out = rows | lift
+                | half_join(rows, 0, (k, (_, t)) -> (k, ((), t)))
+                | map((k, _) -> k) | count;"#;
         let mut program = lower::lower_tree(parse::pipe::parse(text));
         crate::passes::optimize(&mut program);
         // The unread time can be masked on the first pass. The unit payload must
@@ -1113,12 +1103,12 @@ mod tests {
     #[test]
     fn masked_half_join_matches_the_original_rows() {
         use crate::server::Server;
-        let text = "let a = input 0 : ((int, int), ())
-                    | map(((k, x), ()) -> (k, x));
-                    let b = input 1 : ((int, int, int), ())
-                    | map(((k, y, z), ()) -> (k, (y, z)));
-                    output \"out\" = a | lift
-                    | half_join(b, 0, (k, ((x, yz), t)) -> (k, (x, t))) | count;";
+        let text = "input 0 as a_in : ((int, int), ()); let a = a_in | map(((k, x), ()) -> (k, x));
+                    input 1 as b_in : ((int, int, int), ());
+                    let b = b_in | map(((k, y, z), ()) -> (k, (y, z)));
+                    output out = a | lift
+                    | half_join(b, 0, (k, ((x, yz), t)) -> (k, (x, t)))
+                    | map((k, _) -> k) | count;";
         let mut original = lower::lower_tree(parse::pipe::parse(text));
         crate::passes::optimize(&mut original);
         let mut projected = original.clone();

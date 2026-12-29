@@ -110,8 +110,11 @@
 -- A join multiplies the weights of matching rows. If West occurs twice
 -- on each side, the first rule produces four copies of the answer.
 --
--- A count sums weights for a key. The distinct rule keeps one copy
--- of each whole row whose weight is nonzero. Many rules here subtract
+-- A count sums the weights of equal rows and gives row -> total. To count
+-- per key, a rule first drops the value. To add up a quantity, scale takes
+-- (key, n) to n copies of key, and count then gives key -> sum. Copies that
+-- cancel leave no row, so a total of zero is absent. The distinct rule keeps
+-- one copy of each whole row whose weight is nonzero. Many rules here subtract
 -- matching rows. To remove one order, the subtraction must remove exactly
 -- one copy, however many reasons we found to remove it.
 --

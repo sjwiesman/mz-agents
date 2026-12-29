@@ -6,19 +6,19 @@ use crate::shapes::{self, ScopeShapes};
 use corgi::Shape;
 
 pub(super) type Functions = HashMap<String, Template>;
-type Reducers = HashMap<Vec<String>, Vec<(usize, crate::reducers::ByShape)>>;
 
 pub(super) struct Template {
     pub(super) root: st::Scope,
     params: Vec<String>,
-    reducers: Reducers,
 }
 
+/// What the shapes of a lowered body must satisfy. The tree does not record these.
 #[derive(Default)]
 pub(super) struct Pending {
-    pub(super) by_shape: Reducers,
     pub(super) path: Vec<usize>,
     calls: Vec<(Vec<usize>, String, String)>,
+    /// Each declared `let`: the path of its scope, its name, its value and its shape.
+    pub(super) lets: Vec<(Vec<usize>, String, st::Ref, Shape)>,
 }
 
 pub(super) fn definitions(stmts: &mut Vec<Stmt>, width: usize) -> Result<Functions, String> {
@@ -28,8 +28,8 @@ pub(super) fn definitions(stmts: &mut Vec<Stmt>, width: usize) -> Result<Functio
     }
     let mut pending = std::collections::BTreeMap::new();
     for stmt in std::mem::take(stmts) {
-        if let Stmt::Func { name, params, inputs, body } = stmt {
-            if pending.insert(name.clone(), (params, inputs, body)).is_some() {
+        if let Stmt::Func { name, params, body } = stmt {
+            if pending.insert(name.clone(), (params, body)).is_some() {
                 return Err(format!("duplicate function `{name}`"));
             }
         } else {
@@ -50,7 +50,7 @@ pub(super) fn definitions(stmts: &mut Vec<Stmt>, width: usize) -> Result<Functio
         }
     }
     let mut deps = std::collections::BTreeMap::new();
-    for (name, (_, _, body)) in &pending {
+    for (name, (_, body)) in &pending {
         let mut calls = BTreeSet::new();
         callees(body, &mut calls);
         if let Some(f) = calls.iter().find(|f| !pending.contains_key(*f)) {
@@ -62,14 +62,8 @@ pub(super) fn definitions(stmts: &mut Vec<Stmt>, width: usize) -> Result<Functio
         let Some(name) = pending.keys().find(|n| deps[*n].iter().all(|f| funcs.contains_key(f))).cloned() else {
             return Err(format!("recursive function calls involving {:?}: use a loop with set", pending.keys()));
         };
-        let (params, inputs, mut body) = pending.remove(&name).unwrap();
-        let mut args = Vec::new();
-        for (label, (key, val)) in inputs {
-            let input = Expr::Input(st::InputId::Name(label.clone()));
-            args.push(Stmt::Let(label, Expr::TypedSource(Box::new(input), key, val)));
-        }
-        args.append(&mut body);
-        let (mut program, work) = lower_body(args, &funcs, width);
+        let (params, body) = pending.remove(&name).unwrap();
+        let (mut program, work) = lower_body(body, &funcs, width);
         program.root.name = name.clone();
         let root = &mut program.root;
         if root.exports.is_empty() {
@@ -80,12 +74,12 @@ pub(super) fn definitions(stmts: &mut Vec<Stmt>, width: usize) -> Result<Functio
         }
         prepare_body(root, &name)?;
         let (inferred, problems) = shapes::infer(&program, &|_| None);
-        work.check_calls(&funcs, &inferred, &params).map_err(|e| format!("function `{name}`: {e}"))?;
+        work.check(&funcs, &inferred, &problems, &params).map_err(|e| format!("function `{name}`: {e}"))?;
         if let Some(issue) = problems.conflicts.first().or(problems.unknown.first()) {
             let issue = issue.strip_prefix("root: ").unwrap_or(issue);
             return Err(format!("function `{name}`: {}", name_shapes(issue, &params)));
         }
-        let template = Template { root: program.root, params, reducers: work.by_shape };
+        let template = Template { root: program.root, params };
         template.check_inputs(&format!("function `{name}`"), &inferred, &template.params)?;
         funcs.insert(name, template);
     }
@@ -109,7 +103,7 @@ fn name_shapes(text: &str, params: &[String]) -> String {
 
 fn prepare_body(scope: &mut st::Scope, name: &str) -> Result<(), String> {
     for var in &scope.vars {
-        if var.shape.as_ref().is_some_and(|(k, v)| !k.is_concrete() || !v.is_concrete()) {
+        if var.shape.as_ref().is_some_and(|row| !row.is_concrete()) {
             return Err(format!("function `{name}`: omit the generic type annotation on variable `{}`", var.name));
         }
     }
@@ -182,9 +176,6 @@ impl Template {
                 child.exports.push(export);
             }
         }
-        for (suffix, sites) in &self.reducers {
-            work.by_shape.insert([path, suffix].concat(), sites.clone());
-        }
         let mut indices = work.path.clone();
         indices.push(parent.items.len());
         work.calls.push((indices, path.join("::"), func.clone()));
@@ -198,10 +189,10 @@ impl Template {
         for (port, shape) in self.root.imports.iter().zip(&shapes.imports) {
             let here = format!("{at}, input `{}`", port.name);
             let actual = shape.as_ref().ok_or_else(|| format!("{here}: cannot infer the argument shape"))?;
-            let (k, v) = port.shape.as_ref().unwrap();
-            for (expected, got) in [(k, &actual.key), (v, &actual.val)] {
-                match_shape(expected, got, &self.params, caller, &mut bindings).map_err(|e| format!("{here}: {e}"))?;
-            }
+            let expected = port.shape.as_ref().unwrap();
+            match_shape(expected, &actual.row, &self.params, caller, &mut bindings).map_err(|e| format!("{here}: {e}"))?;
+            // The definition was checked with `int` diffs, and an input cannot declare others.
+            if actual.diff != Shape::Int { return Err(format!("{here}: expected diff {}, got {}", Shape::Int, actual.diff)); }
         }
         if let Some(i) = bindings.iter().position(Option::is_none) {
             return Err(format!("{at}: parameter `{}` does not occur in any input", self.params[i]));
@@ -248,7 +239,18 @@ fn match_shape<'a>(
 }
 
 impl Pending {
-    pub(super) fn check_calls(&self, funcs: &Functions, shapes: &ScopeShapes, caller: &[String]) -> Result<(), String> {
+    pub(super) fn is_empty(&self) -> bool { self.calls.is_empty() && self.lets.is_empty() }
+
+    pub(super) fn check(&self, funcs: &Functions, shapes: &ScopeShapes, problems: &shapes::Problems, caller: &[String]) -> Result<(), String> {
+        for (path, name, value, declared) in &self.lets {
+            match shapes.at(path).of(value) {
+                Some(actual) if actual.row != *declared => return Err(format!("`{name}` is declared {} but is {}",
+                    name_shapes(&declared.to_string(), caller), name_shapes(&actual.row.to_string(), caller))),
+                // Later checks report conflicts, but a load may yet settle what is only unknown.
+                None if problems.conflicts.is_empty() => return Err(format!("cannot check the shape of `{name}`: {}", problems.unknown.join("; "))),
+                _ => {}
+            }
+        }
         for (path, name, func) in &self.calls {
             funcs[func].check_inputs(&format!("call `{name}` to `{func}`"), shapes.at(path), caller)?;
         }
@@ -256,8 +258,8 @@ impl Pending {
     }
 }
 
-// The IR uses positional references. Give private scopes unambiguous names
-// for the printed plan once reducer lowering has finished using their paths.
+// The IR uses positional references, so scope names matter only in print.
+// Give private scopes unambiguous names for the printed plan.
 pub(super) fn avoid_shadowing(scope: &mut st::Scope, visible: &mut HashSet<String>) {
     let mut used: HashSet<_> = scope
         .names

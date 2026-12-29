@@ -1,8 +1,8 @@
 -- AoC 2023 day 15 part 2: lens boxes. A label survives iff its last op is
 -- '='; slot = rank of first-op-after-last-delete among box mates.
 -- input 0: (r, l1, l2, opchar, digitcode|0); '='=61
-let ops = input 0 : ((int, int, int, int, int), ())
-    | map(((r, l1, l2, op, d), ()) -> (r, (l1, l2, ((op, 61) eq, (d, 48) sub, 0) select)));
+input 0 as ops_in : ((int, int, int, int, int), ());
+let ops = ops_in | map(((r, l1, l2, op, d), ()) -> (r, (l1, l2, ((op, 61) eq, (d, 48) sub, 0) select)));
 
 let ktab = ops | map(_ -> ((), ())) | distinct
     | flatmap(_ -> (0, 34) range map (k -> ((), k)));
@@ -31,8 +31,8 @@ let hh = t2 | join(ktab, (_, ((l1, l2, f, t), k)) -> ((l1, l2), (f, (t, (256, k)
 
 let boxed = hh | join(first, (_, ((f, bx), m)) -> (bx, (m, f)));  -- (box, (minr, focal))
 let rank = boxed | join(boxed, (bx, ((m, f), (m2, _))) -> ((bx, m, f), m2))
-    | filter(((_, m, _), m2) -> (m2, m) le) | map((x, _) -> (x, ())) | count;      -- ((box, minr, focal), slot)
+    | filter(((_, m, _), m2) -> (m2, m) le) | map((x, _) -> x) | count;      -- ((box, minr, focal), slot)
 
-output "result" = rank | map(((bx, _, f), n) -> ((), (((1, bx) add, n) mul, f) mul))
+output result = rank | map(((bx, _, f), n) -> ((), (((1, bx) add, n) mul, f) mul))
     | collect | map((_, ps) -> ((), ps fold_add))
-    | arrange | inspect(part2);
+    | arrange | inspect("part2");

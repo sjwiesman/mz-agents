@@ -2,23 +2,24 @@
 +++ optimized
 @@ -2,7 +2,6 @@
  -- Imported histories advance to G = [0].
- let request = input 0 : ((int, int, int), ());
- let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
--let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
- let friend = input "friend" : (int, (int, int)); -- Reuse the bound trace's index.
- let forum = input "forum" : (int, (List(int), int, int)); -- Reuse the bound trace's index.
- let member = input "member_by_person" : (int, (int, int)); -- Reuse the bound trace's index.
-@@ -17,30 +16,26 @@
+ input 0 as request : ((int, int, int), ());
+ input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
+-input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
+ input friend : (int, (int, int)); -- Reuse the bound trace's index.
+ input forum : (int, (List(int), int, int)); -- Reuse the bound trace's index.
+ input member_by_person as member : (int, (int, int)); -- Reuse the bound trace's index.
+@@ -17,40 +16,31 @@
  let hop1_idx3 = hop1 | arrange;
  let hop2 = hop1_idx3 | join(friend, (_, (req, (g, _))) -> (g, req));
  let circle_rows = hop1 + hop2;
 -let circle_filter = circle_rows | filter((node, (_, who, _)) -> (node, who) ne);
--let circle_map = circle_filter | map((node, (rid, _, date)) -> ((node, rid, date), ()));
--let circle_idx = circle_map | arrange;
-+let circle_rows2 = circle_rows | filter((node, (_, who, _)) -> (node, who) ne) | map((node, (rid, _, date)) -> ((node, rid, date), ()));
+-let circle_map = circle_filter | map((node, (rid, _, date)) -> (node, (rid, date)));
+-let circle_map2 = circle_map | map(x -> (x, ()));
+-let circle_idx = circle_map2 | arrange;
++let circle_rows2 = circle_rows | filter((node, (_, who, _)) -> (node, who) ne) | map((a, (b, _, c)) -> ((a, (b, c)), ()));
 +let circle_idx = circle_rows2 | arrange;
- let circle_reduce = circle_idx | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
- let circle = circle_reduce | map(((node, rid, date), ()) -> (node, (rid, date)));
+ let circle_reduce = circle_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
+ let circle = circle_reduce | map((x, ()) -> x);
  let circle_idx2 = circle | arrange;
  let after_join = circle_idx2 | join(member, (node, ((rid, date), (f, since))) -> ((node, f), (rid, date, since)));
 -let after_filter = after_join | filter((_, (_, date, since)) -> (since, date) gt);
@@ -26,9 +27,12 @@
 +let after = after_join | filter((_, (_, date, since)) -> (since, date) gt) | map((key, (rid, _, _)) -> (key, rid));
  let after_idx = after | arrange;
  let busy_join = after_idx | join(posted, ((_, f), (rid, n)) -> ((rid, f), n));
- let busy_rows = busy_join | join_function((key, n) -> ((key, ()), (0), n) enlist);
- let busy_idx = busy_rows | arrange;
- let busy = busy_idx | reduce((_, vals) -> let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter);
+-let busy_rows = busy_join | scale;
+-let busy_map = busy_rows | map(x -> (x, ()));
+-let busy_idx = busy_map | arrange;
++let busy_rows = busy_join | scale | map(x -> (x, ()));
++let busy_idx = busy_rows | arrange;
+ let busy = busy_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
 -let circle_idx3 = circle | arrange;
 -let timed = circle_idx3 | join(first, (node, ((rid, date), since)) -> (node, (rid, date, since)));
 +let timed = circle_idx2 | join(first, (node, ((rid, date), since)) -> (node, (rid, date, since)));
@@ -46,4 +50,15 @@
 +let slow_idx2 = slow_map | arrange;
  let slow = slow_idx | join(slow_idx2, ((_, rid), ((), f)) -> ((rid, f), ()));
  let idle_rows = fast + slow;
- let idle_idx = idle_rows | arrange;
+-let idle_map = idle_rows | map(x -> (x, ()));
+-let idle_idx = idle_map | arrange;
+-let idle_reduce = idle_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
+-let idle = idle_reduce | map((x, ()) -> x);
+-let idle_idx2 = idle | arrange;
+-let quiet_join = idle_idx2 | join(busy, (key, ((), _)) -> (key, ()));
++let idle_idx = idle_rows | arrange;
++let idle = idle_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
++let quiet_join = idle | join(busy, (key, ((), _)) -> (key, ()));
+ let quiet_neg = quiet_join | negate;
+ let quiet_rows = idle + quiet_neg;
+ let quiet = quiet_rows | map((key, ()) -> (key, 0));

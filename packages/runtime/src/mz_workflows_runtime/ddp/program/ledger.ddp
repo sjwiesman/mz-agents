@@ -21,8 +21,8 @@
 -- unique and its source ready. Otherwise nobody knows the value and every
 -- request that needs it waits. A sampled count is a fact too. The count of
 -- drives/West has the name @drives/West.
-let facts_in = input "facts" : (RowKey, (Text, int));
-let constants = input "constants" : (Text, int);
+input facts as facts_in : (RowKey, (Text, int));
+input constants : (Text, int);
 let authoritative = ready | map((s, (k, _)) -> ((s, k), ()));
 let facts = constants + (sampled | map((a, n) -> (("@", a) append, n))) + (facts_in | join(authoritative, (_, (row, _)) -> row));
 
@@ -97,7 +97,7 @@ var timed : ((Text, Text), (int, Millis));
 let timed_all = timed + (landed | filter((_, (_, end)) -> (end, 0) gt));
 let timed_open = timed_all - (timed_all | delay((_, (_, end)) -> (end)));
 let booked_open = booked + reconcile
-    + (landed | filter((_, (_, end)) -> (end, 0) eq) | map((k, (n, _)) -> (k, n))) | sum;
+    + (landed | filter((_, (_, end)) -> (end, 0) eq) | map((k, (n, _)) -> (k, n))) | scale | count;
 
 --   prices     facts that can value a unit
 --   lasting    account -> balance if every hold and window were over
@@ -110,17 +110,17 @@ let booked_open = booked + reconcile
 -- rule that only tests a fact still sees a negative one.
 -- Allocations can last for months, so lasting includes them. The products are
 -- capped as in functions/rules.ddp, so units whose price soars leave no room.
-let units_open = booked_open + (timed_open | map((k, (n, _)) -> (k, n))) | sum | map(((a, rate), n) -> (rate, (a, n)));
+let units_open = booked_open + (timed_open | map((k, (n, _)) -> (k, n))) | scale | count | map(((a, rate), n) -> (rate, (a, n)));
 let prices = facts | filter((_, v) -> (v, 0) ge);
 let value_open = units_open | join(prices, (_, ((a, n), v)) ->
     let room = (2000000000000000, (v, 1) max) div in
-    (a, (((n, room neg) max, room) min, v) mul)) | sum;
+    (a, (((n, room neg) max, room) min, v) mul)) | scale | count;
 let lasting = booked_open | map(((a, rate), n) -> (rate, (a, n)))
     | join(prices, (_, ((a, n), v)) ->
         let room = (2000000000000000, (v, 1) max) div in
-        (a, (((n, room neg) max, room) min, v) mul)) | sum;
+        (a, (((n, room neg) max, room) min, v) mul)) | scale | count;
 let opening = (value_open | map((a, n) -> ((a, 0), n))) + (value_open | map((a, n) -> ((a, 1), n)))
-    + (open_amounts | map((_, (a, n)) -> ((a, (n, 0) lt), n))) | sum;
+    + (open_amounts | map((_, (a, n)) -> ((a, (n, 0) lt), n))) | scale | count;
 
 -- 4. Who goes ahead?
 --
@@ -147,9 +147,9 @@ let rules_now = decision_rules + resize_rules + call_rules;
 let terms = call read_rules { asked = rules_now, facts = facts };
 let ruling = call decide {
     asks = places, blocked = terms::blocked, facts = facts,
-    balances = opening + (given_back | map((a, n) -> ((a, 0), n))) + (given_back | map((a, n) -> ((a, 1), n))) | sum,
+    balances = opening + (given_back | map((a, n) -> ((a, 0), n))) + (given_back | map((a, n) -> ((a, 1), n))) | scale | count,
     fact_terms = terms::fact_terms, account_terms = terms::account_terms, moves = terms::moves,
-    reservers = bids_due + allocations_due + calls_due, lasting = lasting + given_back | sum,
+    reservers = bids_due + allocations_due + calls_due, lasting = lasting + given_back | scale | count,
     claims = claims(k, b) * possible(b, _) |- (k, b inject Proposed),
     absence = absence(k, b) * possible(b, _) |- (k, b inject Proposed),
     contests = allocation_offers | map((k : Applicant, offer : Offer) ->
@@ -169,7 +169,7 @@ let ruling = call decide {
 let stamped_posts = decision_posts | map((k, v) -> ((), (k, v)))
     | join(decision_time, (_, ((k, (n, lasts)), t)) -> (k, (n, ((lasts, 0) gt, (t, lasts) add, 0) select)));
 let booked_close = booked_open + allocation_changes
-    + (stamped_posts | filter((_, (_, end)) -> (end, 0) eq) | map((k, (n, _)) -> (k, n))) | sum;
+    + (stamped_posts | filter((_, (_, end)) -> (end, 0) eq) | map((k, (n, _)) -> (k, n))) | scale | count;
 let timed_close = timed_open + (stamped_posts | filter((_, (_, end)) -> (end, 0) gt));
 let amounts_close = open_amounts + decision_holds + call_holds;
 set booked = booked_close;
@@ -190,17 +190,17 @@ set later = open_later + decision_endings + call_endings;
 --   seats/43     100      .       .      .     nobody has asked yet
 --   strikes/A     .       .       2      .     a counter has no limit
 --   euros/B       50     -1       .      .     bridge.sql hides the pool
-let pools = input "pools" : (Text, (Text, Text, Text));
+input pools : (Text, (Text, Text, Text));
 let from_views = ready
     | join(pools, (_, ((k, _), (measure, account, field))) -> ((field, k) append, (measure, (account, k) append)))
     | join(facts, (_, (key, n)) -> (key, n));
-let units_close = booked_close + (timed_close | map((k, (n, _)) -> (k, n))) | sum
+let units_close = booked_close + (timed_close | map((k, (n, _)) -> (k, n))) | scale | count
     | map(((a, rate), n) -> (rate, (a, n)));
-let held_close = amounts_close | map((_, (a, n)) -> (a, n)) | filter((_, n) -> (n, 0) gt) | sum;
+let held_close = amounts_close | map((_, (a, n)) -> (a, n)) | filter((_, n) -> (n, 0) gt) | scale | count;
 let used_close = held_close + (units_close | join(prices, (_, ((a, n), v)) ->
     let room = (2000000000000000, (v, 1) max) div in
-    (a, (((n, room neg) max, room) min, v) mul))) | sum;
-output "balances" = from_views + (sampled | map((a, n) -> (("limit", a), n))) + (used_close | map((a, n) -> (("used", a), n)))
+    (a, (((n, room neg) max, room) min, v) mul))) | scale | count;
+output balances = from_views + (sampled | map((a, n) -> (("limit", a), n))) + (used_close | map((a, n) -> (("used", a), n)))
     + (held_close | map((a, n) -> (("held", a), n)));
 
 -- Place in the program

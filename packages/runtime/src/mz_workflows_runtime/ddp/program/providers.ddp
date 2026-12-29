@@ -123,7 +123,7 @@ let requested = complete_requests + (unambiguous | map((o, (r, req)) -> (r, (o, 
 -- does a successful permanent operation. An active hold needs a comparison
 -- with its owner and target below. unclaimed is the remainder for which
 -- we might start from scratch.
-let final_refusals = failures | filter((_, r : Record) -> (r.request.kind, () inject Commit) eq)
+let final_refusals = refused_records | filter((_, r : Record) -> (r.request.kind, () inject Commit) eq)
     | map((r, _) -> (r, ())) | distinct;
 
 -- final_refusals drops the target to suppress further attempts on this
@@ -293,7 +293,7 @@ let undo = removed | map(((owner, r), (Request { name, key, target, .. }, prior,
 -- show for itself. failures.ddp says for how long.
 let candidates_for_service = create + replace_hold + promote + undo;
 let proposals_for_service = candidates_for_service(r, offer) * !open_doubts(r, _) * !resting_calls(r, _) |- (r, offer);
-let failure_keys = failures | map((r, record : Record) ->
+let failure_keys = refused_records | map((r, record : Record) ->
     ((r, record.owner, record.request.kind, record.request.target), record.outcome));
 let denied = failure_keys | map((key, _) -> (key, ())) | distinct;
 let unfit = failure_keys(key, Unfit(_)) |- (key, ()) | distinct;
@@ -332,7 +332,7 @@ let refused_holds = indexed(key, offer) * unfit(key, _) |- (key, offer)
 -- refused holds stay in the running without a new decision from the workflow.
 -- Each owner has one offer for a resource, because its rules are looked up by
 -- applicant.
-let local_names = input "local_names" : (Text, ());
+input local_names : (Text, ());
 let first_calls_due = open_offers(name, v) * !local_names(name, _) |- (name, v) | map((_, row) -> row);
 let call_backorders = refused_holds(name, v) * !local_names(name, _) |- (name, v) | map((_, row) -> row);
 let options = first_calls_due + call_backorders | min;

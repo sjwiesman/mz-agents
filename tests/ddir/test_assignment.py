@@ -45,7 +45,7 @@ from tests.simulation.line import places
 def test_parallel_assignment():
     async def check():
         async with server(PROGRAM, INPUTS) as db:
-            assignments = await db.tail("assigned")
+            assignments = await db.tail("assigned_now")
             rng = Random(2)
             slots = set(range(4))
             owners = [("quote", str(i)) for i in range(16)]
@@ -205,7 +205,7 @@ def test_workers_that_come_and_go_in_one_cut():
         ]
         for before, after, expected in cases:
             async with server(PROGRAM, INPUTS) as db:
-                assignments = await db.tail("assigned")
+                assignments = await db.tail("assigned_now")
                 await db.advance(before, 1)
                 await db.advance(after, 5)
                 started: list[Any] = [(u.key, u.value) for u in assignments.drain(5) if u.diff > 0]
@@ -221,7 +221,7 @@ def test_late_connections():
         # One worker stays busy while the rest of the pool connects.
         # Every free slot must get work in the very next cut.
         async with server(PROGRAM, INPUTS) as db:
-            assignments = await db.tail("assigned")
+            assignments = await db.tail("assigned_now")
             rows = [("bindings", Update("orders", ("quote", "@quote"))), ("slots", Update(40, 40))]
             rows.extend(("rows", Update(("orders", f"{i:02}"), str(i))) for i in range(41))
             await db.advance(rows)
@@ -264,7 +264,7 @@ def test_oldest_first(crowded):
         # Whether a job ran alone, and whether one had to wait for an empty process.
         reached = Counter[str]()
         async with server(text, INPUTS, threads) as db:
-            assignments = await db.tail("assigned")
+            assignments = await db.tail("assigned_now")
             changes = [("bindings", Update("orders", ("quote", "@quote")))]
             for step in range(60):
                 for slot, (start, _) in list(held.items()):
@@ -352,9 +352,9 @@ def test_service_wins_age_tie():
                 ]
             )
             service = ("", "stock")
-            assert await db.peek("assigned", 1) == [Update((1, 1), (service, service))]
+            assert await db.peek("assigned_now", 1) == [Update((1, 1), (service, service))]
             await db.advance([*pulse("done", (1, 1), (), 2)])
-            assert await db.peek("assigned", 2) == [Update((1, 2), (("quote", "A"), ("quote", "7")))]
+            assert await db.peek("assigned_now", 2) == [Update((1, 2), (("quote", "A"), ("quote", "7")))]
 
     asyncio.run(check())
 
@@ -404,7 +404,7 @@ def test_transfer_after_replacement():
                 assert isinstance(row.value, tuple) and row.value[0] == op
             await db.advance([], 13)
             service = ("", "stock")
-            assert await db.peek("assigned", 13) == [Update((1, 13), (service, service))]
+            assert await db.peek("assigned_now", 13) == [Update((1, 13), (service, service))]
             await db.advance(pulse("authorize", (1, 13), "copy", 14), 14)
             assert not await db.peek("delivery", 14)
             await db.advance(pulse("done", (1, 13), (), 15), 15)
@@ -431,8 +431,8 @@ def test_reserved_usage(usage, charged):
 
         policy = call_policy([limits["fixed"].take("A", 5), limits["metered"].take("A", 5, estimate=True)])
         spent = (
-            '\noutput "spent" = (opening | filter(((_, side), _) -> (side, 0) eq) | map(((a, _), n) -> (a, n)))'
-            "\n    + (call_holds | map((_, v) -> v)) | sum;"
+            "\noutput spent = (opening | filter(((_, side), _) -> (side, 0) eq) | map(((a, _), n) -> (a, n)))"
+            "\n    + (call_holds | map((_, v) -> v)) | scale | count;"
         )
         async with server(PROGRAM + spent, INPUTS) as db:
             q = Question("quote", "")
@@ -504,6 +504,6 @@ def test_exact_saga_acquisition():
                     changes.extend(pulse("done", (1, 3), (), t))
                 await db.advance(changes)
                 service = ("", "refund")
-                assert await db.peek("assigned", t) == ([Update((1, t), (service, service))] if t == 7 else [])
+                assert await db.peek("assigned_now", t) == ([Update((1, t), (service, service))] if t == 7 else [])
 
     asyncio.run(run())

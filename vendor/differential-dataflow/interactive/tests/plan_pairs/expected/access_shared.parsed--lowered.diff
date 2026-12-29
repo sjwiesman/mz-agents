@@ -4,9 +4,9 @@
  enum Access = Owner | Edit | View;
  enum Member = User int | Group int;
 +-- Time lanes: epoch.
- let grants = input 0 : (int, (Member, Access));
- let groups = input 1 : (int, Member);
- let blocks = input 2 : (int, Member);
+ input 0 as grants : (int, (Member, Access));
+ input 1 as groups : (int, Member);
+ input 2 as blocks : (int, Member);
 -let members = groups | map((grp, who) -> (grp inject Member::Group, who)) | arrange;
 +let members_map = groups | map((grp, who) -> (grp inject Member::Group, who));
 +let members = members_map | arrange;
@@ -17,17 +17,17 @@
 +    let beyond = barred_idx | join(::members, (_grp, (doc, who)) -> (who, doc));
 +    let barred_map = ::blocks | map((doc, who) -> (who, doc));
 +    let barred_rows = barred_map + beyond;
-+    let barred_map2 = barred_rows | map((k, v) -> ((k, v), ()));
++    let barred_map2 = barred_rows | map(x -> (x, ()));
 +    let barred_idx2 = barred_map2 | arrange;
-+    let barred_reduce = barred_idx2 | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
-+    let barred_map3 = barred_reduce | map((kv, ()) -> kv);
++    let barred_reduce = barred_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
++    let barred_map3 = barred_reduce | map((x, ()) -> x);
 +    set barred = barred_map3;
 +};
  let barred = barring::barred | map((who, doc) -> ((who, doc), ()));
 -let barring = loop {
 -    var barred : (Member, int);
 -    let beyond = barred | join(members, (_grp, (doc, who)) -> (who, doc));
--    set barred = (blocks | map((doc, who) -> (who, doc))) + beyond | map((k, v) -> ((k, v), ())) | reduce((_, vals) -> vals map (((), _) -> ((), 1))) | map((kv, ()) -> kv);
+-    set barred = (blocks | map((doc, who) -> (who, doc))) + beyond | distinct;
 +let sharing = loop {
 +    -- Loop depth 1. The new coordinate starts at zero.
 +    var allowed : ((Member, int), Access);
@@ -46,7 +46,7 @@
 +    set allowed = allowed_reduce;
  };
 +-- Renderer: build an export arrangement.
- output "access" = sharing::allowed;
+ output access = sharing::allowed;
 -let sharing = loop {
 -    var allowed : ((Member, int), Access);
 -    set allowed = offered + (offered | join(barred, (pair, (acc, ())) -> (pair, acc)) | negate) | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);

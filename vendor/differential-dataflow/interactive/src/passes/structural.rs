@@ -1,7 +1,8 @@
 //! Structural rewrites and item compaction within each scope.
 
-use crate::ir::Reducer;
+use crate::ir::{Lambda, LinearOp, Reducer};
 use crate::scope_ir::{Item, Node, Ref, Scope, Source};
+use crate::shapes::{ItemShapes, ScopeShapes};
 
 /// Intern identical imports, as lowering does for repeated parent references. Names
 /// are provenance; the source edge and declared shape determine the imported value.
@@ -32,9 +33,7 @@ pub(super) fn merge_imports(scope: &mut Scope) -> usize {
 /// - deduplicate structurally identical operators and child scopes;
 /// - fuse a `Linear` into its `Linear` input when it is that input's only
 ///   consumer. Deduplication comes first so fusion cannot hide shared prefixes;
-/// - flatten a `Concat` into its only consumer when that consumer is also a `Concat`;
-/// - collapse a fragment test's key set whose input is a `distinct` of unit
-///   values, which is already that set.
+/// - flatten a `Concat` into its only consumer when that consumer is also a `Concat`.
 ///
 /// All are *within-scope*: a scope boundary is a semantic barrier,
 /// so nothing merges or moves across one.
@@ -51,8 +50,7 @@ pub(super) fn optimize_scope(scope: &mut Scope, path: &str, observe: &mut super:
     loop {
         let changed = collapse_arranges(scope, &mut dead, &mut note)
             | dedup(scope, &mut dead, &mut note)
-            | fuse(scope, &mut dead, &mut note)
-            | collapse_key_sets(scope, &mut dead, &mut note);
+            | fuse(scope, &mut dead, &mut note);
         if !changed { break; }
     }
     compact(scope, &dead);
@@ -110,29 +108,121 @@ fn collapse_arranges(scope: &mut Scope, dead: &mut [bool], note: &mut dyn FnMut(
     changed
 }
 
-/// A fragment test's key set over a `distinct` is redundant. `distinct` lowers to
-/// `reducers::unit_distinct`, whose input has unit values (a valued `distinct` first keys by the
-/// whole record), so it holds each key once, as `()` with diff 1: exactly the set the test builds.
-/// The test's value pattern is `_` or, naming the unit value, `()`.
-fn collapse_key_sets(scope: &mut Scope, dead: &mut [bool], note: &mut dyn FnMut(&Scope, &'static str, usize, usize)) -> bool {
-    let key_sets = [crate::reducers::key_set("_"), crate::reducers::key_set("()")];
-    let distinct = crate::reducers::unit_distinct();
-    let mut changed = false;
-    let mut remap: Vec<_> = (0..scope.items.len()).collect();
-    for i in 0..scope.items.len() {
-        if dead[i] { continue; }
-        let Item::Op(Node::Reduce { input: Ref::Local(j), reducer: Reducer::Expr(set), limit: Some(1) }) = &scope.items[i] else { continue };
-        let j = remap[*j];
-        let is_distinct = matches!(&scope.items[j], Item::Op(Node::Reduce { reducer: Reducer::Expr(d), limit: None, .. }) if *d == distinct);
-        if !dead[j] && key_sets.contains(set) && is_distinct {
-            note(scope, "removed key set of a distinct", i, j);
-            remap[i] = j;
-            dead[i] = true;
-            changed = true;
-        }
+/// A fragment test's key set is redundant when it reads a `distinct` of unit values. That
+/// `distinct` holds each key once, as `()` with diff 1, exactly the set the test builds. Over
+/// other values a key can have several rows, and the set stays.
+pub(super) struct KeySets { sets: [Lambda; 2], distinct: Lambda }
+
+impl KeySets {
+    /// The patterns to collapse, if any scope has a candidate. Only then are shapes needed.
+    pub(super) fn find(scope: &Scope) -> Option<Self> {
+        let this = KeySets {
+            // The test's value pattern is `_` or, naming the unit value, `()`.
+            sets: ["_", "()"].map(crate::reducers::key_set),
+            distinct: crate::parse::Reducer::Distinct.lambda(),
+        };
+        this.any(scope).then_some(this)
     }
-    if changed { scope.for_each_ref(|r| if let Ref::Local(i) = r { *i = remap[*i]; }); }
-    changed
+
+    /// The `distinct` that `item` reads, if `item` is a key set over one.
+    fn source(&self, items: &[Item], item: &Item) -> Option<usize> {
+        let Item::Op(Node::Reduce { input: Ref::Local(j), reducer: Reducer::Expr(set), limit: Some(1) }) = item else { return None };
+        let Item::Op(Node::Reduce { reducer: Reducer::Expr(distinct), limit: None, .. }) = &items[*j] else { return None };
+        (self.sets.contains(set) && *distinct == self.distinct).then_some(*j)
+    }
+
+    fn any(&self, scope: &Scope) -> bool {
+        scope.items.iter().any(|item| match item {
+            Item::Sub(child) => self.any(child),
+            Item::Op(_) => self.source(&scope.items, item).is_some(),
+        })
+    }
+
+    pub(super) fn collapse(&self, scope: &mut Scope, shapes: &ScopeShapes, path: &str, observe: &mut super::Observe<'_>) {
+        for (item, shapes) in scope.items.iter_mut().zip(&shapes.items) {
+            if let (Item::Sub(child), ItemShapes::Sub(shapes)) = (item, shapes) {
+                self.collapse(child, shapes, &format!("{path}/{}", child.name), observe);
+            }
+        }
+        let ordinals = super::item_ordinals(scope);
+        let mut dead = vec![false; scope.items.len()];
+        let mut remap: Vec<_> = (0..scope.items.len()).collect();
+        for i in 0..scope.items.len() {
+            let Some(j) = self.source(&scope.items, &scope.items[i]) else { continue };
+            if shapes.of(&Ref::Local(j)).is_some_and(|s| s.pair().is_ok_and(|(_, val)| val == corgi::Shape::Unit)) {
+                observe(path, scope, &ordinals, "removed key set of a distinct", i, j);
+                remap[i] = j;
+                dead[i] = true;
+            }
+        }
+        if !dead.contains(&true) { return; }
+        scope.for_each_ref(|r| if let Ref::Local(i) = r { *i = remap[*i]; });
+        compact(scope, &dead);
+    }
+}
+
+/// Group a `distinct` of `(k, ())` rows by `k`. Each `k` has one such row, so the groups are the same,
+/// and the result stays an index that readers by `k` can use. Rows with a real value keep the
+/// grouping by whole row, as one key can have many of them.
+pub(super) struct UnitDistincts { keyed: Lambda, distinct: Lambda, row: Lambda }
+
+impl UnitDistincts {
+    /// The pattern to rewrite, if any scope has a candidate. Only then are shapes needed.
+    pub(super) fn find(scope: &Scope) -> Option<Self> {
+        let this = UnitDistincts {
+            keyed: crate::reducers::whole_row_key(),
+            distinct: crate::parse::Reducer::Distinct.lambda(),
+            row: crate::reducers::whole_row(),
+        };
+        this.any(scope).then_some(this)
+    }
+
+    /// The items of the `distinct` that ends at `i`: its first map, its arrange and its reduce.
+    fn parts(&self, items: &[Item], i: usize) -> Option<[usize; 3]> {
+        let maps = |ops: &[LinearOp], lambda: &Lambda| matches!(ops, [LinearOp::Project(p)] if p == lambda);
+        let Item::Op(Node::Linear { input: Ref::Local(reduce), ops }) = &items[i] else { return None };
+        if !maps(ops, &self.row) { return None; }
+        let Item::Op(Node::Reduce { input: Ref::Local(arrange), reducer: Reducer::Expr(distinct), limit: None }) = &items[*reduce] else { return None };
+        let Item::Op(Node::Arrange(Ref::Local(first))) = &items[*arrange] else { return None };
+        let Item::Op(Node::Linear { ops, .. }) = &items[*first] else { return None };
+        (*distinct == self.distinct && maps(ops, &self.keyed)).then_some([*first, *arrange, *reduce])
+    }
+
+    fn any(&self, scope: &Scope) -> bool {
+        scope.items.iter().enumerate().any(|(i, item)| match item {
+            Item::Sub(child) => self.any(child),
+            Item::Op(_) => self.parts(&scope.items, i).is_some(),
+        })
+    }
+
+    pub(super) fn regroup(&self, scope: &mut Scope, shapes: &ScopeShapes, path: &str, observe: &mut super::Observe<'_>) {
+        for (item, shapes) in scope.items.iter_mut().zip(&shapes.items) {
+            if let (Item::Sub(child), ItemShapes::Sub(shapes)) = (item, shapes) {
+                self.regroup(child, shapes, &format!("{path}/{}", child.name), observe);
+            }
+        }
+        let ordinals = super::item_ordinals(scope);
+        let mut dead = vec![false; scope.items.len()];
+        let counts = use_counts(scope, &dead);
+        let mut remap: Vec<_> = (0..scope.items.len()).collect();
+        for i in 0..scope.items.len() {
+            let Some(parts @ [first, arrange, reduce]) = self.parts(&scope.items, i) else { continue };
+            // Another reader of these items wants them as they are.
+            if parts.iter().any(|&j| counts[j] != 1) { continue; }
+            if !shapes.of(&Ref::Local(i)).is_some_and(|s| s.pair().is_ok_and(|(_, val)| val == corgi::Shape::Unit)) { continue; }
+            observe(path, scope, &ordinals, "grouped a distinct of unit values by key", i, reduce);
+            let Item::Op(Node::Linear { input, .. }) = &scope.items[first] else { unreachable!() };
+            scope.items[arrange] = Item::Op(Node::Arrange(input.clone()));
+            remap[i] = reduce;
+            dead[first] = true;
+            dead[i] = true;
+            // A name for a step within the `distinct` names rows that are gone.
+            scope.names.retain(|(_, r)| !matches!(r, Ref::Local(k) if parts.contains(k)));
+        }
+        if !dead.contains(&true) { return; }
+        scope.for_each_ref(|r| if let Ref::Local(i) = r { *i = remap[*i]; });
+        compact(scope, &dead);
+    }
 }
 
 /// Fuse single-use chains of linears and trees of concats.
@@ -236,7 +326,7 @@ pub(super) fn compact(scope: &mut Scope, dead: &[bool]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ir::LinearOp, lambda::Lambda, scope_ir::{Bind, Export}};
+    use crate::{ir::LinearOp, scope_ir::{Bind, Export}};
 
     #[test]
     fn dedup_chains_in_one_walk() {

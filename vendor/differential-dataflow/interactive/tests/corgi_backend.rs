@@ -171,7 +171,7 @@ fn scc_with_explicit_anchors_matches_shorthand() {
     let src = include_str!("../examples/programs/scc.ddp");
     let explicit = src.replace("join(fwd::labels", "join(outer::fwd::labels")
         .replace("join(bwd::labels", "join(outer::bwd::labels")
-        .replace("output \"result\" = outer::scc", "output \"result\" = ::outer::scc")
+        .replace("output result = outer::scc", "output result = ::outer::scc")
         .replace("bwd: {", "bwd: { let observed = outer::fwd::labels;");
     let inputs = inputs_for("scc");
     let original = lower::lower_tree(parse::pipe::parse(src));
@@ -300,7 +300,7 @@ fn register_test_functions() {
 /// A filter predicate must be an `Int`: a tuple is rejected rather than keeping nothing.
 #[test]
 fn filter_requires_an_int_predicate() {
-    let mut tree = lower::lower_tree(parse::pipe::parse(r#"output "result" = input 0 : ((int, int), ()) | filter((k, ()) -> k);"#));
+    let mut tree = lower::lower_tree(parse::pipe::parse(r#"input 0 as rows : ((int, int), ()); output result = rows | filter((k, ()) -> k);"#));
     interactive::passes::optimize(&mut tree);
     let inputs = vec![rows(&[&[1, 10], &[0, 20]])];
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || evaluate(timely::Config::process(1), &tree, &inputs)));
@@ -312,7 +312,7 @@ fn filter_requires_an_int_predicate() {
 fn call_argument_shapes_are_checked() {
     register_test_functions();
     // `blend` takes a pair; pass it an Int.
-    let mut tree = lower::lower_tree(parse::pipe::parse(r#"output "result" = input 0 : ((int), ()) | map(((n), ()) -> ((n), (n call blend)));"#
+    let mut tree = lower::lower_tree(parse::pipe::parse(r#"input 0 as rows : ((int), ()); output result = rows | map(((n), ()) -> ((n), (n call blend)));"#
 ));
     interactive::passes::optimize(&mut tree);
     let inputs = vec![rows(&[&[1], &[2]])];
@@ -329,7 +329,7 @@ fn reregistering_a_function_replaces_it() {
     assert!(std::sync::Arc::ptr_eq(&first, &interactive::lambda::lookup("reregistered").unwrap()));
     let second = one();
     assert!(std::sync::Arc::ptr_eq(&second, &interactive::lambda::lookup("reregistered").unwrap()));
-    assert!(std::panic::catch_unwind(|| register("min", vec![], corgi::Shape::Int, |_, x| x)).is_err());
+    assert!(std::panic::catch_unwind(|| register("let", vec![], corgi::Shape::Int, |_, x| x)).is_err());
 }
 
 #[test]
@@ -338,13 +338,12 @@ fn join_projects_the_same_row_as_map() {
 
     timely::execute_directly(|worker| {
         let source = r#"
-            let l = input 0 : (int, int);
-            let r = input 1 : (int, (int, int));
-            let pairs = l | join(r);
-            output "pairs" = pairs;
-            output "identity" = l | join(r, row -> row);
-            output "mapped" = pairs | map((k, (x, (y, z))) -> (y, (z, k, x)));
-            output "projected" = l | join(r, (k, (x, (y, z))) -> (y, (z, k, x)));
+            input 0 as l : (int, int);
+            input 1 as r : (int, (int, int));
+            output pairs = l | join(r);
+            output identity = l | join(r, row -> row);
+            output mapped = pairs | map((k, (x, (y, z))) -> (y, (z, k, x)));
+            output projected = l | join(r, (k, (x, (y, z))) -> (y, (z, k, x)));
         "#;
         let mut server = Server::new();
         let mut program = lower::lower_tree(parse::pipe::parse(source));

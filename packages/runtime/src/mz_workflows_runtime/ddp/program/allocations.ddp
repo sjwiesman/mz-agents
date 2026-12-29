@@ -42,7 +42,7 @@ let allocation_rules = allocation_offers | map((k : Applicant, offer : Offer) ->
 -- resource. Use the registered forward name and original operation to find
 -- the exact units that acquisition earned.
 var allocated : (Text, (Text, Text, int));
-let inverses = input "inverses" : (Text, (Text, Text));
+input inverses : (Text, (Text, Text));
 var reversible : ((Owner, Text, Text), (Text, Text, int));
 
 --   inverses    cancel -> (book, encoded inverse result)
@@ -79,9 +79,9 @@ let fixed_units = wanted_units | filter((_, rule : Rule) -> (rule.part, 2) eq)
     | map((r, rule : Rule) -> (rule.rate, (r, rule.name, rule.units)));
 let target_legs = (wanted_units | filter((_, rule : Rule) -> (rule.part, 3) eq)
         | map((r, rule : Rule) -> ((r, rule.name, rule.rate), rule.units)))
-    + (fixed_units | join(facts, (_, ((r, a, n), v)) -> ((r, a, ""), (n, v) mul))) | sum;
+    + (fixed_units | join(facts, (_, ((r, a, n), v)) -> ((r, a, ""), (n, v) mul))) | scale | count;
 let prior_legs = undo_legs + (allocated | join(moving, (_, (leg, k)) -> (k, leg)));
-let leg_changes = target_legs + (prior_legs | map((r, (a, rate, n)) -> ((r, a, rate), (0, n) sub))) | sum;
+let leg_changes = target_legs + (prior_legs | map((r, (a, rate, n)) -> ((r, a, rate), (0, n) sub))) | scale | count;
 
 -- 4. What comes back first?
 --
@@ -98,7 +98,7 @@ let releasing = (allocation_offers | filter((_, offer : Offer) ->
     | map((k, _) -> (k, ()))) + (reversing | map((r, ((owner, _, _), _)) -> (Applicant { resource = r, owner }, ())));
 let change_by_resource = leg_changes | map(((r, a, rate), n) -> (r, (a, rate, n)));
 let given_back = change_by_resource(r, (a, rate, n)) * releasing(r, _) |- (rate, (a, n))
-    | join(prices, (_, ((a, n), v)) -> (a, (n, v) mul)) | sum;
+    | join(prices, (_, ((a, n), v)) -> (a, (n, v) mul)) | scale | count;
 
 -- 5. Which rules still apply to a change of target?
 --
@@ -150,7 +150,7 @@ let resize_rules = conditions + credits + change_rules | map((k, rule) -> (k inj
 -- owner is busy running again. It holds no place against anyone, because
 -- only a request that waits instead of failing gets one.
 var allocation_since : (Applicant, Millis);
-let refused_owners = failures | map((r, record : Record) -> (Applicant { resource = r, owner = record.owner }, ()));
+let refused_owners = refused_records | map((r, record : Record) -> (Applicant { resource = r, owner = record.owner }, ()));
 let in_line = (allocation_rules | map((k, _) -> (k, ()))) + (allocation_since(k, _) * ?refused_owners(k, _) |- (k, ())) | distinct;
 let new_allocations = in_line - (in_line(r, ()) * allocation_since(r, _) |- (r, ()));
 let allocations_entering = allocation_offers(k, offer) * new_allocations(k, _) |- (k, offer) | lift;
@@ -213,7 +213,7 @@ set allocation_since = allocation_times(k, t) * !winners(k, _) |- (k, t);
 -- reasons.ddp supplies the rest. Each selected resource
 -- needs a time even when the same resource is selected again at the next
 -- timestamp. Include prior operation changes as additional time witnesses.
-let nonce = input "nonce" : ((), (Text, Text));
+input nonce : ((), (Text, Text));
 
 --   selected_keys      resource -> empty bytes
 --   prior_operations   resource -> preceding local operation
@@ -298,7 +298,7 @@ set reversible = reversible - (reversible(k, leg) * spent_rights(k, _) |- (k, le
 -- tail signals the operation now. The local_records feedback gives the
 -- graph its receipt at 8 alongside any new source changes.
 set local_records = results_local | map((r, (record, _)) -> (r, record));
-output "allocations" = results_local | map((r, (v : Record, _)) -> (r, v.operation));
+output allocations = results_local | map((r, (v : Record, _)) -> (r, v.operation));
 
 -- 11. Does a physical count need to follow?
 --
@@ -321,7 +321,7 @@ set stock_saved = stock_now;
 
 --   sample_sources   drives -> count
 --   samplers         drives -> (count, lifetime from registration)
-let sample_sources = input "sample_sources" : (Text, Text);
+input sample_sources : (Text, Text);
 let samplers = sample_sources | map((pool, name) -> ((1, name), pool))
     | join(capabilities, ((_, name), (pool, (_, ttl))) -> (pool, (name, ttl)));
 let stock_index = stock_now | map(((o, _), (r, target, pool, key, provider)) ->

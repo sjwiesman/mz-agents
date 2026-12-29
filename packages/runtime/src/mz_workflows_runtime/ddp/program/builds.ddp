@@ -31,8 +31,8 @@
 --
 -- A worker of another build keeps its connection. It can finish what it has
 -- started, and it is ready if its build becomes active.
-let connected = input "workers" : (int, (Text, int));
-let current_build = input "active" : ((), Text);
+input workers as connected : (int, (Text, int));
+input active as current_build : ((), Text);
 let active_build = current_build | map((_, build) -> (build, ()));
 let slots = connected | map((slot, (build, process)) -> (build, (slot, process)))
     | join(active_build, (_, (worker, _)) -> worker);

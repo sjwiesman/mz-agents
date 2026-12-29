@@ -24,7 +24,7 @@
 -- replacing. Access carries the seen version, proposed epoch and payload.
 struct AccessKey = { ticket: Ticket, key: (Text, Text), writes: int };
 struct Access = { seen: Epoch, epoch: Epoch, value: Text };
-let accesses = input "accesses" : (AccessKey, Access);
+input accesses : (AccessKey, Access);
 
 --   heads   (namespace, key) -> (latest winning epoch, value)
 --
@@ -94,8 +94,8 @@ set heads = closing;
 
 -- current exposes persistent heads. retry reports the losing ticket in
 -- this cut so the serial comparison can check both kinds of output.
-output "current" = closing;
-output "retry" = resolve::retry;
+output current = closing;
+output retry = resolve::retry;
 
 -- Place in the experiment
 --   probes.py supplies the shared vocabulary from runtime/ddp/types.ddp.

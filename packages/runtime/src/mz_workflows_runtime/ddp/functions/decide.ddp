@@ -85,13 +85,13 @@ func decide<I, O, A, F, K, R> {
     --   opening  (request, condition, firm) -> the sum above, absent at zero
     let reads = account_terms | join(known, (i, ((c, firm, a, n), o)) ->
             (((a, (n, 0) lt), (o, i, c, firm)), n))
-        | sum | map(((lane, (o, i, c, firm)), n) -> (lane, (o, i, c, firm, n)));
+        | scale | count | map(((lane, (o, i, c, firm)), n) -> (lane, (o, i, c, firm, n)));
     let quoted = needed | join(known, (i, ((c, firm, f, n), _)) -> (f, (i, c, firm, n)))
         | join(facts, (_, ((i, c, firm, n), v)) ->
             let room = (2000000000000000, ((v, v neg) max, 1) max) div in
             ((i, c, firm), (((n, room neg) max, room) min, v) mul));
     let carried = reads | join(balances, (_, ((_, i, c, firm, n), v)) -> ((i, c, firm), (n, v) mul));
-    let opening = quoted + carried | sum;
+    let opening = quoted + carried | scale | count;
 
     -- 3. Who may hold a place in line while it waits?
     --
@@ -112,7 +112,7 @@ func decide<I, O, A, F, K, R> {
     --   150 of 100   90+150      0+150 fails           no
     let at_rest = account_terms | join(reservers, (i, ((c, firm, a, n), _)) -> (a, (i, c, firm, n)))
         | join(lasting, (_, ((i, c, firm, n), v)) -> ((i, c, firm), (n, v) mul));
-    let stuck = quoted + at_rest | sum | filter((_, n) -> (n, 0) gt) | map(((i, _, _), _) -> (i, ())) | distinct;
+    let stuck = quoted + at_rest | scale | count | filter((_, n) -> (n, 0) gt) | map(((i, _, _), _) -> (i, ())) | distinct;
     let able = reservers(i, _) * !stuck(i, _) |- (i, ());
 
     -- A move matters below only if some condition reads its lane.
@@ -197,20 +197,20 @@ func decide<I, O, A, F, K, R> {
         let made = useful_moves | join(acts, ((i, w), ((lane, o, n), _)) -> (i, (w, lane, o, n)));
         let undone = made | filter((_, (w, _, _, _)) -> (w, (1, 0)) eq)
             | join(overtaken, (_, ((_, lane, _, n), taker)) -> ((lane, taker), (0, n) sub));
-        let fired = (made | map((i, (_, lane, o, n)) -> ((lane, (o, i)), n))) + undone | sum;
+        let fired = (made | map((i, (_, lane, o, n)) -> ((lane, (o, i)), n))) + undone | scale | count;
         let seen = call earlier_moves { reads = reads, fired = fired };
-        let failing = opening + seen::shift | sum | filter((_, n) -> (n, 0) gt);
+        let failing = opening + seen::shift | scale | count | filter((_, n) -> (n, 0) gt);
 
         --   maybe     what granted requests move, if they are tentative
         --   extra     how much closer to failing that brings a condition
         --   surely    how far each firm condition is from passing without that
-        let maybe = made(i, ((0, 0), lane, o, n)) * tentative(i, _) |- ((lane, (o, i)), n) | sum;
+        let maybe = made(i, ((0, 0), lane, o, n)) * tentative(i, _) |- ((lane, (o, i)), n) | scale | count;
         let maybe_lanes = maybe | map(((lane, _), _) -> (lane, ())) | distinct;
         let above = call earlier_moves { reads = reads(lane, v) * maybe_lanes(lane, _) |- (lane, v), fired = maybe };
         let extra = above::shift | filter((_, n) -> (n, 0) gt);
         let firm_failing = failing | filter(((_, _, firm), _) -> firm);
         let surely = firm_failing + (firm_failing(k, _) * extra(k, n) |- (k, n) | map((k, n) -> (k, (0, n) sub)))
-            | sum | filter((_, n) -> (n, 0) gt);
+            | scale | count | filter((_, n) -> (n, 0) gt);
         let firm_rules = surely | map(((i, c, _), _) -> (i, c));
         let firm_failures = firm_rules | map((i, _) -> (i, ())) | distinct;
         let all_failures = failing | map(((i, _, _), _) -> (i, ())) | distinct;

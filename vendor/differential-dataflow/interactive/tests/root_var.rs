@@ -26,12 +26,11 @@ fn run(src: &'static str, epochs: Vec<Vec<&'static str>>) -> Vec<(Vec<(String, S
 /// `seen` is everything `x` ever held: it takes what is new at each epoch, one epoch later, and
 /// keeps it after `x` lets go.
 const REMEMBER: &str = r#"
-    let x = input 0 : (int, ());
-    var seen : (int, ());
-    let fresh = x - (x | join(seen, (k, ((), ())) -> (k, ())));
-    set seen = seen + fresh;
-    output "seen" = seen;
-    output "fresh" = fresh;
+    input 0 as x : (int, ());
+    var seen_set : (int, ());
+    output fresh = x - (x | join(seen_set, (k, ((), ())) -> (k, ())));
+    set seen_set = seen_set + fresh;
+    output seen = seen_set;
 "#;
 
 fn keys(rows: &[(String, String, i64)]) -> Vec<(String, i64)> {
@@ -60,7 +59,7 @@ fn a_root_variable_is_its_set_value_one_epoch_later() {
 }
 
 const NESTED: &str = r#"
-    let x = input 0 : (int, ());
+    input 0 as x : (int, ());
     let bundle = region {
         let history = region {
             var seen : (int, ());
@@ -68,8 +67,8 @@ const NESTED: &str = r#"
             set seen = seen + fresh;
         };
     };
-    output "seen" = bundle::history::seen;
-    output "fresh" = bundle::history::fresh;
+    output seen = bundle::history::seen;
+    output fresh = bundle::history::fresh;
 "#;
 
 #[test]

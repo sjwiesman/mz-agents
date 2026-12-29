@@ -48,9 +48,9 @@ def test_pins():
         program = """
 -- Keep a rate by zone. An idle second input can still change the result
 -- until its frontier has passed the requested snapshot.
-let a = input "rates_a" : (List(int), (int, List(int)));
-let b = input "rates_b" : (List(int), (int, List(int)));
-output "rates" = a + b;
+input rates_a as a : (List(int), (int, List(int)));
+input rates_b as b : (List(int), (int, List(int)));
+output rates = a + b;
 """
         async with server(program, ("rates_a", "rates_b")) as db:
             tail = await db.tail("rates")
@@ -119,8 +119,8 @@ def test_guarded_publication():
         probe = (
             GUARDS
             + """
-output "winners" = owners;
-output "versions" = latest | map((g, e) ->
+output winners = owners;
+output versions = latest | map((g, e) ->
     (g match (RowRevision ((s, k) -> (s, k, 0)), Readiness (s -> (s, "", 1))), e));
 """
         )
@@ -162,8 +162,8 @@ def test_signed_source_revisions():
         probe = (
             PROGRAM
             + """
-output "row_versions" = latest(RowRevision(k), t) |- (k, t);
-output "source_versions" = latest(Readiness(s), t) |- (s, t);
+output row_versions = latest(RowRevision(k), t) |- (k, t);
+output source_versions = latest(Readiness(s), t) |- (s, t);
 """
         )
         async with server(probe, INPUTS) as db:

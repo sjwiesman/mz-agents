@@ -33,8 +33,9 @@ use crate::ControlEvent;
 use interactive::runtime::container::Updates;
 use interactive::runtime::feed::FeedDecoder;
 use interactive::ir::Diff;
+use interactive::names::canonical;
 use interactive::scope_ir::Source;
-use interactive::server::{Command as ServerCommand, host_point, host_time, parse_point, parse_width, FeedTimes, HostTime, InputId, RowShape};
+use interactive::server::{Command as ServerCommand, host_point, host_time, parse_point, parse_width, FeedTimes, HostTime, InputId, ColumnShapes};
 
 use timely::progress::Antichain;
 
@@ -89,7 +90,7 @@ pub enum Cmd {
     /// Install a dataflow.
     /// `id_hint` — the client-chosen name the dataflow is installed under.
     /// `bindings` — `label -> trace`, where the label is a root input's (`0` for `input 0`,
-    /// `edges` for `input "edges"`) and the trace a published one. A bound input reads the
+    /// `edges` for `input edges`) and the trace a published one. A bound input reads the
     /// trace instead of being fed.
     /// `program` — DDIR text, inline (`load … begin` … `end-load`) or read
     /// from a file (`load <name> from <path>`).
@@ -105,7 +106,7 @@ pub enum Cmd {
     },
     /// Print preparation stages without installing, using the live export catalog and
     /// binding inputs as a load does.
-    Plan { name: String, program: String, width: usize, timings: bool, bindings: BTreeMap<String, String> },
+    Plan { name: String, program: String, width: usize, bindings: BTreeMap<String, String> },
     /// Drop the named dataflow. Fails if any export of this dataflow is
     /// still imported by another live dataflow or held by a reader.
     Drop { name: String },
@@ -178,7 +179,7 @@ pub enum PreparedCommand {
     Server(ServerCommand),
     /// A group's commands, in order.
     Group(Vec<ServerCommand>),
-    Plan { name: String, program: String, width: usize, timings: bool, bindings: BTreeMap<String, String> },
+    Plan { name: String, program: String, width: usize, bindings: BTreeMap<String, String> },
     Peek { name: String, key: Option<String>, as_of: Option<HostTime>, format: ReadFormat },
     Tail { name: String, format: ReadFormat },
     Stop { tail_reqid: ReqId },
@@ -193,7 +194,7 @@ pub struct Catalog {
     settled: Arc<Condvar>,
 }
 
-type Inputs = HashMap<InputId, RowShape>;
+type Inputs = HashMap<InputId, ColumnShapes>;
 
 #[derive(Default)]
 struct Programs {
@@ -213,7 +214,7 @@ impl Catalog {
                 let mut inputs = Inputs::new();
                 for import in &program.root.imports {
                     if let (Source::Input(label), Some(shape)) = (&import.from, &import.shape) {
-                        inputs.insert(label.clone(), shape.clone());
+                        inputs.insert(label.clone(), interactive::shapes::columns(shape));
                     }
                 }
                 (name, Some(inputs))
@@ -244,7 +245,7 @@ impl Catalog {
     }
 
     /// The declared shapes of `prog`'s `input`, by its label.
-    fn shape(&self, prog: &str, input: &InputId) -> Result<RowShape, String> {
+    fn shape(&self, prog: &str, input: &InputId) -> Result<ColumnShapes, String> {
         // Either a duplicate load or its predecessor may be refused.
         // Only the worker knows which inputs are installed.
         let programs = self.settled.wait_while(self.programs.lock().unwrap(), |p| p.pending.contains_key(prog)).unwrap();
@@ -284,7 +285,7 @@ pub fn prepare(command: Cmd) -> Result<PreparedCommand, String> {
             }
             ServerCommand::Install { name: id_hint, program }
         }
-        Cmd::Plan { name, program, width, timings, bindings } => return Ok(PreparedCommand::Plan { name, program, width, timings, bindings }),
+        Cmd::Plan { name, program, width, bindings } => return Ok(PreparedCommand::Plan { name, program, width, bindings }),
         Cmd::Drop { name } => ServerCommand::Drop { name },
         Cmd::List => ServerCommand::List,
         Cmd::Peek { name, key, as_of, format } => return Ok(PreparedCommand::Peek { name, key, as_of, format }),
@@ -410,7 +411,6 @@ fn max_feed_bytes() -> usize {
 
 struct PendingLoad {
     plan: bool,
-    timings: bool,
     reqid: ReqId,
     id_hint: String,
     width: usize,
@@ -452,7 +452,7 @@ struct PendingFrame {
     nbytes: usize,
     /// The input's declared shapes, or why the frame will be refused: its bytes are read
     /// past (not kept) and the error reported in its place.
-    shape: Result<RowShape, String>,
+    shape: Result<ColumnShapes, String>,
 }
 
 /// An `open` whose `shut` is still to come: the commands read since.
@@ -617,7 +617,7 @@ impl LineParser {
             let mut parts = trimmed.split_whitespace();
             if let (Some(tok0), Some(tok1), None) = (parts.next(), parts.next(), parts.next()) {
                 let end = if pl.plan { "end-plan" } else { "end-load" };
-                if (tok0 == pl.reqid || tok0 == pl.id_hint) && tok1 == end {
+                if (tok0 == pl.reqid || canonical(tok0) == pl.id_hint) && tok1 == end {
                     let done = self.pending_load.take().unwrap();
                     if let Some(err) = done.poisoned {
                         return Some((done.reqid, Err(err)));
@@ -625,7 +625,7 @@ impl LineParser {
                     return Some((
                         done.reqid,
                         Ok(if done.plan {
-                            Cmd::Plan { name: done.id_hint, program: done.body, width: done.width, timings: done.timings, bindings: done.bindings }
+                            Cmd::Plan { name: done.id_hint, program: done.body, width: done.width, bindings: done.bindings }
                         } else {
                             Cmd::Load {
                                 id_hint: done.id_hint,
@@ -687,7 +687,6 @@ impl LineParser {
             ParseOutcome::Err(e) => Some((reqid, Err(e))),
             ParseOutcome::BeginLoad {
                 plan,
-                timings,
                 id_hint,
                 width,
                 bindings,
@@ -695,7 +694,6 @@ impl LineParser {
             } => {
                 self.pending_load = Some(PendingLoad {
                     plan,
-                    timings,
                     reqid,
                     id_hint,
                     width,
@@ -773,7 +771,6 @@ enum ParseOutcome {
     Err(String),
     BeginLoad {
         plan: bool,
-        timings: bool,
         id_hint: String,
         width: usize,
         bindings: BTreeMap<String, String>,
@@ -828,7 +825,7 @@ fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
             // body-collection mode; subsequent lines are program text terminated by
             // `<reqid> end-load`. Options: `explain`, `explain=debug`, `width=N`, `label=trace`.
             let usage = if plan {
-                "plan: expected `<name> from <path> [--timings] [width=N] [label=trace ...]` or `<name> [--timings] [width=N] [label=trace ...] begin`"
+                "plan: expected `<name> from <path> [width=N] [label=trace ...]` or `<name> [width=N] [label=trace ...] begin`"
             } else {
                 "load: expected `<name> from <path> [options]` or `<name> [options] begin`"
             };
@@ -842,11 +839,9 @@ fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
             };
             let mut bindings = BTreeMap::new();
             let mut explain = None;
-            let mut timings = false;
             let mut width = None;
             for tok in options {
                 match *tok {
-                    "--timings" if plan => { timings = true; continue; }
                     "explain" | "explain=debug" if plan => return ParseOutcome::Err("plan: explain is only available on load".into()),
                     "explain" => { explain = Some(false); continue; }
                     "explain=debug" => { explain = Some(true); continue; }
@@ -867,17 +862,17 @@ fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
                     if width.replace(n).is_some() { return ParseOutcome::Err(format!("{cmd}: duplicate width")); }
                     continue;
                 }
-                if bindings.insert(k.to_string(), v.to_string()).is_some() {
+                if bindings.insert(InputId::parse(k).label(), v.to_string()).is_some() {
                     return ParseOutcome::Err(format!("{cmd}: duplicate binding for {:?}", k));
                 }
             }
             let width = width.unwrap_or(1);
-            let id_hint = id_hint.to_string();
+            let id_hint = canonical(id_hint);
             match path {
                 // A file the server reads itself is not an upload, so the program-size
                 // gate (an intake defense) does not apply to it.
                 Some(path) => match std::fs::read_to_string(path) {
-                    Ok(program) if plan => ParseOutcome::Cmd(Cmd::Plan { name: id_hint, program, width, timings, bindings }),
+                    Ok(program) if plan => ParseOutcome::Cmd(Cmd::Plan { name: id_hint, program, width, bindings }),
                     Ok(program) => ParseOutcome::Cmd(Cmd::Load {
                         id_hint,
                         width,
@@ -889,7 +884,6 @@ fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
                 },
                 None => ParseOutcome::BeginLoad {
                     plan,
-                    timings,
                     id_hint,
                     width,
                     bindings,
@@ -921,13 +915,13 @@ fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
             let args: Vec<_> = [*prog, *input].into_iter().chain(body.iter().copied().filter(|s| !s.starts_with("time="))).collect();
             let args = args.as_slice();
             if let [prog, input, "begin"] = args {
-                return ParseOutcome::BeginFeed { prog: (*prog).into(), input: InputId::parse(input), time };
+                return ParseOutcome::BeginFeed { prog: canonical(prog), input: InputId::parse(input), time };
             }
             if let [prog, input, "frame", nbytes] = args {
                 let Ok(nbytes) = nbytes.parse() else {
                     return ParseOutcome::Err(format!("feed: <nbytes> must be a number, got {nbytes:?}"));
                 };
-                return ParseOutcome::BeginFrame { prog: (*prog).to_string(), input: InputId::parse(input), nbytes, time };
+                return ParseOutcome::BeginFrame { prog: canonical(prog), input: InputId::parse(input), nbytes, time };
             }
             let time = match time { Ok(time) => time, Err(error) => return ParseOutcome::Err(error) };
             if let [prog, input, "from", source, rest @ ..] = args {
@@ -945,7 +939,7 @@ fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
                 };
                 return match diff {
                     Ok(diff) => ParseOutcome::Cmd(Cmd::Source {
-                        prog: (*prog).to_string(),
+                        prog: canonical(prog),
                         input: InputId::parse(input),
                         time,
                         source: (*source).to_string(),
@@ -962,7 +956,7 @@ fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
                     format!("{cmd}: expected a program, input and row"),
                 );
             }
-            let prog = args[0].to_string();
+            let prog = canonical(args[0]);
             let input = InputId::parse(args[1]);
             let key = args[2];
             let mut val = None;
@@ -1004,12 +998,12 @@ fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
                 _ => return ParseOutcome::Err(format!("{cmd}: expected `<prog> <in> <frontier>` or `<prog>::<in> <frontier>`")),
             };
             match write_frontier(time) {
-                Ok(frontier) => ParseOutcome::Cmd(Cmd::Seal { prog: prog.to_string(), input: InputId::parse(input), frontier }),
+                Ok(frontier) => ParseOutcome::Cmd(Cmd::Seal { prog: canonical(prog), input: InputId::parse(input), frontier }),
                 Err(error) => ParseOutcome::Err(format!("{cmd}: {error}")),
             }
         }
         "drop" => match args {
-            [name] => ParseOutcome::Cmd(Cmd::Drop { name: (*name).to_string() }),
+            [name] => ParseOutcome::Cmd(Cmd::Drop { name: canonical(name) }),
             _ => ParseOutcome::Err("drop: expected `<name>`".into()),
         },
         "list" => match args {
@@ -1026,13 +1020,13 @@ fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
                 _ => (args, None),
             };
             match args {
-                [name] => ParseOutcome::Cmd(Cmd::Peek { name: (*name).to_string(), key: None, as_of, format }),
-                [name, key] => ParseOutcome::Cmd(Cmd::Peek { name: (*name).to_string(), key: Some((*key).to_string()), as_of, format }),
+                [name] => ParseOutcome::Cmd(Cmd::Peek { name: canonical(name), key: None, as_of, format }),
+                [name, key] => ParseOutcome::Cmd(Cmd::Peek { name: canonical(name), key: Some((*key).to_string()), as_of, format }),
                 _ => ParseOutcome::Err("peek: expected `<name> [key] [as-of <time>] [as columns|corgi]`".into()),
             }
         }
         "tail" => match read_format(args) {
-            ([name], format) => ParseOutcome::Cmd(Cmd::Tail { name: (*name).to_string(), format }),
+            ([name], format) => ParseOutcome::Cmd(Cmd::Tail { name: canonical(name), format }),
             _ => ParseOutcome::Err("tail: expected `<name> [as columns|corgi]`".into()),
         },
         "stop" => match args {
@@ -1043,7 +1037,7 @@ fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
         },
         "trim" => match args {
             [trace, time] => match read_floor(time) {
-                Ok(frontier) => ParseOutcome::Cmd(Cmd::Trim { trace: (*trace).into(), frontier }),
+                Ok(frontier) => ParseOutcome::Cmd(Cmd::Trim { trace: canonical(trace), frontier }),
                 Err(error) => ParseOutcome::Err(format!("trim: {error}")),
             },
             _ => ParseOutcome::Err("trim: expected `<trace> <frontier>`".into()),
@@ -1085,7 +1079,7 @@ mod tests {
         let catalog = Catalog::default();
         let load = |label| Cmd::Load {
             width: 1, id_hint: "p".into(), bindings: BTreeMap::new(), explain: None,
-            program: format!(r#"output "out" = input {label} : (int, ());"#),
+            program: format!(r#"input {label} as rows : (int, ()); output out = rows;"#),
         };
         let queue_drop = || {
             let request = Request {
@@ -1132,14 +1126,14 @@ mod tests {
                 let name = format!("p{i}");
                 send(Cmd::Load {
                     width: 1, id_hint: name.clone(), bindings: BTreeMap::new(), explain: None,
-                    program: r#"output "out" = input 0 : (int, ());"#.into(),
+                    program: r#"input 0 as rows : (int, ()); output out = rows;"#.into(),
                 });
                 send(Cmd::Drop { name });
             }
             send(Cmd::Load {
                 width: 1, id_hint: "bad".into(), explain: None,
                 bindings: [("0".into(), "missing::trace".into())].into(),
-                program: r#"output "out" = input 0 : (int, ());"#.into(),
+                program: r#"input 0 as rows : (int, ()); output out = rows;"#.into(),
             });
             drop(tx);
             crate::control_loop::run_worker(worker, Some(rx), &catalog);
@@ -1156,10 +1150,14 @@ mod tests {
     fn world() -> LineParser {
         let program = r#"
             enum T = A int | B int | C (int, int);
-            output "pairs" = input 0 : ((int, int), ());
-            output "both" = input 1 : ((int, int), (int, int));
-            output "tagged" = input 2 : ((), T);
-            output "ones" = input 3 : ((int), (int));
+            input 0 as rows : ((int, int), ());
+            output pairs = rows;
+            input 1 as rows1 : ((int, int), (int, int));
+            output both = rows1;
+            input 2 as rows2 : ((), T);
+            output tagged = rows2;
+            input 3 as rows3 : ((int), (int));
+            output ones = rows3;
         "#;
         let catalog = Catalog::default();
         let load = Cmd::Load { width: 1, id_hint: "world".into(), bindings: BTreeMap::new(), program: program.into(), explain: None };
@@ -1311,12 +1309,38 @@ mod tests {
         assert!(matches!(p.frame(&bytes), Some((_, Err(e))) if e.contains("shape")));
     }
 
+    /// A command finds a name by any equivalent spelling: here `é` as two characters.
+    #[test]
+    fn commands_read_names_as_programs_do() {
+        let mut p = LineParser::new(Catalog::default());
+        let got = feed_all(&mut p, &[
+            "load e\u{301} begin", "input a as rows : (int, ()); output r = rows;", "e\u{301} end-load",
+            "seal e\u{301} e\u{301} 3", "seal e\u{301}::e\u{301} 3", "peek e\u{301}::e\u{301} \"e\u{301}\"",
+            "tail e\u{301}::e\u{301}", "trim e\u{301}::e\u{301} 3", "drop e\u{301}", "drop e\u{301}-1",
+        ]);
+        assert!(matches!(&got[0].1, Ok(Cmd::Load { id_hint, .. }) if id_hint == "\u{e9}"), "{got:?}");
+        for seal in &got[1..3] {
+            assert!(matches!(&seal.1, Ok(Cmd::Seal { prog, input: InputId::Name(name), .. }) if prog == "\u{e9}" && name == "\u{e9}"), "{seal:?}");
+        }
+        // one input bound twice is refused, however its label is spelled
+        for (one, two, label) in [("\u{e9}", "e\u{301}", "e\u{301}"), ("0", "00", "00")] {
+            let load = LineParser::new(Catalog::default()).feed(&format!("load p {one}=q::a {two}=q::b begin"));
+            assert!(matches!(&load, Some((_, Err(e))) if *e == format!("load: duplicate binding for {label:?}")), "{load:?}");
+        }
+        // the key is data, and stays as it was written
+        assert!(matches!(&got[3].1, Ok(Cmd::Peek { name, key: Some(key), .. }) if name == "\u{e9}::\u{e9}" && key == "\"e\u{301}\""), "{:?}", got[3]);
+        assert!(matches!(&got[4].1, Ok(Cmd::Tail { name, .. }) if name == "\u{e9}::\u{e9}"), "{:?}", got[4]);
+        assert!(matches!(&got[5].1, Ok(Cmd::Trim { trace, .. }) if trace == "\u{e9}::\u{e9}"), "{:?}", got[5]);
+        assert!(matches!(&got[6].1, Ok(Cmd::Drop { name }) if name == "\u{e9}"), "{:?}", got[6]);
+        assert!(matches!(&got[7].1, Ok(Cmd::Drop { name }) if name == "e\u{301}-1"), "a program's name may be no name: {:?}", got[7]);
+    }
+
     /// A named or numbered input can be sealed after an ordinary load.
     #[test]
     fn loads_and_seals_parse() {
         let mut p = LineParser::new(Catalog::default());
         let got = feed_all(&mut p, &[
-            "r1 load p e=other::rows begin", "output \"r\" = input 0 : ((int), ());", "r1 end-load",
+            "r1 load p e=other::rows begin", "input 0 as rows : ((int), ()); output r = rows;", "r1 end-load",
             "r2 seal p 0 7", "r3 seal p::rows 12", "seal p rows 3",
             "r5 seal p 0", "r6 seal p 0 soon", "r7 seal p 0 -1",
         ]);
@@ -1369,14 +1393,16 @@ mod tests {
     fn plan_is_read_only_and_uses_load_framing() {
         let mut p = LineParser::with_cap(256);
         let got = feed_all(&mut p, &[
-            "r0 plan preview begin", "output \"out\" = input 0 : (int, ());", "r0 end-plan",
+            "r0 plan preview begin", "input 0 as rows : (int, ()); output out = rows;", "r0 end-plan",
         ]);
-        let [(_, Ok(Cmd::Plan { name, program, width, timings, .. }))] = &got[..] else { panic!("expected Plan: {got:?}") };
+        let [(_, Ok(Cmd::Plan { name, program, width, .. }))] = &got[..] else { panic!("expected Plan: {got:?}") };
         assert_eq!(name, "preview");
-        assert!(!timings);
-        let prepared = prepare(Cmd::Plan { name: name.clone(), program: program.clone(), width: *width, timings: *timings, bindings: BTreeMap::new() }).unwrap();
+        let prepared = prepare(Cmd::Plan { name: name.clone(), program: program.clone(), width: *width, bindings: BTreeMap::new() }).unwrap();
         assert!(matches!(prepared, PreparedCommand::Plan { width: 1, .. }));
         assert!(p.catalog.shape("preview", &InputId::Number(0)).is_err());
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/plan_pairs/cases/as_of_shared.ddp");
+        assert!(matches!(p.feed(&format!("plan p from {path} width=2")), Some((_, Ok(Cmd::Plan { width: 2, .. })))));
+        assert!(matches!(p.feed("plan p --typo begin"), Some((_, Err(e))) if e.starts_with("plan: expected")));
         assert!(matches!(p.feed("plan p from /nonexistent/plan.ddp"), Some((_, Err(e))) if e.starts_with("plan: cannot read")));
         for option in ["explain", "explain=debug"] {
             assert!(matches!(p.feed(&format!("plan p {option} begin")), Some((_, Err(e))) if e.contains("only available on load")));
@@ -1385,31 +1411,16 @@ mod tests {
         assert!(matches!(p.feed("p end-plan"), Some((_, Ok(Cmd::Plan { bindings, .. }))) if bindings["explain"] == "prod::rows"));
         let mut p = LineParser::with_cap(8);
         assert!(p.feed("plan p begin").is_none());
-        assert!(p.feed("output \"out\" = input 0;").is_none());
+        assert!(p.feed("input 0 as rows : (int, int); output out = rows;").is_none());
         assert!(matches!(p.feed("p end-plan"), Some((_, Err(e))) if e.starts_with("plan: program body exceeds")));
         assert!(matches!(p.feed("list"), Some((_, Ok(Cmd::List)))));
-    }
-
-    #[test]
-    fn plan_timings_survive_framing_and_preparation() {
-        let mut p = LineParser::new(Catalog::default());
-        let got = feed_all(&mut p, &[
-            "r0 plan preview --timings begin", "output \"out\" = input 0 : (int, ());", "r0 end-plan",
-        ]);
-        let [(_, Ok(Cmd::Plan { name, program, width, timings, .. }))] = &got[..] else { panic!("expected Plan: {got:?}") };
-        assert!(*timings);
-        let prepared = prepare(Cmd::Plan { name: name.clone(), program: program.clone(), width: *width, timings: *timings, bindings: BTreeMap::new() }).unwrap();
-        assert!(matches!(prepared, PreparedCommand::Plan { timings: true, .. }));
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/plan_pairs/cases/as_of_shared.ddp");
-        assert!(matches!(p.feed(&format!("plan p from {path} --timings width=2")), Some((_, Ok(Cmd::Plan { width: 2, timings: true, .. })))));
-        assert!(matches!(p.feed("plan p --typo begin"), Some((_, Err(e))) if e.starts_with("plan: expected")));
     }
 
     #[test]
     fn explain_reports_the_original_time_error() {
         let load = Cmd::Load {
             id_hint: "p".into(), width: 1, bindings: BTreeMap::new(), explain: Some(false),
-            program: "output out = input 0 : (int, int) | delay((_, _) -> 5);".into(),
+            program: "input 0 as rows : (int, int); output out = rows | delay((_, _) -> 5);".into(),
         };
         let error = prepare(load).unwrap_err();
         assert!(error.contains("one-coordinate time tuple"), "{error}");
@@ -1422,8 +1433,8 @@ mod tests {
             &mut p,
             &[
                 "r0 load gen edges=graph::edges begin",
-                "let edges = input \"edges\" : (int, int);",
-                "output \"reach\" = edges;",
+                "input edges : (int, int);",
+                "output reach = edges;",
                 "r0 end-load",
             ],
         );
@@ -1442,8 +1453,8 @@ mod tests {
                     bindings.get("edges").map(String::as_str),
                     Some("graph::edges")
                 );
-                assert!(program.contains("input \"edges\""));
-                assert!(program.contains("output \"reach\""));
+                assert!(program.contains("input edges "));
+                assert!(program.contains("output reach"));
                 assert!(explain.is_none());
             }
             _ => panic!("expected Load, got {:?}", got[0].1),
@@ -1454,8 +1465,8 @@ mod tests {
     fn load_is_lowered_before_worker_admission() {
         let mut p = LineParser::new(Catalog::default());
         assert!(p.feed("r0 load world begin").is_none());
-        assert!(p.feed("let rows = input 0;").is_none());
-        assert!(p.feed("output \"rows\" = rows;").is_none());
+        assert!(p.feed("input 0 as fed : (int, int);").is_none());
+        assert!(p.feed("output rows = fed;").is_none());
         let (_, parsed) = p.feed("r0 end-load").expect("load is complete");
         let prepared = prepare(parsed.expect("protocol parse succeeds"))
             .expect("DDIR parsing and lowering succeed");
@@ -1474,9 +1485,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ddir-load-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let ddp = dir.join("p.ddp");
-        std::fs::write(&ddp, "output \"r\" = input 0;\n").unwrap();
+        std::fs::write(&ddp, "input 0 as rows : (int, int); output r = rows;\n").unwrap();
         let ddp2 = dir.join("q.ddp");
-        std::fs::write(&ddp2, "output \"s\" = input 0;\n").unwrap();
+        std::fs::write(&ddp2, "input 0 as rows : (int, int); output s = rows;\n").unwrap();
         let mut p = LineParser::new(Catalog::default());
         let got = feed_all(&mut p, &[
             &format!("r1 load p from {} explain=debug e=graph::edges\n", ddp.display()),
@@ -1488,7 +1499,7 @@ mod tests {
         match &got[0].1 {
             Ok(Cmd::Load { id_hint, bindings, program, explain, width: 1 }) => {
                 assert_eq!(id_hint, "p");
-                assert_eq!(program, "output \"r\" = input 0;\n");
+                assert_eq!(program, "input 0 as rows : (int, int); output r = rows;\n");
                 assert_eq!(*explain, Some(true));
                 assert_eq!(bindings.get("e").map(String::as_str), Some("graph::edges"));
             }
@@ -1661,7 +1672,7 @@ mod tests {
         // Push well past the cap; every body line is swallowed, none parse
         // as commands, and the terminator reports one clean error.
         for _ in 0..16 {
-            assert!(p.feed("let x = input 0; -- padding padding padding").is_none());
+            assert!(p.feed("input 0 as x : (int, int); -- padding padding padding").is_none());
         }
         let got = p.feed("r0 end-load").expect("end-load completes the upload");
         assert_eq!(got.0, "r0");
@@ -1693,7 +1704,7 @@ mod tests {
     #[test]
     fn inputs_are_fed_by_name() {
         let catalog = Catalog::default();
-        let program = "let e = input \"edges\" : ((int), (int));\nlet r = input \"roots\" : ((int), ());\noutput \"reach\" = r | join(e, (_, ((), d)) -> (d, ()));";
+        let program = "input edges as e : ((int), (int));\ninput roots as r : ((int), ());\noutput reach = r | join(e, (_, ((), d)) -> (d, ()));";
         let load = Cmd::Load { width: 1, id_hint: "g".into(), bindings: BTreeMap::new(), program: program.into(), explain: None };
         queue_load(load, &catalog);
         catalog.completed("g", true);
@@ -1711,7 +1722,7 @@ mod tests {
     #[test]
     fn loads_bind_inputs_to_traces() {
         let catalog = Catalog::default();
-        let text = "let edges = input \"edges\" : ((int), (int));\nlet roots = input \"roots\" : ((int), ());\noutput \"hop\" = roots | join(edges, (_, ((), d)) -> ((d), ()));";
+        let text = "input edges : ((int), (int));\ninput roots : ((int), ());\noutput hop = roots | join(edges, (_, ((), d)) -> ((d), ()));";
         let bindings: BTreeMap<String, String> = [("edges".to_string(), "g::edges".to_string())].into();
         let load = Cmd::Load { width: 1, id_hint: "q".into(), bindings, program: text.into(), explain: None };
         let program = queue_load(load, &catalog);

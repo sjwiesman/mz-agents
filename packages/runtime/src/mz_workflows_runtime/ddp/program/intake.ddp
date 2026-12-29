@@ -39,14 +39,14 @@ let eval_starts = assigned(id, (Evaluate(o), q)) |- (id, (o, q));
 --
 -- A late finish for a previous occupant finds no evaluating row. Neither
 -- channel lets a worker supply an owner or choose a new snapshot.
-let finishes = input "finish" : (AssignmentId, (Ticket, int));
+input finish as finishes : (AssignmentId, (Ticket, int));
 
 --   service_done    assignment -> ()
 --   finishes        assignment -> (ticket, count)
 --
 -- The former meets busy under the Service tag. The latter needs the full
 -- evaluation question. A provider reply cannot close an evaluation.
-let service_done = input "service_done" : (AssignmentId, ());
+input service_done : (AssignmentId, ());
 let settled_slots = service_done(id, ()) * busy(id, Service(_)) |- (id, ());
 let closing = finishes(id, (t, n)) * evaluating(id, (o, q)) |- (id, (t, n, o, q));
 
@@ -119,21 +119,27 @@ enum Fact = EndFact EndSite | LinkFact LinkSite | HitFact HitSite
 --   linking        parent position, child handle and original site
 --   hits_in        child handle and pinned answer
 --   repeated_reads new position and earlier read position
-let endings = input "end" : (AssignmentId, (int, Text, EndSite))
+input end as raw_end : (AssignmentId, (int, Text, EndSite));
+let endings = raw_end
     | map((id, (i, h, v)) -> (id, (i, h, v inject EndFact)));
-let linking = input "link" : (AssignmentId, (int, Text, LinkSite))
+input link as raw_link : (AssignmentId, (int, Text, LinkSite));
+let linking = raw_link
     | map((id, (i, h, v)) -> (id, (i, h, v inject LinkFact)));
-let hits_in = input "hit" : (AssignmentId, (int, Text, HitSite))
+input hit as raw_hit : (AssignmentId, (int, Text, HitSite));
+let hits_in = raw_hit
     | map((id, (i, h, v)) -> (id, (i, h, v inject HitFact)));
-let repeated_reads = input "reread" : (AssignmentId, (int, Text, RepeatedRead))
+input reread as raw_reread : (AssignmentId, (int, Text, RepeatedRead));
+let repeated_reads = raw_reread
     | map((id, (i, h, v)) -> (id, (i, h, v inject RepeatedFact)));
 
 -- Data and declarations. One action declaration can bring its rules and a
 -- count to follow. These extra rows have their own ordinals even though they
 -- came from one worker fact.
-let reading = input "read" : (AssignmentId, (int, Text, ReadInput))
+input read as raw_read : (AssignmentId, (int, Text, ReadInput));
+let reading = raw_read
     | map((id, (i, h, v)) -> (id, (i, h, v inject ReadFact)));
-let declaring = input "intent" : (AssignmentId, (int, Text, WireIntent))
+input intent as raw_intent : (AssignmentId, (int, Text, WireIntent));
+let declaring = raw_intent
     | map((id, (i, h, v)) -> (id, (i, h, v inject IntentFact)));
 
 --   reading      actual read or a record of a blocked lookup
@@ -143,26 +149,32 @@ let declaring = input "intent" : (AssignmentId, (int, Text, WireIntent))
 --
 -- One purchase can take units from two such pools. Both rows need the same
 -- call handle, even though their ordinals must differ.
-let rules_in = input "rule" : (AssignmentId, (int, Text, RuleInput))
+input rule as raw_rule : (AssignmentId, (int, Text, RuleInput));
+let rules_in = raw_rule
     | map((id, (i, h, v)) -> (id, (i, h, v inject RuleFact)));
-let stock_in = input "stock" : (AssignmentId, (int, Text, StockInput))
+input stock as raw_stock : (AssignmentId, (int, Text, StockInput));
+let stock_in = raw_stock
     | map((id, (i, h, v)) -> (id, (i, h, v inject StockFact)));
 
 -- Group evidence. For a pending pair with the effect already complete and
 -- the observation missing, the two rows are HiddenFact and ObservationFact.
 -- The hidden position has no receipt, price or authority to compensate.
-let withholding = input "hidden" : (AssignmentId, (int, Text, (WaitGroup, int)))
+input hidden as raw_hidden : (AssignmentId, (int, Text, (WaitGroup, int)));
+let withholding = raw_hidden
     | map((id, (i, h, v)) -> (id, (i, h, v inject HiddenFact)));
-let observing = input "observation" : (AssignmentId, (int, Text, (WaitGroup, WireIntent)))
+input observation as raw_observation : (AssignmentId, (int, Text, (WaitGroup, WireIntent)));
+let observing = raw_observation
     | map((id, (i, h, v)) -> (id, (i, h, v inject ObservationFact)));
-let using_receipt = input "use" : (AssignmentId, (int, Text, (WaitGroup, UseSite)))
+input use as raw_use : (AssignmentId, (int, Text, (WaitGroup, UseSite)));
+let using_receipt = raw_use
     | map((id, (i, h, v)) -> (id, (i, h, v inject UseFact)));
 
 --   withholding    group bounds and a site number only
 --   observing      group bounds and an observation intent
 --   using_receipt  group bounds and an effect use
 --   inverse_sites  compensation site and earlier forward site
-let inverse_sites = input "reverse" : (AssignmentId, (int, Text, Reversal))
+input reverse as raw_reverse : (AssignmentId, (int, Text, Reversal));
+let inverse_sites = raw_reverse
     | map((id, (i, h, v)) -> (id, (i, h, v inject ReverseFact)));
 
 -- Permanent decisions. Keep each result, quantity and alternative separate
@@ -171,11 +183,14 @@ let inverse_sites = input "reverse" : (AssignmentId, (int, Text, Reversal))
 --   deciding     one proposal and its review terms
 --   items_in     a result per business position
 --   choices_in   alternatives a later reviewer may select
-let deciding = input "proposal" : (AssignmentId, (int, Text, DecisionSite))
+input proposal as raw_proposal : (AssignmentId, (int, Text, DecisionSite));
+let deciding = raw_proposal
     | map((id, (i, h, v)) -> (id, (i, h, v inject FinalFact)));
-let items_in = input "item" : (AssignmentId, (int, Text, ItemValue))
+input item as raw_item : (AssignmentId, (int, Text, ItemValue));
+let items_in = raw_item
     | map((id, (i, h, v)) -> (id, (i, h, v inject ItemFact)));
-let choices_in = input "branch" : (AssignmentId, (int, Text, BranchValue))
+input branch as raw_branch : (AssignmentId, (int, Text, BranchValue));
+let choices_in = raw_branch
     | map((id, (i, h, v)) -> (id, (i, h, v inject BranchFact)));
 
 -- 3. When may facts escape the inbox?

@@ -2,12 +2,12 @@
 +++ optimized
 @@ -2,7 +2,6 @@
  -- Imported histories advance to G = [0].
- let request = input 0 : ((int, int, List(int), List(int), int, int), ());
- let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
--let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
- let friend = input "friend" : (int, (int, int)); -- Reuse the bound trace's index.
- let place = input "place" : (int, (List(int), List(int), int)); -- Reuse the bound trace's index.
- let by_name = input "place_by_name" : (List(int), int); -- Reuse the bound trace's index.
+ input 0 as request : ((int, int, List(int), List(int), int, int), ());
+ input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
+-input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
+ input friend : (int, (int, int)); -- Reuse the bound trace's index.
+ input place : (int, (List(int), List(int), int)); -- Reuse the bound trace's index.
+ input place_by_name as by_name : (List(int), int); -- Reuse the bound trace's index.
 @@ -12,21 +11,18 @@
  let asked_join = asked_idx | join(by_name, (_, (req, x)) -> (x, req));
  let asked_idx2 = asked_join | arrange;
@@ -34,29 +34,36 @@
  let hop1_map = asked | map((rid, (who, x, y, _, _)) -> (who, (rid, who, x, y)));
  let hop1_idx = hop1_map | arrange;
  let hop1 = hop1_idx | join(friend, (_, (req, (f, _))) -> (f, req));
-@@ -38,19 +34,16 @@
+@@ -38,24 +34,16 @@
  let circle_join = circle_idx | join(person, (node, ((rid, _, x, y), (_, _, _, _, _, _, _, city, _, _, _))) -> (city, (rid, node, x, y)));
  let circle_idx2 = circle_join | arrange;
  let circle_join2 = circle_idx2 | join(place, (_, ((rid, node, x, y), (_, _, home))) -> ((rid, node), (x, y, home)));
 -let circle_filter2 = circle_join2 | filter((_, (x, y, home)) -> ((home, x) ne, (home, y) ne) all);
 -let circle_map = circle_filter2 | map((key, _) -> (key, ()));
--let circle_idx3 = circle_map | arrange;
+-let circle_map2 = circle_map | map(x -> (x, ()));
+-let circle_idx3 = circle_map2 | arrange;
+-let circle_reduce = circle_idx3 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
+-let circle = circle_reduce | map((x, ()) -> x);
 +let circle_rows2 = circle_join2 | filter((_, (x, y, home)) -> ((home, x) ne, (home, y) ne) all) | map((key, _) -> (key, ()));
 +let circle_idx3 = circle_rows2 | arrange;
- let circle = circle_idx3 | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
++let circle = circle_idx3 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
  let visits_idx = visits | arrange;
- let seen = visits_idx | join(circle, (key, ((ix, iy), ())) -> (key, (ix, iy)));
+-let circle_idx4 = circle | arrange;
+-let seen = visits_idx | join(circle_idx4, (key, ((ix, iy), ())) -> (key, (ix, iy)));
 -let in_x_filter = seen | filter((_, (ix, _)) -> (ix, 1) eq);
--let in_x_map = in_x_filter | map((key, _) -> (key, ()));
--let in_x_idx = in_x_map | arrange;
-+let in_x_rows = seen | filter((_, (ix, _)) -> (ix, 1) eq) | map((key, _) -> (key, ()));
+-let in_x_map = in_x_filter | map((key, _) -> key);
+-let in_x_map2 = in_x_map | map(x -> (x, ()));
+-let in_x_idx = in_x_map2 | arrange;
++let seen = visits_idx | join(circle, (key, ((ix, iy), ())) -> (key, (ix, iy)));
++let in_x_rows = seen | filter((_, (ix, _)) -> (ix, 1) eq) | map((a, _) -> (a, ()));
 +let in_x_idx = in_x_rows | arrange;
- let in_x = in_x_idx | reduce((_, vals) -> let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter);
+ let in_x = in_x_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
 -let in_y_filter = seen | filter((_, (_, iy)) -> (iy, 1) eq);
--let in_y_map = in_y_filter | map((key, _) -> (key, ()));
--let in_y_idx = in_y_map | arrange;
-+let in_y_rows = seen | filter((_, (_, iy)) -> (iy, 1) eq) | map((key, _) -> (key, ()));
+-let in_y_map = in_y_filter | map((key, _) -> key);
+-let in_y_map2 = in_y_map | map(x -> (x, ()));
+-let in_y_idx = in_y_map2 | arrange;
++let in_y_rows = seen | filter((_, (_, iy)) -> (iy, 1) eq) | map((a, _) -> (a, ()));
 +let in_y_idx = in_y_rows | arrange;
- let in_y = in_y_idx | reduce((_, vals) -> let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter);
+ let in_y = in_y_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
  let counts = in_x | join(in_y);
  let ranked_map = counts | map(((rid, node), (nx, ny)) -> (node, (rid, nx, ny)));

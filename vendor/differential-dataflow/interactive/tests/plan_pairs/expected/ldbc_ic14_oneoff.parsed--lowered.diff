@@ -1,15 +1,15 @@
 --- parsed
 +++ lowered
-@@ -1,24 +1,71 @@
+@@ -1,23 +1,72 @@
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
- let request = input 0 : ((int, int, int), ());
--let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
--let pals = input "friend_pair" : ((int, int), ());
--let weighted = input "weighted" : (int, (int, int));
-+let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
-+let pals = input "friend_pair" : ((int, int), ()); -- Reuse the bound trace's index.
-+let weighted = input "weighted" : (int, (int, int)); -- Reuse the bound trace's index.
+ input 0 as request : ((int, int, int), ());
+-input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+-input friend_pair as pals : ((int, int), ());
+-input weighted : (int, (int, int));
++input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
++input friend_pair as pals : ((int, int), ()); -- Reuse the bound trace's index.
++input weighted : (int, (int, int)); -- Reuse the bound trace's index.
  let starts = request | map(((rid, from, _), ()) -> ((rid, from), 0));
  let dist = loop {
 -    let grow = dist | map(((rid, node, cost), ()) -> (node, (rid, cost))) | join(weighted, (_, ((rid, cost), (next, w))) -> ((rid, next), (cost, w) add));
@@ -42,16 +42,18 @@
 +let targets = targets_idx | join(best_idx2, (key, ((), _)) -> (key, ()));
  let back = loop {
 -    let up = back | join(pred, ((rid, _), ((), u)) -> ((rid, u), ()));
--    set back = targets + up | map((k, v) -> ((k, v), ())) | reduce((_, vals) -> vals map (((), _) -> ((), 1))) | map((kv, ()) -> kv);
+-    set back = targets + up | distinct;
 +    -- Loop depth 1. The new coordinate starts at zero.
 +    var back;
 +    let back_idx = back | arrange;
 +    let pred_idx = ::pred | arrange;
 +    let up = back_idx | join(pred_idx, ((rid, _), ((), u)) -> ((rid, u), ()));
 +    let back_rows = ::targets + up;
-+    let back_idx2 = back_rows | arrange;
-+    let back_reduce = back_idx2 | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
-+    set back = back_reduce;
++    let back_map = back_rows | map(x -> (x, ()));
++    let back_idx2 = back_map | arrange;
++    let back_reduce = back_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
++    let back_map2 = back_reduce | map((x, ()) -> x);
++    set back = back_map2;
  };
 -let next = pred | join(back::back, ((rid, v), (u, ())) -> ((rid, u), v)) | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
 -let first = request | map(((rid, from, _), ()) -> ((rid, from), ())) | join(back::back, ((rid, from), ((), ())) -> ((rid, from, from enlist), ()));
@@ -75,15 +77,13 @@
 +    let walk_rows = ::first + step;
 +    set walk = walk_rows;
  };
--let answer = walk::walk | map(((rid, node, path), ()) -> ((rid, node), path)) | join(targets, ((rid, node), (path, ())) -> ((rid, node), path)) | join(best, ((rid, _), (path, cost)) -> ((rid, 0), (path, cost)));
--output "answer" = answer | arrange;
+-output answer = walk::walk | map(((rid, node, path), ()) -> ((rid, node), path)) | join(targets, ((rid, node), (path, ())) -> ((rid, node), path)) | join(best, ((rid, _), (path, cost)) -> ((rid, 0), (path, cost))) | arrange;
 +let answer_map = walk::walk | map(((rid, node, path), ()) -> ((rid, node), path));
 +let answer_idx = answer_map | arrange;
 +let targets_idx2 = targets | arrange;
 +let answer_join = answer_idx | join(targets_idx2, ((rid, node), (path, ())) -> ((rid, node), path));
 +let answer_idx2 = answer_join | arrange;
 +let best_idx3 = best | arrange;
-+let answer = answer_idx2 | join(best_idx3, ((rid, _), (path, cost)) -> ((rid, 0), (path, cost)));
-+let answer_idx3 = answer | arrange;
++let answer_join2 = answer_idx2 | join(best_idx3, ((rid, _), (path, cost)) -> ((rid, 0), (path, cost)));
 +-- Renderer: publish the existing arrangement.
-+output "answer" = answer_idx3;
++output answer = answer_join2 | arrange;

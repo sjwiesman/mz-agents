@@ -518,10 +518,10 @@ def test_conflicted_request_moves_nothing(firm, channel):
     # A request that waits reserves its units. One that is refused loses them as a penalty.
     cause = "(2, 0)" if firm else "(1, 0)"
     program = f"""
-    let asks = input "asks" : (int, int);
-    let claims = input "claims" : (int, int);
-    let contests = input "contests" : (int, int);
-    let needs = input "needs" : (int, int);
+    input asks : (int, int);
+    input claims : (int, int);
+    input contests : (int, int);
+    input needs : (int, int);
     let answer = call decide {{
         asks = asks, blocked = asks | filter((_, _) -> 0) | map((i, _) -> (i, ())),
         facts = asks | map((_, _) -> (0, 1)) | distinct,
@@ -533,10 +533,10 @@ def test_conflicted_request_moves_nothing(firm, channel):
         tentative = asks | filter((_, _) -> 0) | map((i, _) -> (i, ())),
         reservers = asks | map((i, _) -> (i, ())), lasting = asks | filter((_, _) -> 0)
     }};
-    output "granted" = answer::granted;
-    output "conflicted" = answer::conflicted;
-    output "reserving" = answer::reserving;
-    output "failed" = answer::failed;
+    output granted = answer::granted;
+    output conflicted = answer::conflicted;
+    output reserving = answer::reserving;
+    output failed = answer::failed;
     """
 
     async def main():

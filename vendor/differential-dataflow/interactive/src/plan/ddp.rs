@@ -5,6 +5,7 @@ use std::fmt::Write;
 
 use corgi::Shape;
 use crate::ir::{Lambda, LinearOp, Reducer};
+use crate::names::identifier;
 use crate::scope_ir::{Item, Node, Ref, Scope, Source};
 use crate::shapes::{self, ItemShapes, ScopeShapes};
 use super::Report;
@@ -117,15 +118,6 @@ struct Printer<'a> {
     counts: LambdaCounts,
 }
 
-fn identifier(text: &str) -> String {
-    let mut name: String = text.trim_start_matches("output ").chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
-    if name.is_empty() { name.push('x'); }
-    // The label of a numbered input is its digits; its local name is `input<N>`.
-    if crate::scope_ir::InputId::is_number(&name) { name.insert_str(0, "input"); }
-    if name.as_bytes()[0].is_ascii_digit() || crate::ir::KEYWORDS.contains(&name.as_str()) { name.insert_str(0, "x_"); }
-    name
-}
-
 fn fresh(base: &str, used: &mut BTreeSet<String>, next: &mut BTreeMap<String, usize>) -> String {
     let base = identifier(base);
     let mut name = base.clone();
@@ -134,8 +126,8 @@ fn fresh(base: &str, used: &mut BTreeSet<String>, next: &mut BTreeMap<String, us
     name
 }
 
-// IR producers can use export names such as "demand:0". Nested exports
-// need local DDP bindings; only root trace names can remain quoted strings.
+// IR producers can use export names that are not identifiers. Nested exports
+// need local DDP bindings; a root export needs its own name, or the plan is not printed.
 fn export_names(scope: &Scope) -> Vec<String> {
     let mut used: BTreeSet<_> = scope.names.iter().map(|(name, _)| name.clone())
         .chain(scope.vars.iter().map(|v| v.name.clone()))
@@ -168,7 +160,9 @@ impl Names {
         used.extend(export_names(scope));
         let mut next = BTreeMap::new();
         let mut aliases = HashMap::new();
-        for (name, r) in &scope.names { aliases.entry(r.clone()).or_insert_with(|| name.clone()); }
+        // An output's name is its own, so an input that it publishes needs another.
+        let outputs: BTreeSet<_> = scope.exports.iter().filter(|_| parent.is_none()).map(|e| &e.name).collect();
+        for (name, r) in scope.names.iter().filter(|(n, r)| !matches!(r, Ref::Import(_)) || !outputs.contains(n)) { aliases.entry(r.clone()).or_insert_with(|| name.clone()); }
         let authored = |r: &Ref| aliases.get(r).cloned();
         let imports: Vec<String> = scope.imports.iter().enumerate().map(|(i, import)| match &import.from {
             Source::Parent(r) => {
@@ -290,8 +284,6 @@ impl Printer<'_> {
         })
     }
 
-    fn row(&mut self, row: &(Shape, Shape)) -> Result<String, String> { self.shape(&Shape::Prod(vec![row.0.clone(), row.1.clone()])) }
-
     fn lambda(&mut self, lambda: &Lambda, input: Option<Shape>) -> Result<String, String> {
         let input = input.ok_or("lambda input shape is unknown")?;
         let graph = lambda.graph()?;
@@ -313,6 +305,16 @@ impl Printer<'_> {
     }
 
     fn scope(&mut self, scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Scope, &Names, &[bool])>, depth: usize, level: crate::level::Level, out: &mut String) -> Result<(), String> {
+        // A printed name must be of one thing, or the text would not parse, or would read the other.
+        let clash = |name: &str| Err(format!("`{name}` names two things in scope `{}`", scope.name));
+        let children: BTreeSet<_> = scope.items.iter().filter_map(|i| if let Item::Sub(s) = i { Some(&s.name) } else { None }).collect();
+        let vars: Vec<_> = scope.vars.iter().enumerate().map(|(i, v)| (&v.name, Ref::Var(i))).collect();
+        let mut bound = BTreeMap::new();
+        for (name, r) in scope.names.iter().map(|(n, r)| (n, r)).chain(vars.iter().map(|(n, r)| (*n, r))).chain(scope.exports.iter().map(|e| (&e.name, &e.value))) {
+            if children.contains(name) || *bound.entry(name).or_insert(r) != r { return clash(name); }
+        }
+        // An output defines its name, so it cannot have the name even of the variable it publishes.
+        if let Some(e) = scope.exports.iter().find(|e| parent.is_none() && matches!(e.value, Ref::Var(i) if scope.vars[i].name == e.name)) { return clash(&e.name); }
         let names = Names::new(scope, parent.map(|(s, n, _)| (s, n)));
         let indent = "    ".repeat(depth);
         if scope.kind == crate::scope_ir::ScopeKind::Loop {
@@ -332,23 +334,16 @@ impl Printer<'_> {
             match &imp.from {
                 Source::Input(_) | Source::Trace(_) => {
                     // An input is written by its label; a bound input's binding belongs to the load.
-                    let source = if crate::scope_ir::InputId::is_number(&imp.name) {
-                        format!("input {}", imp.name)
-                    } else if crate::scope_ir::InputId::is_name(&imp.name) {
-                        format!("input {}", quoted(&imp.name)?)
-                    } else {
-                        return Err(format!("source {:?} has no input label", imp.name));
-                    };
-                    let shape = imp.shape.clone().or_else(|| shapes.imports[i].as_ref().map(|s| (s.key.clone(), s.val.clone()))).ok_or("source shape unknown")?;
+                    let shape = imp.shape.clone().or_else(|| shapes.imports[i].as_ref().map(|s| s.row.clone())).ok_or("source shape unknown")?;
                     let index = if imports[i] { " -- Reuse the bound trace's index." } else { "" };
-                    writeln!(out, "{indent}let {name} = {source} : {};{index}", self.row(&shape)?).unwrap();
+                    writeln!(out, "{indent}{} : {};{index}", input(&imp.name, name)?, self.shape(&shape)?).unwrap();
                     defined.insert(name.clone());
                 }
                 Source::Parent(_) => {},
             }
         }
         for var in &scope.vars {
-            let shape = var.shape.as_ref().map(|s| self.row(s).map(|s| format!(" : {s}"))).transpose()?.unwrap_or_default();
+            let shape = var.shape.as_ref().map(|s| self.shape(s).map(|s| format!(" : {s}"))).transpose()?.unwrap_or_default();
             writeln!(out, "{indent}var {}{shape};", var.name).unwrap();
             defined.insert(var.name.clone());
         }
@@ -359,7 +354,24 @@ impl Printer<'_> {
             .filter(|(_, name)| !names.root && !name.contains("::"))
             .map(|(export, name)| (name, &export.value));
         let unread = unread_imports(scope, &names);
-        for (name, r) in scope.names.iter().map(|(n, r)| (n, r)).chain(exports).chain(unread.iter().map(|(n, r)| (n, r))) {
+        // An output that names an item is printed as that item's definition.
+        let mut heads: Vec<Option<String>> = vec![None; scope.items.len()];
+        let mut outputs = BTreeMap::new();
+        for export in scope.exports.iter().filter(|_| names.root) {
+            if !crate::scope_ir::InputId::is_name(&export.name) { return Err(format!("output {:?} is not a DDP identifier", export.name)); }
+            let storage = if crate::scope_ir::indexed(&scope.items, &imports, &export.value) {
+                "publish the existing arrangement"
+            } else {
+                "build an export arrangement"
+            };
+            let shape = export.shape.as_ref().map(|s| self.shape(s).map(|s| format!(" : {s}"))).transpose()?.unwrap_or_default();
+            let head = format!("-- Renderer: {storage}.\n{indent}output {}{shape}", export.name);
+            match &export.value {
+                Ref::Local(i) if names.items[*i] == export.name => heads[*i] = Some(head),
+                value => { outputs.insert(&export.name, format!("{head} = {};", names.raw(value))); }
+            }
+        }
+        for (name, r) in scope.names.iter().map(|(n, r)| (n, r)).filter(|(n, _)| !outputs.contains_key(n)).chain(exports).chain(unread.iter().map(|(n, r)| (n, r))) {
             let at = match r { Ref::Local(i) | Ref::ChildExport(i, _) => i + 1, _ => 0 };
             aliases_at[at].push((name, r));
         }
@@ -374,7 +386,8 @@ impl Printer<'_> {
                 }
                 Item::Op(node) => {
                     let name = names.items[i].clone();
-                    self.node(node, &name, &names, shapes, level, &indent, out)?;
+                    let head = heads[i].take().unwrap_or_else(|| format!("let {name}"));
+                    self.node(node, &head, &names, shapes, level, &indent, out)?;
                     defined.insert(name);
                 }
             }
@@ -386,14 +399,7 @@ impl Printer<'_> {
         for (export, local) in scope.exports.iter().zip(local_exports) {
             let value = names.of(&export.value);
             if depth == 0 {
-                let storage = if crate::scope_ir::indexed(&scope.items, &imports, &export.value) {
-                    "publish the existing arrangement"
-                } else {
-                    "build an export arrangement"
-                };
-                writeln!(out, "{indent}-- Renderer: {storage}.").unwrap();
-                let shape = export.shape.as_ref().map(|s| self.row(s).map(|s| format!(" : {s}"))).transpose()?.unwrap_or_default();
-                writeln!(out, "{indent}output {}{shape} = {value};", quoted(&export.name)?).unwrap();
+                if let Some(output) = outputs.get(&export.name) { writeln!(out, "{indent}{output}").unwrap(); }
             } else if !local.contains("::") && !defined.contains(&local) {
                 writeln!(out, "{indent}let {local} = {value};").unwrap();
                 defined.insert(local);
@@ -402,13 +408,13 @@ impl Printer<'_> {
         Ok(())
     }
 
-    fn node(&mut self, node: &Node, name: &str, names: &Names, shapes: &ScopeShapes, level: crate::level::Level, indent: &str, out: &mut String) -> Result<(), String> {
+    fn node(&mut self, node: &Node, head: &str, names: &Names, shapes: &ScopeShapes, level: crate::level::Level, indent: &str, out: &mut String) -> Result<(), String> {
         let expr = match node {
             Node::Linear { input, ops } => {
-                let mut row = shapes.of(input).map(|s| (s.key, s.val));
+                let mut row = shapes.of(input).map(|s| s.row);
                 let mut expr = names.of(input);
                 for op in ops {
-                    let shape = row.as_ref().map(|(k, v)| Shape::Prod(vec![k.clone(), v.clone()]));
+                    let shape = row.clone();
                     let (word, lambda) = match op {
                         LinearOp::Project(l) => ("map", Some(l)), LinearOp::Filter(l) => ("filter", Some(l)),
                         LinearOp::FlatMap(l) => ("flatmap", Some(l)),
@@ -417,7 +423,7 @@ impl Printer<'_> {
                     };
                     expr += &format!(" | {word}");
                     if let Some(l) = lambda { expr += &format!("({})", self.lambda(l, shape)?); }
-                    row = row.and_then(|(k, v)| shapes::linear_shapes(std::slice::from_ref(op), k, v, level).ok()?.pop());
+                    row = row.and_then(|row| shapes::linear_shapes(std::slice::from_ref(op), row, level).ok()?.pop());
                 }
                 expr
             }
@@ -425,29 +431,28 @@ impl Printer<'_> {
             Node::Arrange(r) => format!("{} | arrange", names.of(r)),
             Node::Join { left, right, projection } if projection.returns_input() => format!("{} | join({})", names.of(left), names.of(right)),
             Node::Join { left, right, projection } => {
-                let input = shapes.of(left).zip(shapes.of(right)).map(|(l, r)| Shape::Prod(vec![l.key, Shape::Prod(vec![l.val, r.val])]));
+                let input = shapes.of(left).zip(shapes.of(right)).and_then(|(l, r)| l.join_row(&r).ok());
                 format!("{} | join({}, {})", names.of(left), names.of(right), self.lambda(projection, input)?)
             }
             Node::HalfJoin { stream, arrangement, strict, projection } if projection.returns_input() => format!("{} | half_join({}, {})", names.of(stream), names.of(arrangement), u8::from(*strict)),
             Node::HalfJoin { stream, arrangement, strict, projection } => {
-                let input = shapes.of(stream).zip(shapes.of(arrangement)).and_then(|(s, a)| s.half_join_row(a.val).ok());
+                let input = shapes.of(stream).zip(shapes.of(arrangement)).and_then(|(s, a)| s.half_join_row(&a).ok());
                 format!("{} | half_join({}, {}, {})", names.of(stream), names.of(arrangement), u8::from(*strict), self.lambda(projection, input)?)
             }
             Node::Reduce { input, reducer, limit } => {
                 let word = match reducer {
                     Reducer::Expr(l) => {
-                        let input = shapes.of(input).map(|s| Shape::Prod(vec![s.key, Shape::List(Box::new(Shape::Prod(vec![s.val, s.diff])))]));
+                        let input = shapes.of(input).and_then(|s| s.reduce_row().ok());
                         format!("reduce({}{})", limit_text(*limit), self.lambda(l, input)?)
                     }
                 };
                 format!("{} | {word}", names.of(input))
             }
             Node::Inspect { input, label } => {
-                if identifier(label) != *label { return Err(format!("inspect label {label:?} is not a DDP identifier")); }
-                format!("{} | inspect({label})", names.of(input))
+                format!("{} | inspect({})", names.of(input), quoted(label)?)
             }
         };
-        writeln!(out, "{indent}let {name} = {expr};").unwrap();
+        writeln!(out, "{indent}{head} = {expr};").unwrap();
         Ok(())
     }
 }
@@ -463,8 +468,15 @@ pub(crate) fn limit_text(limit: Option<usize>) -> String {
     limit.map_or(String::new(), |k| format!("limit {k}, "))
 }
 
+/// `input label as name`, leaving out a name that is the label.
+fn input(label: &str, name: &str) -> Result<String, String> {
+    use crate::scope_ir::InputId;
+    if !InputId::is_number(label) && !InputId::is_name(label) { return Err(format!("source {label:?} has no input label")); }
+    Ok(if label == name { format!("input {label}") } else { format!("input {label} as {name}") })
+}
+
 fn quoted(text: &str) -> Result<String, String> {
-    if text.contains('"') { return Err("DDP quoted names cannot contain a quote".into()); }
+    if text.contains('"') { return Err("DDP text cannot contain a quote".into()); }
     Ok(format!("\"{text}\""))
 }
 
@@ -487,16 +499,16 @@ fn qualify(src: &str, types: &[(String, Vec<(String, Shape)>)]) -> String {
                 if c == '"' && next == '\\' { if let Some((_, escaped)) = chars.next() { out.push(escaped); } }
                 else if (c == '"' && next == '"') || (c == '#' && next == '\n') { break; }
             }
-        } else if c.is_ascii_alphabetic() || c == '_' {
-            let mut end = start + c.len_utf8();
-            while let Some(&(i, next)) = chars.peek() {
-                if !(next.is_ascii_alphanumeric() || next == '_' || next == ':') { break; }
-                chars.next(); end = i + next.len_utf8();
+        } else if let Some((mut word, mut rest)) = corgi::ident(&src[start..]) {
+            // A variant already written with its enum is one word, `Foo::Bar`.
+            while let Some((name, after)) = rest.strip_prefix("::").and_then(corgi::ident) {
+                word = format!("{word}::{name}").into();
+                rest = after;
             }
-            let word = &src[start..end];
-            let matches: Vec<_> = types.iter().filter(|(_, vs)| vs.iter().any(|(v, _)| v == word)).collect();
+            while chars.next_if(|&(i, _)| i < src.len() - rest.len()).is_some() {}
+            let matches: Vec<_> = types.iter().filter(|(_, vs)| vs.iter().any(|(v, _)| *v == word)).collect();
             if inject && matches.len() == 1 && !src.contains("enum ") { write!(out, "{}::{word}", matches[0].0).unwrap(); }
-            else { out.push_str(word); }
+            else { out.push_str(&word); }
             inject = word == "inject";
         } else { out.push(c); if !c.is_whitespace() { inject = false; } }
     }
@@ -519,14 +531,32 @@ mod tests {
     }
 
     #[test]
+    fn names_in_any_script_round_trip() {
+        let output = roundtrip(r#"
+            enum État = Payée int | Ouverte;
+            struct 注文 = { 数量: int, 単価: int };
+            input ventes as v : (int, 注文);
+            func 集計 { input 行 : (int, int); output 合計 = 行 | scale | count; }
+            let état = v | map((k, o : 注文) -> (k, o.数量 inject Payée));
+            let s = call 集計 { 行 = v | map((k, 注文 { 数量, 単価 }) -> (k, (数量, 単価) mul)) };
+            let β = loop { var α : (int, int); set α = α + s::合計 | distinct; };
+            output été = β::α;
+            output вид = état;
+        "#);
+        for name in ["input ventes", "output été", "output вид", "État::Payée"] { assert!(output.contains(name), "{name}: {output}"); }
+        // the names it makes up keep the letters of those they come from
+        assert!(!output.contains("__"), "{output}");
+    }
+
+    #[test]
     fn binding_a_trace_supplies_its_index() {
         let text = r#"
-            let x = input "x" : (int, int);
-            output "relay" = x;
-            output "min" = x | min;
+            input x : (int, int);
+            output relay = x;
+            output min = x | min;
         "#;
         let report = super::super::report_bound(text, &[("x", "p::x")],
-            &|_| Some((corgi::Shape::Int, corgi::Shape::Int)), &crate::passes::Config::all()).unwrap();
+            &|_| Some(corgi::Shape::Prod(vec![corgi::Shape::Int, corgi::Shape::Int])), &crate::passes::Config::all()).unwrap();
         let stage = report.stages.last().unwrap().print();
         assert!(stage.contains("as index: reuse arrangement"), "{stage}");
         let ddp = report.emit_ddp().unwrap().text;
@@ -538,15 +568,15 @@ mod tests {
     #[test]
     fn a_loop_reuses_its_parent_index_without_optimization() {
         let before = plan(r#"
-            let edges = input "edges" : (int, int);
-            let seed = input "seed" : (int, ());
+            input edges : (int, int);
+            input seed : (int, ());
             let index = edges | arrange;
             s: {
                 var seen : (int, ());
                 let step = seen | join(index, (_, ((), dst)) -> (dst, ()));
                 set seen = seed + step | distinct;
             }
-            output "seen" = s::seen;
+            output seen = s::seen;
         "#);
         // Reapplying the optimizer would hide an extra Arrange added by lowering.
         let text = before.emit_ddp().unwrap().text;
@@ -559,10 +589,10 @@ mod tests {
     #[test]
     fn named_inputs_round_trip() {
         let text = r#"
-            let a = input "first" : ((int), ());
-            let b = input 0 : ((int), ());
-            let c = input "third" : ((int), ());
-            output "out" = c + b + a;
+            input first as a : ((int), ());
+            input 0 as b : ((int), ());
+            input third as c : ((int), ());
+            output out = c + b + a;
         "#;
         let inputs = |report: &Report| {
             let mut inputs: Vec<_> = report.stages.last().unwrap().program.root.imports.iter()
@@ -571,7 +601,7 @@ mod tests {
             inputs
         };
         let output = roundtrip(text);
-        assert!(output.contains(r#"input "first""#) && output.contains(r#"input "third""#), "{output}");
+        assert!(output.contains("input first") && output.contains("input third"), "{output}");
         assert_eq!(inputs(&plan(text)), inputs(&plan(&output)), "{output}");
         use crate::scope_ir::InputId::{Name, Number};
         assert_eq!(inputs(&plan(text)), vec![Number(0), Name("first".into()), Name("third".into())]);
@@ -580,7 +610,7 @@ mod tests {
     #[test]
     fn source_names_types_aliases_and_scope_paths() {
         roundtrip(r#"
-            let source = input 0 : (int, ());
+            input 0 as source : (int, ());
             outer: {
                 first: { let result = source; }
                 second: { let result = outer::first::result; }
@@ -588,7 +618,7 @@ mod tests {
             }
             let answer = outer::result;
             let alias = answer;
-            output "out" = alias;
+            output out = alias;
         "#);
     }
 
@@ -603,8 +633,8 @@ mod tests {
             ("half_join", "b, 0, (k, ((l, r), _)) -> (k, (r, l))", true),
         ] {
             let left = if operator == "half_join" { "a | lift" } else { "a" };
-            let text = format!(r#"let a = input 0 : (int, int); let b = input 1 : (int, int);
-                output "out" = {left} | {operator}({args});"#);
+            let text = format!(r#"input 0 as a : (int, int); input 1 as b : (int, int);
+                output out = {left} | {operator}({args});"#);
             let report = plan(&text);
             for stage in DdpStage::ALL {
                 let printed = report.emit_ddp_at(stage).unwrap().text;
@@ -618,8 +648,8 @@ mod tests {
     #[test]
     fn concat_flattens_private_inputs_and_keeps_shared_ones() {
         let text = roundtrip(r#"
-            let a = input 0 : (int, ());
-            let b = input 1 : (int, ());
+            input 0 as a : (int, ());
+            input 1 as b : (int, ());
             let shared = a + b;
             let part = b + shared;
             let more = part + a;
@@ -632,11 +662,11 @@ mod tests {
     #[test]
     fn fused_names_and_generated_names_do_not_collide() {
         let output = roundtrip(r#"
-            let x = input 0 : (int, int);
+            input 0 as x : (int, int);
             let result_idx = x | map((k, v) -> (v, k));
             let intermediate = x | filter((k, _) -> (k, 0) gt);
             let result = intermediate | map((k, v) -> (k, v)) | join(result_idx);
-            output "out" = result;
+            output out = result;
         "#);
         assert!(output.contains("let result_idx ="));
         assert!(output.contains("| filter((k, _) -> (k, 0) gt)"));
@@ -645,47 +675,89 @@ mod tests {
 
     #[test]
     fn comparison_checks_edges_sharing_graphs_and_export_names() {
-        let source = r#"let a = input 0 : (int, int); let b = input 1 : (int, int);
-            let x = a | map((k, v) -> (k, (v, 1) add)); output "out" = x + b;"#;
+        let source = r#"input 0 as a : (int, int); input 1 as b : (int, int);
+            let x = a | map((k, v) -> (k, (v, 1) add)); output out = x + b;"#;
         let a = plan(source);
-        let renamed = plan(&source.replace("let a =", "let renamed =").replace("= a |", "= renamed |"));
+        let renamed = plan(&source.replace("input 0 as a", "input 0 as renamed").replace("= a |", "= renamed |"));
         assert!(a.compare_final(&renamed).is_empty());
-        for different in [source.replace("(v, 1) add", "(v, 2) add"), source.replace("x + b", "b + x"), source.replace("\"out\"", "\"other\"")] {
+        for different in [source.replace("(v, 1) add", "(v, 2) add"), source.replace("x + b", "b + x"), source.replace("output out", "output other")] {
             assert!(!a.compare_final(&plan(&different)).is_empty());
         }
     }
 
     #[test]
     fn incomplete_plans_are_not_emitted_as_executable_ddp() {
-        let report = super::super::report_bound(r#"output "out" = input "missing" : (int, ());"#, &[("missing", "absent::missing")], &|_| None, &crate::passes::Config::all()).unwrap();
+        let report = super::super::report_bound(r#"input missing : (int, ()); output out = missing;"#, &[("missing", "absent::missing")], &|_| None, &crate::passes::Config::all()).unwrap();
         assert!(report.emit_ddp().is_err());
+    }
+
+    /// Only a program not written as text can give one name to two things. Its plan is
+    /// refused, unless preparing it dropped one of the two.
+    #[test]
+    fn a_name_of_two_things_is_not_emitted() {
+        for (text, name) in [
+            ("input a : (int, int); let z = a | negate; output y = z | map((k, v) -> (v, k)); output w = a;", "z"),
+            ("input a : (int, int); s: { let n = ::a | negate; } let z = s::n; output y = z | map((k, v) -> (v, k)); output w = a;", "z"),
+            ("input a : (int, int); s: { let n = ::a | negate; } output y = s::n; output w = a;", "s"),
+            ("input a : (int, int); set v = a; output y = v | negate; output w = v;", "v"),
+            ("input a : (int, int); s: { let z = ::a | negate; let y = z + z; let w = ::a; } output o = s::y + s::w;", "z"),
+            ("input a : (int, int); s: { set v = ::a; let y = v | negate; let w = y + y; } output o = s::y + s::w;", "v"),
+        ] {
+            for config in [crate::passes::Config::none(), crate::passes::Config::all()] {
+                let mut program = crate::lower::lower_tree(crate::parse::pipe::parse(text));
+                let root = &mut program.root;
+                let scope = if text.contains("output w") { root } else {
+                    root.items.iter_mut().find_map(|i| if let Item::Sub(s) = i { Some(s) } else { None }).unwrap()
+                };
+                scope.exports.iter_mut().find(|e| e.name == "w").unwrap().name = name.into();
+                let report = super::super::report_program(program, &|_| None, &config).unwrap();
+                match report.emit_ddp() {
+                    Err(error) => assert!(error.contains("names two things"), "{error}"),
+                    Ok(emitted) => {
+                        assert!(config != crate::passes::Config::none(), "{}", emitted.text);
+                        assert!(report.compare_final(&plan(&emitted.text)).is_empty(), "{}", emitted.text);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Only a program not written as text can have such a label, and its plan would not parse.
+    #[test]
+    fn labels_that_are_not_names_are_not_emitted() {
+        let mut report = plan(r#"input edges : (int, int); output out = edges;"#);
+        assert!(report.emit_ddp().is_ok());
+        for label in ["let", "input", "a b"] {
+            for stage in &mut report.stages { stage.program.root.imports[0].name = label.into(); }
+            assert!(report.emit_ddp().is_err(), "{label}");
+        }
     }
 
     #[test]
     fn parsed_view_preserves_grouping_paths_and_all_statements() {
         let source = r#"
-            let a = input 0 : (int, int);
-            let b = input 1 : (int, int);
-            let unused = input 2 : (int, int);
+            input 0 as a : (int, int);
+            input 1 as b : (int, int);
+            input 2 as unused : (int, int);
             empty: {}
             nested: { let both = (a + b) + (a | negate); }
             let x = nested::both + (b | map((k, v) -> (v, k)));
-            output "all" = x | map((k, v) -> (v, k));
-            output "other" = a | map((k, v) -> (k, (v, 1) add));
+            output all = x | map((k, v) -> (v, k));
+            output other = a | map((k, v) -> (k, (v, 1) add));
         "#;
         let before = plan(source);
         let parsed = before.emit_ddp_at(DdpStage::Parsed).unwrap();
         let after = plan(&parsed.text);
         assert!(before.compare_final(&after).is_empty(), "{:?}", before.compare_final(&after));
         assert_eq!(parsed.text, after.emit_ddp_at(DdpStage::Parsed).unwrap().text);
-        assert!(parsed.text.contains("input 2 : (int, int)"));
+        assert!(parsed.text.contains("input 2 as unused : (int, int)"));
         assert!(parsed.text.contains("let empty = loop {\n};"));
         assert!(!parsed.text.contains(" | arrange"));
     }
 
     #[test]
     fn graph_wins_over_stale_source_and_uses_declared_sums() {
-        let report = plan("enum Member = User int | Group int; let x = input 0 : (int, Member); output \"out\" = x | map((k, v) -> (k inject Group, v));");
+        let report = plan("enum Member = User int | Group int; input 0 as x : (int, Member); output out = x | map((k, v) -> (k inject Group, v));");
         let mut printer = Printer { params: None, as_of: &report.as_of, context: &report.context, types: report.context.types.clone(), counts: LambdaCounts::default() };
         let mut lambda = Lambda::new("let (k, v) = input in (k inject Group, v)".into(), &report.context.scope);
         lambda.src = "let (k, v) = input in (k, v)".into();
@@ -702,8 +774,8 @@ mod tests {
         assert_eq!(output.lambdas.graph_changed, 0);
         assert!(before.compare_final(&plan(&output.text)).is_empty());
         assert_eq!(output.text, plan(&output.text).emit_ddp().unwrap().text);
-        let before = plan(r#"let a = input 0 : (int, ()); let b = input 1 : (int, ());
-            output "out" = a | lift | half_join(b, 1, (k, ((x, _), t)) -> (k, (x, t)));"#);
+        let before = plan(r#"input 0 as a : (int, ()); input 1 as b : (int, ());
+            output out = a | lift | half_join(b, 1, (k, ((x, _), t)) -> (k, (x, t)));"#);
         let output = before.emit_ddp().unwrap().text;
         assert!(output.contains("| lift | filter("), "{output}");
         assert!(!output.contains("Added by"));
@@ -712,22 +784,21 @@ mod tests {
     }
     #[test]
     fn hoisted_names_placement_and_aliases_are_stable() {
-        let text = r#"let rows = input 0 : (int, int);
+        let text = r#"input 0 as rows : (int, int);
             let reads = rows | filter((k, _) -> (k, 0) ge);
-            let occupied = rows | negate;
-            let tail = rows | filter((k, _) -> (k, 4) ge);
+            output occupied = rows | negate;
+            output tail = rows | filter((k, _) -> (k, 4) ge);
             child: {
                 let rk = ::reads | map((k, v) -> (v, k));
                 let occupied = ::reads | map((k, v) -> (k, (v, 1) add));
                 let both = rk + occupied;
             }
-            output "out" = child::both;
-            output "tail" = tail;
-            output "occupied" = occupied;"#;
+            output out = child::both;
+            "#;
         let output = roundtrip(text);
         assert!(output.contains("let rk = reads | map("), "{output}");
         assert!(output.contains("let reads_map = reads | map("), "{output}");
-        assert!(output.find("let rk =").unwrap() < output.find("let occupied =").unwrap(), "{output}");
+        assert!(output.find("let rk =").unwrap() < output.find("output occupied =").unwrap(), "{output}");
         let child = output.split("let child = loop {").nth(1).unwrap().split('}').next().unwrap();
         assert!(!child.contains("let rk") && !child.contains("let occupied"), "{output}");
     }
@@ -735,16 +806,16 @@ mod tests {
 
     #[test]
     fn hoisted_joins_follow_the_latest_input() {
-        let text = r#"let rows = input 0 : (int, int);
+        let text = r#"input 0 as rows : (int, int);
             let early = rows | map((k, v) -> (v, k));
             let late = rows | filter((k, v) -> (k, v) lt);
-            let between = rows | map((k, v) -> (k, v neg));
+            output between = rows | map((k, v) -> (k, v neg));
             child: { let pair = ::early | join(::late); }
-            output "out" = child::pair;
-            output "between" = between;"#;
+            output out = child::pair;
+            "#;
         let printed = roundtrip(text);
         assert!(printed.find("let late =").unwrap() < printed.find("let pair =").unwrap(), "{printed}");
-        assert!(printed.find("let pair =").unwrap() < printed.find("let between =").unwrap(), "{printed}");
+        assert!(printed.find("let pair =").unwrap() < printed.find("output between =").unwrap(), "{printed}");
         assert!(printed.contains("let pair = ::pair;"), "{printed}");
     }
 

@@ -26,7 +26,7 @@
 struct Reservation = { resource: Text, offer: Offer };
 var checking : (AssignmentId, Reservation);
 let reserved = starting_calls | join(offers, (k : Applicant, (id, offer)) -> (id, (k.resource, offer)));
-let authorize = input "authorize" : (AssignmentId, Text);
+input authorize : (AssignmentId, Text);
 
 -- unchecked carries only earlier reservations still waiting for a check.
 -- An already checked offer never returns for a second authorization.
@@ -86,7 +86,7 @@ let commands = unbounded + (sends | join(bounds));
 -- return for that same (slot, start) recover the trusted resource and offer.
 -- Samples have a separate count channel. Promotions use copies above.
 struct ProviderReply = { success: int, value: Text, usage: int };
-let replies_in = input "settlements" : (AssignmentId, ProviderReply);
+input settlements as replies_in : (AssignmentId, ProviderReply);
 
 --   replies_in         assignment -> (1 done, 0 refused, 2 unknown or 3 nothing, bytes, usage)
 --   returned_answers   assignment -> (operation, resource, offer, reply)
@@ -151,7 +151,7 @@ let external = completed_orders | map((r, (record, _, _, _)) -> (r, record))
 --
 -- counts_in gives only the assignment and amount. A worker cannot redirect
 -- the observation to a different partition by returning a different key.
-let counts_in = input "reports" : (AssignmentId, int);
+input reports as counts_in : (AssignmentId, int);
 let returned_counts = counts_in(id, n) * authorized(id, (_, (r, offer))) * done(id, _)
     |- (id, (r, offer, n));
 let reports = returned_counts | filter((_, (_, a : Offer, _)) -> (a.request.kind, () inject Sample) eq)
@@ -171,7 +171,7 @@ struct History = {
 };
 let local_log = results_local | map((r, (record : Record, old)) -> ((), (r, record, old, record.operation)))
     | join(selection_time, (_, ((r, record, old, op), t)) -> (r, (record, old, op, t)));
-output "history" = completed_orders + local_log | map((r, (record : Record, old, operation, start)) ->
+output history = completed_orders + local_log | map((r, (record : Record, old, operation, start)) ->
     let kind = record.request.kind match (Observe (_ -> "observe"), Maintain (_ -> "maintain"),
         Commit (_ -> "commit"), Promote (_ -> "promote"), Undo (_ -> "maintain"), Sample (_ -> "sample"),
         Lookup (_ -> "lookup")) in

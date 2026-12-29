@@ -46,10 +46,10 @@ SHUT = "shut"
 #   needs_started   the owner of each run that a worker gets
 #   needs_bound     every key with a final decision
 PROBE = """
-output "needs_seals" = seals | map(((o : Owner, q : Question), v) -> ((o.key, q.fn, q.args), v));
-output "needs_waits" = still_missing | map((_, (o : Owner, _)) -> (o, ())) | distinct;
-output "needs_started" = eval_starts | map((id : AssignmentId, (o, _)) -> (id, o));
-output "needs_bound" = bindings_now | filter((_, d : Decision) -> (d.status, () inject Pending) ne)
+output needs_seals = seals | map(((o : Owner, q : Question), v) -> ((o.key, q.fn, q.args), v));
+output needs_waits = still_missing | map((_, (o : Owner, _)) -> (o, ())) | distinct;
+output needs_started = eval_starts | map((id : AssignmentId, (o, _)) -> (id, o));
+output needs_bound = bindings_now | filter((_, d : Decision) -> (d.status, () inject Pending) ne)
     | map((key, _) -> (key, ()));
 """
 MISSING, UNREADABLE = "missing", "unreadable"

@@ -18,11 +18,11 @@ mod manifest;
 type Catalog = BTreeMap<String, RowShape>;
 
 /// The bindings a driver gives `text`: each named input whose label is the name of a provider
-/// output, with `.` written `_`, reads that output. Other inputs are fed.
+/// output reads that output. Other inputs are fed.
 fn bindings(text: &str, catalog: &Catalog) -> Vec<(String, String)> {
     let Ok(program) = std::panic::catch_unwind(|| interactive::lower::lower_tree(interactive::parse::pipe::parse(text))) else { return Vec::new() };
     program.root.imports.iter().filter(|i| matches!(i.from, Source::Input(_))).filter_map(|input| {
-        let found: Vec<&String> = catalog.keys().filter(|trace| trace.rsplit("::").next().unwrap().replace('.', "_") == input.name).collect();
+        let found: Vec<&String> = catalog.keys().filter(|trace| trace.rsplit("::").next().unwrap() == input.name).collect();
         assert!(found.len() <= 1, "input {:?} matches several traces: {found:?}", input.name);
         found.first().map(|trace| (input.name.clone(), trace.to_string()))
     }).collect()
@@ -44,16 +44,12 @@ struct Case {
     explain: bool,
     problem: Option<&'static str>,
     functions: &'static str,
-    parsed_distinct: bool,
 }
 
 impl Case {
     const fn new(name: &'static str, input: &'static str, providers: &'static [&'static str]) -> Self {
-        Self { name, input, providers, instance: name, explain: false, problem: None, functions: "none", parsed_distinct: false }
+        Self { name, input, providers, instance: name, explain: false, problem: None, functions: "none" }
     }
-    // Parsed output expands distinct before shapes are known; lowering the original
-    // can instead use the unit-valued fast path. Their collection graphs differ.
-    const fn parsed_distinct(mut self) -> Self { self.parsed_distinct = true; self }
     const fn instance(mut self, instance: &'static str) -> Self { self.instance = instance; self }
     const fn explain(mut self) -> Self { self.explain = true; self }
     const fn problem(mut self, problem: &'static str) -> Self { self.problem = Some(problem); self }
@@ -180,7 +176,7 @@ fn check_report(case: &Case, report: &Report) {
                     (Source::Trace(a), Source::Trace(b)) => a == b,
                     _ => false,
                 })
-                .and_then(|(_, shape)| shape.as_ref().map(|s| (s.key.clone(), s.val.clone())));
+                .and_then(|(_, shape)| shape.as_ref().map(|s| s.row.clone()));
             let masks = interactive::passes::projection::pushdown(&mut again, &source).unwrap();
             assert_eq!(masks, 0, "{}: {}: repeated projection count changed", case.name, stage.name);
             assert_eq!(format!("{again:?}"), format!("{:?}", stage.program), "{}: second projection changed the plan", case.name);
@@ -245,10 +241,7 @@ fn emitted(case: &Case, report: &Report, catalog: &Catalog) -> Vec<(String, Stri
             assert!(replanned.stages.iter().all(|s| s.problems.is_empty()), "{}: {}: emitted DDP has shape problems", case.name, stage.name());
             let differences = report.compare_final(&replanned);
             let stable = replanned.emit_ddp_at(stage).unwrap().text == text;
-            if stage == DdpStage::Parsed && case.parsed_distinct {
-                assert!(!differences.is_empty(), "{}: parsed distinct allowance is no longer needed", case.name);
-                assert!(stable, "{}: parsed distinct text changed", case.name);
-            } else if !differences.is_empty() || !stable {
+            if !differences.is_empty() || !stable {
                 assert!(stage == DdpStage::AsOf && as_of_reinsertion(report, &text, catalog, &Config::all()).unwrap(),
                     "{}: {}: final plan differs: {differences:?}; text stable={stable}", case.name, stage.name());
             }
@@ -361,7 +354,7 @@ fn reviewed_plan_pairs() {
 /// on both sides before classifying the known repeated insertion; compare the whole
 /// graph, including every scalar, with as-of insertion disabled on the second plan.
 fn as_of_reinsertion(report: &Report, text: &str, catalog: &Catalog, config: &Config) -> Result<bool, String> {
-    if !config.as_of_drop || report.timings.as_of_drop.changes == 0 { return Ok(false); }
+    if !config.as_of_drop || !report.stages.last().unwrap().changes.iter().any(|c| c.starts_with("inserted ")) { return Ok(false); }
     let source = |name: &str| catalog.get(name).cloned();
     let source = &source;
     let without = plan_text(text, catalog, &Config { as_of_drop: false, ..*config })?;

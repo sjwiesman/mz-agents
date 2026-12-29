@@ -16,9 +16,9 @@
 //!   `corgi::shape_of` (its evaluator on zero rows) for the shape a slot gives, so every shape rule
 //!   is the one the kernels enforce, and a program that types is a program that runs. `Err` is a
 //!   type error, reported with corgi's message.
-//! - **Compiling a slot** for the runtime to evaluate, one function per operator kind
-//!   (`compile_projection`, `compile_predicate`, `compile_flatmap`, `compile_reduce`,
-//!   `compile_join_function`).
+//! - **Compiling a slot** for the runtime to evaluate: a [`Kernel`], made by one function per
+//!   operator kind (`linear_kernels`, `join_kernel`, `half_join_kernel`, `reduce_kernel`).
+//!   `crate::validate` calls them, once per operator, and the renderer uses what they give.
 //! - **Composing lambdas** (`Lambda::compose`), which explain and the projection pass use to
 //!   write new slots from existing ones.
 //! - **Registered functions** ([`register`]): how an embedding program extends the language.
@@ -29,7 +29,7 @@
 //! columns) still appear outside this module, in the shapes pass and the runtime; this module is
 //! where the language is chosen, not yet where it is abstracted.
 
-use corgi::{ArithOp, Builder, CmpOp, Graph, NumOp, Op, Pred, Scalar, Shape, Handle, Heap};
+use corgi::{ArithOp, Builder, CmpOp, Demand, Graph, NumOp, Op, Pred, Scalar, Shape, Handle, Heap};
 
 pub(crate) mod print;
 pub(crate) mod normalize;
@@ -196,14 +196,15 @@ impl Projection {
     /// A deliberately small subset of Corgi: bindings, tuple patterns, field selections,
     /// tuples and unit. Reject arithmetic, calls, and all other expressions.
     pub(crate) fn parse(source: &str) -> Option<Self> {
+        use std::borrow::Cow;
         #[derive(Clone)]
-        enum Pattern<'a> { Name(&'a str), Tuple(Vec<Pattern<'a>>) }
-        struct Parser<'a> { tokens: Vec<&'a str>, at: usize, names: std::collections::BTreeMap<&'a str, Projection> }
+        enum Pattern<'a> { Name(Cow<'a, str>), Tuple(Vec<Pattern<'a>>) }
+        struct Parser<'a> { tokens: Vec<Cow<'a, str>>, at: usize, names: std::collections::BTreeMap<Cow<'a, str>, Projection> }
         impl<'a> Parser<'a> {
             fn eat(&mut self, token: &str) -> bool {
-                if self.tokens.get(self.at) == Some(&token) { self.at += 1; true } else { false }
+                if self.tokens.get(self.at).is_some_and(|t| t == token) { self.at += 1; true } else { false }
             }
-            fn next(&mut self) -> Option<&'a str> { let token = *self.tokens.get(self.at)?; self.at += 1; Some(token) }
+            fn next(&mut self) -> Option<Cow<'a, str>> { let token = self.tokens.get(self.at)?.clone(); self.at += 1; Some(token) }
             fn pattern(&mut self) -> Option<Pattern<'a>> {
                 if self.eat("(") {
                     let mut parts = Vec::new();
@@ -213,7 +214,7 @@ impl Projection {
             }
             fn bind(&mut self, pattern: &Pattern<'a>, value: Projection) -> Option<()> {
                 match pattern {
-                    Pattern::Name(name) => { self.names.insert(name, value); }
+                    Pattern::Name(name) => { self.names.insert(name.clone(), value); }
                     Pattern::Tuple(parts) => for (i, p) in parts.iter().enumerate() { self.bind(p, value.field(i)?)?; },
                 }
                 Some(())
@@ -234,24 +235,24 @@ impl Projection {
                     let mut parts = Vec::new();
                     if !self.eat(")") { loop { parts.push(self.expr()?); if self.eat(")") { break; } if !self.eat(",") { return None; } } }
                     if parts.is_empty() { Projection::Unit } else { Projection::Tuple(parts) }
-                } else { let name = self.next()?; self.names.get(name)?.clone() };
+                } else { let name = self.next()?; self.names.get(&name)?.clone() };
                 while self.eat(".") { value = value.field(self.next()?.parse().ok()?)?; }
                 Some(value)
             }
         }
         let mut tokens = Vec::new();
-        let mut start = 0;
-        let bytes = source.as_bytes();
-        while start < bytes.len() {
-            if bytes[start].is_ascii_whitespace() { start += 1; continue; }
-            let mut end = start + 1;
-            if bytes[start].is_ascii_alphanumeric() || bytes[start] == b'_' {
-                while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') { end += 1; }
-            } else if !b"(),.=".contains(&bytes[start]) { return None; }
-            tokens.push(&source[start..end]);
-            start = end;
+        let mut rest = source.trim_start();
+        while let Some(c) = rest.chars().next() {
+            let (token, after) = corgi::ident(rest).or_else(|| {
+                let end = if c.is_ascii_digit() { rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len()) }
+                    else if "(),.=_".contains(c) { 1 }
+                    else { return None };
+                Some((rest[..end].into(), &rest[end..]))
+            })?;
+            tokens.push(token);
+            rest = after.trim_start();
         }
-        let mut parser = Parser { tokens, at: 0, names: [("input", Self::Field(Vec::new()))].into_iter().collect() };
+        let mut parser = Parser { tokens, at: 0, names: [("input".into(), Self::Field(Vec::new()))].into_iter().collect() };
         let result = parser.expr()?;
         (parser.at == parser.tokens.len()).then_some(result)
     }
@@ -278,9 +279,10 @@ fn functions() -> &'static std::sync::RwLock<std::collections::HashMap<String, F
 /// Register `f` under its name, for programs parsed afterwards (the parser resolves calls
 /// against the registry). Registering a name again replaces it; a name may not shadow a builtin.
 pub fn register(f: Function) {
-    assert!(!is_base_word(f.name()) && !crate::ir::KEYWORDS.contains(&f.name()), "`{}` is a builtin or keyword and cannot be registered", f.name());
+    let name = crate::names::whole(f.name()).unwrap_or_else(|| panic!("`{}` is not a name, and cannot be registered", f.name())).into_owned();
+    assert!(!is_base_word(&name) && !crate::ir::KEYWORDS.contains(&name.as_str()), "`{}` is a builtin or keyword and cannot be registered", f.name());
     assert!(matches!(f.input(), corgi::Shape::Unit | corgi::Shape::Prod(_)), "`{}`: a function's input is `()` or the tuple of its arguments", f.name());
-    functions().write().unwrap().insert(f.name().to_string(), f);
+    functions().write().unwrap().insert(name, f);
 }
 
 /// Every registered function.
@@ -290,7 +292,7 @@ pub(crate) fn registered() -> Vec<Function> {
 
 /// The registered function called `name`, if any.
 pub fn lookup(name: &str) -> Option<Function> {
-    functions().read().unwrap().get(name).cloned()
+    functions().read().unwrap().get(crate::names::whole(name)?.as_ref()).cloned()
 }
 
 // ---------------------------------------------------------------------------
@@ -385,25 +387,25 @@ fn fold_negative_zero(b: &mut Builder<NumOp>, x: usize, zero: usize) -> usize {
     b.add(Op::Select, vec![choices])
 }
 
-/// The shape a slot gives over rows of `shapes`: corgi's typer, on its graph's input `Prod(shapes)`.
-pub(crate) fn slot_shape(lambda: &Lambda, shapes: &[Shape]) -> Res<Shape> {
-    corgi::shape_of(lambda.graph()?, &Shape::Prod(shapes.to_vec()))
+/// The shape a slot gives over `row`, the whole of its input: corgi's typer, on its graph.
+pub(crate) fn slot_shape(lambda: &Lambda, row: &Shape) -> Res<Shape> {
+    corgi::shape_of(lambda.graph()?, row)
 }
 
-/// A slot's graph over rows of `shapes`, compiled at them, and the shape it gives. Typechecked once
+/// A slot's graph over `row`, compiled at it, and the shape it gives. Typechecked once
 /// here, so an `Ok` kernel runs on every batch of these shapes.
-fn slot_graph(lambda: &Lambda, shapes: &[Shape]) -> Res<(corgi::Compiled, Shape)> {
-    let output = slot_shape(lambda, shapes)?;
+fn slot_graph(lambda: &Lambda, row: &Shape) -> Res<(corgi::Compiled, Shape)> {
+    let output = slot_shape(lambda, row)?;
     // Typed compilation removes proven patterns before normalizing the executable graph.
-    let compiled = corgi::compile(lambda.graph()?.as_ref().clone(), &Shape::Prod(shapes.to_vec()))?;
+    let compiled = corgi::compile(lambda.graph()?.as_ref().clone(), row)?;
     Ok((compiled, output))
 }
 
 /// Compile a `FlatMap`'s lambda → a corgi `List` column, one list per input row. A lambda that is
 /// not list-shaped is the type error: the backend explodes the column structurally.
-pub(crate) fn compile_flatmap(list: &Lambda, kshape: &Shape, vshape: &Shape) -> Res<Graph<NumOp>> {
-    match slot_graph(list, &[kshape.clone(), vshape.clone()])? {
-        (k, Shape::List(e)) => { crate::shapes::row_shape(*e)?; Ok(k.graph().clone()) },
+pub(crate) fn compile_flatmap(list: &Lambda, row: &Shape) -> Res<Graph<NumOp>> {
+    match slot_graph(list, row)? {
+        (k, Shape::List(_)) => Ok(k.graph().clone()),
         (_, other) => Err(format!("flatmap over a non-list: {other}")),
     }
 }
@@ -413,39 +415,133 @@ pub(crate) fn compile_flatmap(list: &Lambda, kshape: &Shape, vshape: &Shape) -> 
 /// that input, so the backend narrows it without compiling it again.
 pub(crate) fn compile_reduce(lambda: &Lambda, kshape: &Shape, vshape: &Shape, diff: &Shape) -> Res<corgi::Compiled> {
     let list = Shape::List(Box::new(Shape::Prod(vec![vshape.clone(), diff.clone()])));
-    match slot_graph(lambda, &[kshape.clone(), list])? {
+    match slot_graph(lambda, &Shape::Prod(vec![kshape.clone(), list]))? {
         (g, Shape::List(e)) if matches!(&*e, Shape::Prod(fs) if fs.len() == 2 && fs[1] == Shape::Int) => Ok(g),
         (_, other) => Err(format!("reduce output is not a list of (val, diff): {other}")),
     }
 }
 
-/// Compile a `JoinFunction`'s lambda → a `List` column of `((key, val), time, diff)`, one list per
+/// Compile a `JoinFunction`'s lambda → a `List` column of `(row, time, diff)`, one list per
 /// input row, with `time` a tuple of `width` `Int`s. Any other
 /// shape is the type error: the backend explodes the column structurally and joins the time lanes
 /// into the rows' times.
-pub(crate) fn compile_join_function(lambda: &Lambda, kshape: &Shape, vshape: &Shape, width: usize) -> Res<Graph<NumOp>> {
-    let (g, out) = slot_graph(lambda, &[kshape.clone(), vshape.clone()])?;
+pub(crate) fn compile_join_function(lambda: &Lambda, row: &Shape, width: usize) -> Res<Graph<NumOp>> {
+    let (g, out) = slot_graph(lambda, row)?;
     crate::shapes::join_function_output(&out, width)?;
     Ok(g.graph().clone())
 }
 
 /// Compile a `Filter` predicate → a mask column (nonzero keeps the row). A predicate must be an
 /// `Int`; any other shape is a type error.
-pub(crate) fn compile_predicate(cond: &Lambda, kshape: &Shape, vshape: &Shape) -> Res<Graph<NumOp>> {
-    match slot_graph(cond, &[kshape.clone(), vshape.clone()])? {
+pub(crate) fn compile_predicate(cond: &Lambda, row: &Shape) -> Res<Graph<NumOp>> {
+    match slot_graph(cond, row)? {
         (k, Shape::Int) => Ok(k.graph().clone()),
         (_, other) => Err(format!("a filter predicate must be an Int, got {other}")),
     }
 }
 
-/// Compile a projection over `rows`, the shapes of `(key, val)` or `(key, val0, val1)`: input
-/// `Prod(rows)`, output `Prod([newkey, newval])`. The result is compiled at that input, so the
-/// join backends narrow it without compiling it again.
-pub(crate) fn compile_projection(lambda: &Lambda, rows: &[Shape]) -> Res<corgi::Compiled> {
-    match slot_graph(lambda, rows)? {
-        (g, Shape::Prod(fs)) if fs.len() == 2 => Ok(g),
-        (_, other) => Err(format!("a projection gives (key, val), not {other}")),
+/// A slot compiled at the shape of the rows one operator reads: what the runtime evaluates.
+/// A [`Lambda`] is what was written, and has no shapes. The same lambda in two operators may
+/// compile to two kernels.
+pub(crate) struct Kernel {
+    pub(crate) graph: Graph<NumOp>,
+    /// The shape of the operator's rows: the tuple of the columns it reads.
+    pub(crate) input: Shape,
+    /// The part of `input` the graph takes. The caller need not gather the rest.
+    pub(crate) reads: Demand,
+}
+
+impl Kernel {
+    /// Rebuild the graph to take only the part of its input it reads.
+    fn narrowed(compiled: corgi::Compiled) -> Res<Self> {
+        let input = compiled.input().clone();
+        let narrowed = corgi::narrow(compiled, &Demand::All)?;
+        Ok(Kernel { graph: narrowed.graph, input, reads: narrowed.input })
     }
+
+    /// Evaluate a linear op's lambda on a batch held as the two [`columns`](crate::shapes::columns)
+    /// of its rows.
+    pub(crate) fn eval(&self, h: &mut Heap<'_>, keys: Handle, vals: Handle) -> Handle {
+        let input = if crate::shapes::is_pair(&self.input) { h.prod([keys, vals]) } else { h.release(vals); keys };
+        let shape = h.logical_shape(&input);
+        assert!(shape == self.input, "a batch of shape {shape} reached an operator compiled at {}", self.input);
+        h.eval(&self.graph, input).unwrap()
+    }
+}
+
+/// A reducer's kernel, over rows of a key and its list of `(value, diff)`.
+pub(crate) struct ReduceKernel {
+    pub(crate) kernel: Kernel,
+    /// How many of each key's first values the graph is handed, if not all.
+    pub(crate) limit: Option<usize>,
+    /// The shape of the input's diffs.
+    pub(crate) diff: Shape,
+    /// The reducer is invariant under consolidation of equal projected values.
+    pub(crate) project_values: bool,
+}
+
+/// Compile a chain of linear ops over rows of shape `row`, one per op. `None` for the ops
+/// without a lambda.
+pub(crate) fn linear_kernels(ops: &[crate::ir::LinearOp], row: Shape, level: crate::level::Level) -> Res<Vec<Option<Kernel>>> {
+    let steps = crate::shapes::linear_shapes(ops, row, level)?;
+    ops.iter().zip(steps).map(|(op, input)| {
+        let graph = compile_linear(op, &input, level.width())?;
+        Ok(graph.map(|graph| Kernel { graph, input, reads: Demand::All }))
+    }).collect()
+}
+
+/// Compile a join's projection over the shapes of the key and both values.
+pub(crate) fn join_kernel(projection: &Lambda, rows: [Shape; 3]) -> Res<Kernel> {
+    projection_kernel(&projection.on_join_columns(), &rows)
+}
+
+/// Compile a half join's projection over the shapes of the key and both values, with times of
+/// `width` coordinates.
+pub(crate) fn half_join_kernel(projection: &Lambda, [key, val0, val1]: [Shape; 3], width: usize) -> Res<Kernel> {
+    projection_kernel(&projection.on_half_join_columns(), &[key, val0, val1, crate::shapes::time_shape(width)])
+}
+
+/// Compile a projection over a tuple of columns.
+pub(crate) fn projection_kernel(projection: &Lambda, columns: &[Shape]) -> Res<Kernel> {
+    Kernel::narrowed(compile_projection(projection, &Shape::Prod(columns.to_vec()))?)
+}
+
+/// Compile a reducer over the shapes of the key, the value and the diff. `limit` is the number of
+/// values it reads, if not all.
+pub(crate) fn reduce_kernel(lambda: &Lambda, [key, val, diff]: [&Shape; 3], limit: Option<usize>) -> Res<ReduceKernel> {
+    let compiled = compile_reduce(lambda, key, val, diff)?;
+    // A limit observes whole-value order and entry boundaries. Demand alone does not prove
+    // that merging those entries is valid; the sum analysis also checks disappearing groups.
+    let project_values = limit.is_none() && crate::passes::reduce_demand::projection(&compiled).is_some();
+    Ok(ReduceKernel { kernel: Kernel::narrowed(compiled)?, limit, diff: diff.clone(), project_values })
+}
+
+/// Compile `op`'s lambda at the row it reads, with times of `width` coordinates. `None` for the
+/// ops without one.
+fn compile_linear(op: &crate::ir::LinearOp, row: &Shape, width: usize) -> Res<Option<Graph<NumOp>>> {
+    use crate::ir::LinearOp;
+    let (what, graph) = match op {
+        LinearOp::Project(p) => ("map", compile_projection(p, row).map(|c| c.graph().clone())),
+        LinearOp::Filter(cond) => ("filter", compile_predicate(cond, row)),
+        LinearOp::FlatMap(list) => ("flatmap", compile_flatmap(list, row)),
+        LinearOp::JoinFunction(lambda) => ("join_function", compile_join_function(lambda, row, width)),
+        LinearOp::Negate | LinearOp::Scale | LinearOp::Lift => return Ok(None),
+    };
+    graph.map(Some).map_err(|e| format!("{what}: type error at shape {row}: {e}"))
+}
+
+/// Compile a projection over `row`, a linear op's row or the tuple of a join's columns. It may
+/// give a row of any shape. The result is compiled at that input, so the
+/// join backends narrow it without compiling it again.
+pub(crate) fn compile_projection(lambda: &Lambda, row: &Shape) -> Res<corgi::Compiled> {
+    Ok(slot_graph(lambda, row)?.0)
+}
+
+/// Hold rows as the two [`columns`](crate::shapes::columns) their shape says.
+pub(crate) fn split_row(h: &mut Heap<'_>, row: Handle) -> (Handle, Handle) {
+    if crate::shapes::is_pair(&h.logical_shape(&row)) { return h.unpair(row); }
+    let vals = h.unit(h.rows(&row));
+    (row, vals)
 }
 
 /// The scope every DDIR program's lambdas start from: the Float functions, `bit_length`, and the
@@ -620,6 +716,32 @@ mod tests {
         specials.iter().flat_map(|&a| specials.iter().map(move |&b| (a, b))).collect()
     }
 
+    /// A lambda that only moves fields is recognized whatever its names, spelled in any way.
+    #[test]
+    fn projections_read_names_as_corgi_does() {
+        let swap = Projection::parse("let (a, b) = input in (b, a.0.1)");
+        assert!(swap.is_some());
+        for text in ["let (α, 数量) = input in (数量, α.0.1)", "let (e\u{301}, _b) = input in (_b, \u{e9}.0 .1)", "let (x1, b)=input in(b,x1.0.1)"] {
+            assert_eq!(Projection::parse(text), swap, "{text}");
+        }
+        for text in ["let a = input in b", "let a = input in (a, 1) add", "let x\u{fe0f} = input in x\u{fe0f}"] { assert_eq!(Projection::parse(text), None, "{text}"); }
+    }
+
+    /// A function is found by any spelling of its name, and its name is one a program can write.
+    #[test]
+    fn functions_register_under_their_names() {
+        struct Named(&'static str);
+        impl corgi::HostKernel for Named {
+            fn name(&self) -> &str { self.0 }
+            fn input(&self) -> &Shape { &Shape::Unit }
+            fn output(&self) -> &Shape { &Shape::Unit }
+            fn eval(&self, _: &mut Heap<'_>, input: Handle) -> Handle { input }
+        }
+        register(std::sync::Arc::new(Named("mesure\u{301}")));
+        assert!(lookup("mesur\u{e9}").is_some() && lookup("mesure\u{301}").is_some());
+        for name in ["_", "two words", "let", "fsqrt"] { assert!(std::panic::catch_unwind(|| register(std::sync::Arc::new(Named(name)))).is_err(), "{name}"); }
+    }
+
     /// What a Float word gives in Rust, a float or an integer.
     enum Rust { Float(Box<dyn Fn(f64, f64) -> f64>), Int(Box<dyn Fn(f64, f64) -> i64>) }
 
@@ -675,13 +797,13 @@ mod tests {
         ]);
         assert_eq!(floats(body, &finite), expected);
         // The kernels are typed: their operands must be Floats, and `fpowi`'s exponent an Int.
-        let int_pair = [Shape::Int, Shape::Int];
+        let int_pair = Shape::Prod(vec![Shape::Int, Shape::Int]);
         for bad in ["a call fsqrt", "a call fint", "(a, a) call fpow"] {
             let lambda = Lambda::new(format!("let (a, b) = input in {bad}"), &base_scope());
             assert!(slot_shape(&lambda, &int_pair).is_err(), "{bad}");
         }
         let lambda = Lambda::new("let (a, b) = input in (a, b) call fpowi".into(), &base_scope());
-        assert!(slot_shape(&lambda, &[Shape::Float, Shape::Float]).is_err());
+        assert!(slot_shape(&lambda, &Shape::Prod(vec![Shape::Float, Shape::Float])).is_err());
     }
 
     /// Spot checks of the chosen semantics, as constants.

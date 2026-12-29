@@ -492,7 +492,7 @@ fn execute(
                 Ok("bye".into())
             }
         },
-        Ok(PreparedCommand::Plan { name, program, width, timings, bindings }) => {
+        Ok(PreparedCommand::Plan { name, program, width, bindings }) => {
             // Only the responding worker needs the report. It reads the catalog in command
             // order, including successful loads and drops from this or other sessions.
             if let Some(response) = response.as_ref() {
@@ -505,7 +505,7 @@ fn execute(
                     },
                 ).and_then(|report| {
                     let printed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        report.print_with(interactive::plan::PrintOptions { timings, ..Default::default() })
+                        report.print_with(Default::default())
                     })).map_err(|_| "plan printing panicked".to_string())?;
                     for line in printed.text.lines() { send(response, reqid, "data", line.to_string()); }
                     let incomplete = !report.unresolved.is_empty() || report.stages.iter().any(|s| !s.problems.is_empty());
@@ -618,12 +618,10 @@ fn start_tail(
     if tails.contains_key(&key) {
         return Err(format!("tail reqid {:?} is already active", reqid));
     }
-    let mut trace = server
-        .published(name)
-        .ok_or_else(|| format!("no trace {:?}", name))?;
     // A frame with no time lanes is an untimed feed. Encode the unit point as scalar zero.
-    let width = server.trace_width(name).expect("a published trace has a width").max(1);
+    let width = server.trace_width(name).ok_or_else(|| format!("no trace {name:?}"))?.max(1);
     let as_of = server.trace_since(name).ok_or("trace history released")?.clone();
+    let mut trace = server.published(name).expect("a readable trace has a handle");
     if let (Some(response), ReadFormat::Corgi) = (response.as_ref(), format) {
         let (k, v) = server.trace_shape(name).expect("a published trace has a shape");
         let mut schema = format!("trace={name} key={k} val={v}");
@@ -794,7 +792,7 @@ mod tests {
                 let (resp, replies) = channel();
                 if worker.index() == 0 {
                     for (name, program) in [
-                        ("tiny", r#"output "out" = input 0 : (int, ());"#),
+                        ("tiny", r#"input 0 as rows : (int, ()); output out = rows;"#),
                         ("scc", include_str!("../../examples/programs/scc.ddp")),
                     ] {
                         let load = Cmd::Load {
@@ -842,8 +840,8 @@ mod tests {
 
     #[test]
     fn timed_batch_distributes_rows_and_replicates_its_bounds() {
-        let program = interactive::parse::pipe::parse(r#"output "x" = input 0 : (int, ());"#);
-        let shape = interactive::lower::lower_tree(program).root.imports[0].shape.clone().unwrap();
+        let program = interactive::parse::pipe::parse(r#"input 0 as rows : (int, ()); output x = rows;"#);
+        let shape = interactive::lower::lower_tree(program).root.imports[0].shape.as_ref().map(interactive::shapes::columns).unwrap();
         let mut decoder = FeedDecoder::new(&shape.0, &shape.1);
         for key in ["0", "1", "2", "3"] { decoder.push(key, None, 1).unwrap(); }
         let times = vec![vec![8, 0, 4, 8], vec![0, 7, 7, 1]];

@@ -730,9 +730,53 @@ impl RowModel for Val {
 
 /// The shape of a query row against `p`'s first export, `(key, (val, q))`,
 /// when the export's shape follows from `p`'s declared sources.
-fn query_shape(shapes: &crate::shapes::ScopeShapes) -> Option<(corgi::Shape, corgi::Shape)> {
-    let export = shapes.exports.first()?.clone()?;
-    Some((export.key, corgi::Shape::Prod(vec![export.val, corgi::Shape::Int])))
+fn query_shape(shapes: &crate::shapes::ScopeShapes) -> Option<crate::scope_ir::RowShape> {
+    let (key, val) = shapes.exports.first()?.as_ref()?.pair().ok()?;
+    Some(corgi::Shape::Prod(vec![key, corgi::Shape::Prod(vec![val, corgi::Shape::Int])]))
+}
+
+/// Write each row `x` that is not a `(key, val)` pair as `(x, ())`, the columns it is stored as, so
+/// that the rest of the transform reads only pairs.
+fn pad_rows(scope: &mut Scope, shapes: &crate::shapes::ScopeShapes) {
+    let bare = |shape: Option<crate::shapes::CollShape>| shape.is_some_and(|s| !crate::shapes::is_pair(&s.row));
+    let declared = scope.imports.iter_mut().map(|i| &mut i.shape).chain(scope.vars.iter_mut().map(|v| &mut v.shape)).chain(scope.exports.iter_mut().map(|e| &mut e.shape));
+    for row in declared.flatten() {
+        if !crate::shapes::is_pair(row) { *row = corgi::Shape::Prod(vec![row.clone(), corgi::Shape::Unit]); }
+    }
+    for (i, item) in scope.items.iter_mut().enumerate() {
+        let node = match (item, &shapes.items[i]) {
+            (Item::Sub(child), crate::shapes::ItemShapes::Sub(inner)) => { pad_rows(child, inner); continue }
+            (Item::Op(node), _) => node,
+            (Item::Sub(_), _) => unreachable!("a scope's shapes are a scope's"),
+        };
+        let gives = bare(shapes.of(&Ref::Local(i)));
+        let wrap = |lambda: &mut Lambda, reads: bool, padded: &str| {
+            if !reads && !gives { return; }
+            let pattern = if reads { "(x, ())" } else { "x" };
+            *lambda = Lambda::compose(pattern, &[(lambda, "x".into())], |rows| if gives { padded.replace("rows", &rows[0]) } else { rows[0].clone() });
+        };
+        match node {
+            Node::Linear { input, ops } => {
+                let reads = bare(shapes.of(input));
+                for op in ops {
+                    match op {
+                        LinearOp::Project(l) => wrap(l, reads, "(rows, ())"),
+                        LinearOp::Filter(l) => wrap(l, reads, "rows"),
+                        LinearOp::FlatMap(l) => wrap(l, reads, "rows map (x -> (x, ()))"),
+                        LinearOp::JoinFunction(l) => wrap(l, reads, "rows map ((x, t, d) -> ((x, ()), t, d))"),
+                        // `scale` has no lambda to give `(x, ())` in, so write it as the `join_function` it is.
+                        LinearOp::Scale if gives => {
+                            let zeros = vec!["0"; shapes.of(&Ref::Local(i)).expect("inferred").time].join(", ");
+                            *op = LinearOp::JoinFunction(Lambda::new(format!("let (x, r) = input in ((x, ()), ({zeros}), r) enlist"), &corgi::Scope::default()));
+                        }
+                        LinearOp::Negate | LinearOp::Scale | LinearOp::Lift => {}
+                    }
+                }
+            }
+            Node::Join { projection, .. } | Node::HalfJoin { projection, .. } => wrap(projection, false, "(rows, ())"),
+            Node::Concat(_) | Node::Arrange(_) | Node::Reduce { .. } | Node::Inspect { .. } => {}
+        }
+    }
 }
 
 /// The transform. The query arrives as one extra input labelled `query`, its rows `(key, (val, q))`: a row of the first
@@ -774,6 +818,10 @@ pub fn try_explain_with(p: &Program, options: Options) -> Result<Program, String
     let (shapes, problems) = crate::shapes::infer(p, &|_| None);
     // Otherwise a bad time can appear as a missing shape on the generated query input.
     if !problems.conflicts.is_empty() { return Err(format!("explain: {}", problems.conflicts.join("; "))); }
+    let mut p = p.clone();
+    pad_rows(&mut p.root, &shapes);
+    let p = &p;
+    let (shapes, _) = crate::shapes::infer(p, &|_| None);
     let n_sources = p.root.imports.len();
     let query = crate::scope_ir::InputId::Name("query".into());
     assert!(p.root.imports.iter().all(|imp| imp.from != Source::Input(query.clone())), "explain labels its query input `query`, which the program uses");
@@ -842,9 +890,9 @@ pub fn try_explain_with(p: &Program, options: Options) -> Result<Program, String
     for a in witness.keys().filter(|a| matches!(a.site, Site::Var(_))) {
         let dv = ex.variable(&format!("demand_var_{:?}_{:?}", a.path, a.site));
         if let (Ref::Var(i), Site::Var(v)) = (&dv, &a.site) {
-            if let Some(user) = shapes.at(&a.path).vars[*v].clone() {
-                let fields = std::iter::once(user.val).chain(std::iter::repeat_n(corgi::Shape::Int, loop_depth(&p.root, &a.path) + 1)).collect();
-                ex.s.vars[*i].shape = Some((user.key, corgi::Shape::Prod(fields)));
+            if let Some((key, val)) = shapes.at(&a.path).vars[*v].as_ref().and_then(|user| user.pair().ok()) {
+                let fields = std::iter::once(val).chain(std::iter::repeat_n(corgi::Shape::Int, loop_depth(&p.root, &a.path) + 1)).collect();
+                ex.s.vars[*i].shape = Some(corgi::Shape::Prod(vec![key, corgi::Shape::Prod(fields)]));
             }
         }
         demand.insert(a.clone(), dv);
@@ -886,8 +934,8 @@ pub fn try_explain_with(p: &Program, options: Options) -> Result<Program, String
         ex.bind(dsets[k].clone(), dist.clone());
         // Labels are unique, so the demand outputs are; a bound input is named by its label too.
         let name = match &p.root.imports[k].from {
-            Source::Input(label) => format!("demand:{}", label.label()),
-            Source::Trace(_) => format!("demand:{}", p.root.imports[k].name),
+            Source::Input(label) => format!("demand_{}", label.label()),
+            Source::Trace(_) => format!("demand_{}", p.root.imports[k].name),
             Source::Parent(_) => unreachable!(),
         };
         let j = ex.export(name.clone(), dsets[k].clone());
@@ -1045,7 +1093,7 @@ impl<'a> Reverse<'a> {
                         } else {
                             // Reading past the singleton gives zero at the factor's shape.
                             // Compare the whole factor so (0, 7) and (1, -1) both contribute.
-                            slot(2, &[], |_| "let zero = (1, v.1 enlist) get in ((v.1, zero) ne, (k.0, v.0)) enlist filter".into())
+                            slot(2, &[], |_| "let zero = (1, v enlist) get in ((v, zero) ne, k.0) enlist filter".into())
                         };
                         let (dep, out_len) = align(self.orig, ex, dep_this, path, target_path(&target));
                         let contrib = ex.emit_lookup_flatmap(dep, &side, out_len, &list);

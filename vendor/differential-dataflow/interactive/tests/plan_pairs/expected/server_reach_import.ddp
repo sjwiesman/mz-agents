@@ -1,6 +1,6 @@
 -- Time lanes: epoch.
-let edges = input "edges" : (int, int);
-let roots = input "roots" : (int, ());
+input edges : (int, int);
+input roots : (int, ());
 let edges_idx = edges | arrange;
 let reach = loop {
     -- Loop depth 1. The new coordinate starts at zero.
@@ -9,9 +9,8 @@ let reach = loop {
     let proposals = reach_idx | join(::edges_idx, (_, (_, dst)) -> (dst, ()));
     let reach_rows = ::roots + proposals;
     let reach_idx2 = reach_rows | arrange;
-    let reach_reduce = reach_idx2 | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
+    let reach_reduce = reach_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
     set reach = reach_reduce;
 };
-let result_inspect = reach::reach | inspect(reach);
 -- Renderer: build an export arrangement.
-output "result" = result_inspect;
+output result = reach::reach | inspect("reach");

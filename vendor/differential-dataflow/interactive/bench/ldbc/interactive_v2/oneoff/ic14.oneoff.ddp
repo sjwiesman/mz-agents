@@ -1,7 +1,7 @@
-let request = input 0 : ((int, int, int), ());
-let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
-let pals    = input "friend_pair" : ((int, int), ());
-let weighted = input "weighted" : (int, (int, int));
+input 0 as request : ((int, int, int), ());
+input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+input friend_pair as pals : ((int, int), ());
+input weighted : (int, (int, int));
 let starts = request | map(((rid, from, _), ()) -> ((rid, from), 0));
 dist: {
     let grow = dist | map(((rid, node, cost), ()) -> (node, (rid, cost)))
@@ -26,7 +26,6 @@ walk: {
                     | join(next, ((rid, _), (path, v)) -> ((rid, v, (path, v enlist) append), ()));
     set walk = first + step;
 }
-let answer = walk::walk | map(((rid, node, path), ()) -> ((rid, node), path))
+output answer = walk::walk | map(((rid, node, path), ()) -> ((rid, node), path))
                         | join(targets, ((rid, node), (path, ())) -> ((rid, node), path))
-                        | join(best, ((rid, _), (path, cost)) -> ((rid, 0), (path, cost)));
-output "answer" = answer | arrange;
+                        | join(best, ((rid, _), (path, cost)) -> ((rid, 0), (path, cost))) | arrange;

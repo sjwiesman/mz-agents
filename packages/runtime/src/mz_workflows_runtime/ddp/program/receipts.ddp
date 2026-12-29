@@ -54,7 +54,7 @@ struct Intent = { position: int, resource: Text, request: Request, expectation: 
 -- to live (ttl) limits reuse. A missing observation has tag 0, a value
 -- 1 and a refusal 2, including an empty refusal string.
 struct Capability = { update: int, ttl: Millis };
-let capabilities = input "capabilities" : ((int, Text), Capability);
+input capabilities : ((int, Text), Capability);
 
 -- 2. Where did the caller first depend on this action?
 --
@@ -86,7 +86,7 @@ let consumed_inputs = declarations | join(earliest, (k, ((_, r, req, wait, _, _)
 -- to undo earlier successes if a later action fails. An acquisition is
 -- a success the saga itself obtained. Keep the original terms so we can
 -- tell which saga earned the right to reverse it.
-let sagas = input "sagas" : (Text, ());
+input sagas : (Text, ());
 let incoming = untouched + consumed_inputs
     | map(((t, q, _), v) -> (t, (q, v)));
 let commitments = incoming(t, ((fn, args), (pos, r, (2, name, key, target, delay), wait, v, tag)))
@@ -181,18 +181,18 @@ let applied = settled | filter((_, r : Record) ->
 
 --   previous_receipts  earlier records except resources updated now
 --   keep_receipts      the current applications that leave state behind
---   receipts           both sets before expiry
+--   held_receipts      both sets before expiry
 let previous_receipts = records - (records(r, v) * applied(r, _) |- (r, v));
 let keep_receipts = applied | filter((_, r : Record) -> (r.request.kind, () inject Undo) ne);
-let receipts = previous_receipts + keep_receipts;
+let held_receipts = previous_receipts + keep_receipts;
 
 -- An expiry of 30 retracts the receipt at 30. Zero means no scheduled
 -- retraction. An earlier replacement also retracts the pending expiry.
 --
 -- expiring carries the original Record through delay. Retraction must
 -- remove those exact bytes, even if the resource has since been reused.
-let expiring = receipts | filter((_, r : Record) -> (r.expires, 0) gt);
-let active = receipts - (expiring | delay((_, r : Record) -> (r.expires)));
+let expiring = held_receipts | filter((_, r : Record) -> (r.expires, 0) gt);
+let active = held_receipts - (expiring | delay((_, r : Record) -> (r.expires)));
 set records = active;
 
 -- 5. When is an old refusal still useful?
@@ -200,12 +200,12 @@ set records = active;
 -- Suppose a local hold needs three units with two available. The failed
 -- target must be visible without destroying an earlier successful hold.
 --
---   rejected      refusals recorded in this cut
---   refused       (resource, refusal) from earlier cuts
---   retried       holds that a rule refused
---   outdated      those of them that no longer matter
---   once_more     undos that somebody asks to try again
---   failures      what remains, plus the new ones
+--   rejected         refusals recorded in this cut
+--   refused          (resource, refusal) from earlier cuts
+--   retried          holds that a rule refused
+--   outdated         those of them that no longer matter
+--   once_more        undos that somebody asks to try again
+--   refused_records  what remains, plus the new ones
 --
 -- The engine keeps testing such a hold for as long as its owner wants it, so
 -- the refusal stands until the hold succeeds. It also goes once the owner asks
@@ -229,8 +229,8 @@ let once_more = refused | filter((_, r : Record) -> (r.request.kind, () inject U
 let tried_again = (once_more | join(retries_new, (_, (row, _)) -> row))
     + (once_more | map((_, row) -> ((), row)) | join(activated, (_, (row, _)) -> row)) | distinct;
 let refused_now = refused - outdated - tried_again + rejected;
-let failures = refused_now(r, v) * !applied(r, _) |- (r, v);
-set refused = failures;
+let refused_records = refused_now(r, v) * !applied(r, _) |- (r, v);
+set refused = refused_records;
 
 -- 6. Which audience can see the result?
 --
@@ -251,10 +251,10 @@ enum Audience = Shared | Private Owner;
 struct ReceiptKey = { resource: Text, target: Text, kind: Operation, audience: Audience };
 struct Answer = { operation: Text, success: int, value: Text, acquired_by: Owner };
 let trusted = active(r, v) * !open_doubts(r, _) |- (r, v);
-let outcomes = trusted + failures + undecided;
+let outcomes = trusted + refused_records + undecided;
 let permanent = active | filter((_, r : Record) ->
     ((r.request.kind, () inject Commit) eq, (r.request.kind, () inject Promote) eq) any);
-let shared_commits = permanent + (failures + undecided | filter((_, r : Record) -> (r.request.kind, () inject Commit) eq));
+let shared_commits = permanent + (refused_records + undecided | filter((_, r : Record) -> (r.request.kind, () inject Commit) eq));
 let scoped = outcomes - shared_commits;
 
 -- outcomes includes trusted records, refusals and doubts. shared_commits selects
@@ -292,7 +292,7 @@ let grantable = visible((r, target, Commit(), Shared()), v) |- (r, (target, v))
 let ordinary_answers = visible - grantable;
 let receipt_answers = (ordinary_answers | map((k, v) -> (k, (v, ("", "")))))
     + (grantable | map((k, v : Record) -> (k, (v, v.owner))));
-output "receipts" = receipt_answers | map(((r, target, kind, audience), (v : Record, grantee)) ->
+output receipts = receipt_answers | map(((r, target, kind, audience), (v : Record, grantee)) ->
     let scope = audience match (Shared (_ -> ("", "")), Private (owner -> owner)) in
     let (value, success) = v.outcome match (
         Success (a -> (a, 1)), Refusal (a -> (a, 0)), Unfit (a -> (a, 0)), Unknown (a -> (a, 2))) in
@@ -333,7 +333,7 @@ let receipt_issues = mismatch + lost | distinct;
 -- one owner. A root and helper can each be locally well formed yet declare
 -- the same resource. collisions prevents that root from publishing.
 let collisions = by_resource | filter((_, (_, _, req : Request, _)) -> (req.kind, () inject Observe) ne)
-    | map((r, ((o, _), _, _, _)) -> ((o, r), ())) | count
+    | map((r, ((o, _), _, _, _)) -> (o, r)) | count
     | filter((_, n) -> (n, 1) gt) | map(((o, _), _) -> (o, ())) | distinct;
 
 -- Place in the program

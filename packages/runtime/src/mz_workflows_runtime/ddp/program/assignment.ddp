@@ -184,7 +184,7 @@ let rooms = crew(process, v) * open_rooms(process, _) * !lone_rooms(process, _) 
 -- hundreds of them. Without other jobs they may use every process.
 --
 -- All of this is empty as long as no job has to run alone.
-let lone_line = apart | map((_, _) -> ((), ())) | count;
+let lone_line = apart | map((_, _) -> ()) | count;
 let all_rooms = (rooms | map((process, (running, slot)) -> ((), (running, process, slot))))
     + (lone_rooms | map((process, _) -> ((), ((0, 1) sub, process, 0))));
 let room_line = all_rooms(k, v) * lone_line(k, _) |- (k, v)

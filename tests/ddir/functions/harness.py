@@ -14,8 +14,8 @@ type Step = tuple[list[Change], dict[str, list[Update]]]
 async def check(name: str, libraries: tuple[str, ...], *steps: Step):
     caller = (Path(__file__).with_name("ddp") / f"{name}.ddp").read_text()
     definitions = source("types", *(f"functions/{part}" for part in libraries))
-    inputs = tuple(re.findall(r'input "(\w+)"', caller))
-    outputs = re.findall(r'output "(\w+)"', caller)
+    inputs = tuple(re.findall(r"^input (\w+)", caller, re.M))
+    outputs = re.findall(r"^output (\w+)", caller, re.M)
     async with server(definitions + "\n" + caller, inputs) as db:
         tails = {label: await db.tail(label) for label in outputs}
         previous = {label: {} for label in outputs}

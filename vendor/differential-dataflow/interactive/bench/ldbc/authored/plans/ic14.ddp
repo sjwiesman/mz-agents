@@ -1,9 +1,9 @@
 -- IC14 (v2). The cheapest interaction-weighted path between two people; among equally
 -- cheap paths, the lexicographically smallest list of people.
 
-let request = input 0 : ((int, int, int), ());               -- (rid, from, to)
-let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
-let pals    = input "friend_pair" : ((int, int), ());         -- ((person, friend), ())
+input 0 as request : ((int, int, int), ());               -- (rid, from, to)
+input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+input friend_pair as pals : ((int, int), ());         -- ((person, friend), ())
 
 -- Interaction weights between friends: replies in either direction are counted per
 -- pair (n), and a friendship costs max(round(40 - sqrt(n)), 1), computed exactly as
@@ -14,7 +14,7 @@ let answered = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) 
                        | map((_, (_, _, who, _, _, _, _, _, _, parent, _, _, _)) -> (parent, who))
                        | join(message, (_, (who, (_, _, to, _, _, _, _, _, _, _, _, _, _))) -> (who, to))
                        | filter((who, to) -> (who, to) ne);
-let talks    = (answered | map((a, b) -> ((a, b), ()))) + (answered | map((a, b) -> ((b, a), ())));
+let talks    = answered + (answered | map((a, b) -> (b, a)));
 let weighted = talks | count
                      | join(pals, (pair, (n, ())) -> (pair, n))
                      | map(((a, b), n) -> (a, (b, (((0, n), (1, 40) range) fold (((acc, n), k) ->
@@ -52,8 +52,6 @@ walk: {
     set walk = first + step;
 }
 
-let answer = walk::walk | map(((rid, node, path), ()) -> ((rid, node), path))
+output answer = walk::walk | map(((rid, node, path), ()) -> ((rid, node), path))
                         | join(targets, ((rid, node), (path, ())) -> ((rid, node), path))
-                        | join(best, ((rid, _), (path, cost)) -> ((rid, 0), (path, cost)));
-
-output "answer" = answer | arrange;
+                        | join(best, ((rid, _), (path, cost)) -> ((rid, 0), (path, cost))) | arrange;

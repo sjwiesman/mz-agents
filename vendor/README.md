@@ -1,7 +1,7 @@
 # Differential Dataflow and DDIR
 
 [This workspace](differential-dataflow/) contains the complete tracked tree of
-[TimelyDataflow/differential-dataflow at d3aae107](https://github.com/TimelyDataflow/differential-dataflow/tree/d3aae107f3dc6657bb0cdc61eeb7400bae8c5cbd)
+[TimelyDataflow/differential-dataflow at 59d36012](https://github.com/TimelyDataflow/differential-dataflow/tree/59d36012da39e766784fe46dbcc34739ab9b8074)
 from `master-next`. The only added file in the workspace is `Cargo.lock`.
 Keep DDIR changes here on `ddir-runtime`. A normal git clone includes the source.
 
@@ -22,7 +22,7 @@ See the [server commands and worked example](differential-dataflow/interactive/s
 
 ## Source and license
 
-The upstream Git tree is `f5c40c2994c133d2bb548e566f721099190cc808`.
+The upstream Git tree is `e512d0720a836d017850b832aa0eed669c7c1022`.
 The [MIT license](differential-dataflow/LICENSE) and
 [copyright notices](differential-dataflow/COPYRIGHT) are included with the source.
 

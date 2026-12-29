@@ -40,8 +40,8 @@ type Answer = (Text, int, Text, Owner);
 -- Suppose 0 asks for a shared commit, 1 a private hold and 2 an observation.
 -- Each position can match its own owner or the shared empty owner. Keeping
 -- the position lets two separate occurrences ask the same question.
-let visible = input "receipts" : (Question, Answer);
-let members = input "members" : (int, Question);
+input receipts as visible : (Question, Answer);
+input members : (int, Question);
 
 --   personal   (stock, West, maintain, A17) -> 1
 --   public     (stock, West, maintain, empty owner) -> 1
@@ -57,7 +57,7 @@ let matches = personal + public | join(visible, (_, (i, a)) -> (i, a));
 --
 -- One shared and one private match at 0 are as ambiguous as two copies of
 -- the same receipt. A missing observation at 2 must never mask this error.
-let counts = matches | map((i, _) -> (i, ())) | count;
+let counts = matches | map((i, _) -> i) | count;
 let errors = counts | filter((_, n) -> (n, 1) ne) | map((_, _) -> ((), ())) | distinct;
 
 -- Absent positions have no match at all. Group them under the unit key.
@@ -86,7 +86,7 @@ let missing = absent(k, i) * !errors(k, _) |- (k, i);
 -- In the middle case the worker receives three empty answers. Intake gets
 -- one missing dependency and two hidden positions. A settlement after the
 -- pin may wake the workflow later. It cannot change this particular result.
-output "result" = (ready | map((_, v) -> (0, v)))
+output result = (ready | map((_, v) -> (0, v)))
     + (missing | map((_, i) -> (1, (i, ("", 0, "", ("", ""))))))
     + (errors | map((_, _) -> (2, (-1, ("", 0, "", ("", ""))))));
 

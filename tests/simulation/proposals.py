@@ -42,7 +42,7 @@ type Demand = dict[str, int]
 type Question = tuple[str, str]
 
 PROBES = """
-output "line_owners" = owners;
+output line_owners = owners;
 """
 SEATS = 2
 

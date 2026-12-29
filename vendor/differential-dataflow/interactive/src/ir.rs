@@ -12,8 +12,7 @@ pub use crate::lambda::Lambda;
 /// registered function may not take one as its name (`crate::lambda::register`). The lexer's own
 /// table (`parse::pipe`) must agree, which its tests check.
 pub(crate) const KEYWORDS: &[&str] = &[
-    "let", "var", "set", "output", "type", "enum", "struct", "input", "import", "map", "join", "min", "distinct", "count",
-    "collect", "flatmap", "arrange", "negate", "filter", "inspect",
+    "let", "var", "set", "output", "type", "enum", "struct", "input", "import",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -35,7 +34,7 @@ pub enum LinearOp {
     Filter(Lambda),
     /// Negate the diff.
     Negate,
-    /// Keep the key and time, take (value, factor) to value and multiply the diff by factor.
+    /// Take `(x, factor)` to the row `x`, of any shape, and multiply the diff by the factor.
     Scale,
     /// Each row becomes the lambda's list of complete `(key, val)` rows.
     FlatMap(Lambda),

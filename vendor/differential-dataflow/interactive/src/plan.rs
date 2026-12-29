@@ -10,8 +10,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use corgi::Shape;
 use crate::server::{HostTime, host_time};
 use crate::ir::{Lambda, LinearOp, Reducer};
-use crate::passes::{Config, Measurement, Pass, Timings};
-use std::time::Instant;
+use crate::passes::Config;
 use crate::scope_ir::{Access, Item, Node, Program, Ref, RowShape, Scope, Source};
 use crate::shapes::{self, CollShape, ItemShapes, ScopeShapes};
 
@@ -19,10 +18,6 @@ use crate::shapes::{self, CollShape, ItemShapes, ScopeShapes};
 /// A stage whose pass is switched off still appears, unchanged, and says so.
 pub struct Report {
     pub stages: Vec<Stage>,
-    pub timings: Timings,
-    pub parsing: Measurement,
-    /// Recovering source spellings for the DDP emitter (includes its syntax parse).
-    pub context_time: Measurement,
     /// Missing providers, even when the import declares a shape.
     pub unresolved: Vec<String>,
     /// Inferred exports for planning another program. Empty if preparation is incomplete.
@@ -81,24 +76,11 @@ pub fn report_at_width(
     read_floor: impl FnOnce(&Program) -> Result<HostTime, String>,
 ) -> Result<Report, String> {
     caught_report(|| {
-        let start = Instant::now();
         let parsed = crate::parse::pipe::parse(text);
-        let mut parsing = Measurement::default();
-        parsing.record(start.elapsed(), 0);
-        let start = Instant::now();
         let program = crate::lower::lower_tree_at_width(parsed, bindings.iter().copied(), width)?;
-        let mut lowering = Measurement::default();
-        lowering.record(start.elapsed(), 0);
-        let start = Instant::now();
         let context = ddp::Context::new(text);
-        let mut context_time = Measurement::default();
-        context_time.record(start.elapsed(), 0);
         let as_of = read_floor(&program)?;
-        let mut report = build_report(program, context, source, passes, as_of)?;
-        report.parsing = parsing;
-        report.timings.lowering = lowering;
-        report.context_time = context_time;
-        Ok(report)
+        build_report(program, context, source, passes, as_of)
     })
 }
 
@@ -127,7 +109,8 @@ pub fn emit_ddp(text: &str, source: &dyn Fn(&str) -> Option<RowShape>, passes: &
 }
 
 fn build_report(mut program: Program, context: ddp::Context, source: &dyn Fn(&str) -> Option<RowShape>, passes: &Config, as_of: HostTime) -> Result<Report, String> {
-    program.check_feedback()?;
+    // Planning walks the program's references, so they must lead somewhere.
+    crate::validate::structure(&program).map_err(|problems| problems.join("; "))?;
     let width = program.root_width();
     if as_of.len() > width { return Err("root width must contain the as-of point".into()); }
     let mut catalog = BTreeMap::new();
@@ -139,7 +122,7 @@ fn build_report(mut program: Program, context: ddp::Context, source: &dyn Fn(&st
                 let shape = catalog.entry(name.clone()).or_insert_with(|| source(name));
                 if let Some(shape) = shape {
                     if import.shape.as_ref().is_some_and(|declared| declared != shape) {
-                        return Err(format!("input {} bound to {} declares {} but its provider has {}", quote(&import.name), quote(name), row(import.shape.as_ref().unwrap()), row(shape)));
+                        return Err(format!("input {} bound to {} declares {} but its provider has {}", quote(&import.name), quote(name), import.shape.as_ref().unwrap(), shape));
                     }
                 } else {
                     unresolved.push(name.clone());
@@ -156,7 +139,7 @@ fn build_report(mut program: Program, context: ddp::Context, source: &dyn Fn(&st
         _ => None,
     };
     let mut stages: Vec<Stage> = Vec::new();
-    let timings = crate::passes::run(&mut program, &resolve, passes, &as_of, &mut |name, program, changes| {
+    crate::passes::run(&mut program, &resolve, passes, &as_of, &mut |name, program, changes| {
         let mut next = stage(name, program.clone(), &resolve);
         next.changes = stage_changes(name, changes, stages.last(), &next);
         stages.push(next);
@@ -168,14 +151,19 @@ fn build_report(mut program: Program, context: ddp::Context, source: &dyn Fn(&st
     let valid = problems.is_empty() && unresolved.is_empty() && stages[1].problems.is_empty();
     let exports = stages[1].shapes.exports.clone();
     for stage in &mut stages { stage.problems.extend(problems.iter().cloned()); }
+    // The last stage is what install would render, so hold it to what install requires.
+    let last = stages.last_mut().unwrap();
+    if unresolved.is_empty() && last.problems.is_empty() {
+        if let Err(problems) = crate::validate::validate(&last.program, &resolve) { last.problems = problems; }
+    }
     let exports = if valid {
         stages.last().unwrap().program.root.exports.iter().zip(exports).filter_map(|(export, shape)| {
-            shape.map(|shape| (export.name.clone(), (shape.key, shape.val)))
+            shape.map(|shape| (export.name.clone(), shape.row))
         }).collect()
     } else { BTreeMap::new() };
     let mut as_of: Vec<_> = as_of.iter().copied().map(u64::from).collect();
     as_of.resize(width, 0);
-    Ok(Report { stages, timings, parsing: Measurement::default(), context_time: Measurement::default(), unresolved, exports, context, as_of })
+    Ok(Report { stages, unresolved, exports, context, as_of })
 }
 
 fn stage_changes(name: &str, changes: &[crate::passes::Change], before: Option<&Stage>, after: &Stage) -> Vec<String> {
@@ -190,8 +178,6 @@ fn stage_changes(name: &str, changes: &[crate::passes::Change], before: Option<&
                 "{action} {path}/{}#{} into {path}/{}#{} (names before compaction)",
                 quote(&from.label), from.ordinal, quote(&to.label), to.ordinal,
             )),
-            // Aggregate counters are for timings, not deterministic statement diffs.
-            Change::Rewritten { .. } => {},
             Change::Masked(masked) => {
                 result.push(format!("{masked} field masks and map fusions"));
                 result.extend(changed_statements(before.unwrap(), after, "masked"));
@@ -228,7 +214,6 @@ fn stage(name: &'static str, program: Program, source: &dyn Fn(&Source) -> Optio
 pub struct PrintOptions {
     pub lambda_source: bool,
     pub check_lambdas: bool,
-    pub timings: bool,
 }
 
 /// Counts refer to operator slots, including all nested scalar bodies in each check.
@@ -263,7 +248,6 @@ impl Report {
     pub fn print(&self) -> String { self.print_with(PrintOptions::default()).text }
 
     pub fn print_with(&self, options: PrintOptions) -> PrintedPlan {
-        let start = Instant::now();
         let mut out = String::from("Not yet parseable DDP. Read-only plan report.\n");
         writeln!(out, "Imported histories advance to G = {:?}; nested lanes are zero.", self.as_of).unwrap();
         out.push_str("All updates must be at or beyond G. No frontier checks or installation.\n");
@@ -283,37 +267,8 @@ impl Report {
             lambdas.add(printed.lambdas);
         }
         writeln!(out, "Lambda total: {}", lambdas.line()).unwrap();
-        if options.timings { out.push_str(&self.timing_table(Some(("plan printing", start.elapsed())))); }
         PrintedPlan { text: out, lambdas }
     }
-
-    /// Display-only wall times. Pass rows are subtotals, not additional stage time.
-    /// `printing` lets the CLI report DDP emission separately, on stderr.
-    pub fn timing_table(&self, printing: Option<(&str, std::time::Duration)>) -> String {
-        let mut out = String::from("\nPlanning timings (wall seconds):\n");
-        writeln!(out, "{:<32} {:>10} {:>7} {:>9}", "stage / pass", "seconds", "runs", "changes").unwrap();
-        let mut row = |name: &str, measurement: &Measurement| {
-            writeln!(out, "{name:<32} {:>10.6} {:>7} {:>9}", measurement.elapsed.as_secs_f64(), measurement.runs, measurement.changes).unwrap();
-        };
-        for (name, measurement) in [
-            ("parse", &self.parsing), ("lowering", &self.timings.lowering),
-            ("optimizer", &self.timings.optimizer), ("projection", &self.timings.projection),
-            ("as-of drop", &self.timings.as_of_drop), ("report snapshots and diffs", &self.timings.observers),
-            ("DDP source context", &self.context_time),
-        ] { row(name, measurement); }
-        if let Some((name, elapsed)) = printing {
-            row(name, &Measurement { elapsed, runs: 1, changes: 0 });
-        }
-        for pass in Pass::ALL { row(&format!("  {}", pass.name()), self.timings.pass(pass)); }
-        writeln!(out, "Fixed-point rounds: optimizer={}, initial hoisting={}, projection={}",
-            self.timings.optimizer_rounds, self.timings.hoist_rounds, self.timings.projection_rounds).unwrap();
-        out.push_str("Pass totals include projection's optimizer calls and rejected candidates. Do not add them to stages.\n");
-        out.push_str("Shape inference includes schedule and projection checks; snapshot inference is in report snapshots.\n");
-        out.push_str("Changes count rewrite observations (bulk compositions count once); stage changes count accepted rewrites.\n");
-        out.push_str("Zero runs means not called. Projection includes provider/shape checks even when switched off.\n");
-        out
-    }
-
 }
 
 impl Stage {
@@ -364,9 +319,8 @@ impl Slots {
 }
 
 fn quote(text: &str) -> String { format!("\"{}\"", text.chars().flat_map(char::escape_default).collect::<String>()) }
-fn row((key, val): &RowShape) -> String { format!("({key}, {val})") }
 fn shape(shape: Option<CollShape>) -> String {
-    shape.map(|s| format!("({}, {}); time = {} integer lanes; diff = int", s.key, s.val, s.time)).unwrap_or_else(|| "unknown".into())
+    shape.map(|s| format!("{}; time = {} integer lanes; diff = int", s.row, s.time)).unwrap_or_else(|| "unknown".into())
 }
 
 struct Names {
@@ -449,10 +403,10 @@ fn node(node: &Node, names: &Names) -> String {
 fn printed_node(node: &Node, names: &Names, shapes: &ScopeShapes, level: crate::level::Level, at: &str, slots: &mut Slots) -> String {
     match node {
         Node::Linear { input, ops } => {
-            let mut input = shapes.of(input).map(|s| (s.key, s.val));
+            let mut input = shapes.of(input).map(|s| s.row);
             let mut printed = Vec::new();
             for (i, op) in ops.iter().enumerate() {
-                let shape = input.as_ref().map(|(k, v)| Shape::Prod(vec![k.clone(), v.clone()]));
+                let shape = input.clone();
                 let name = match op {
                     LinearOp::Project(_) => "map", LinearOp::Filter(_) => "filter",
                     LinearOp::FlatMap(_) => "flatmap", LinearOp::JoinFunction(_) => "join_function",
@@ -463,21 +417,21 @@ fn printed_node(node: &Node, names: &Names, shapes: &ScopeShapes, level: crate::
                         format!("{name}({})", slots.lambda(l, shape, &format!("{at}/{name}[{i}]"))),
                     _ => name.into(),
                 });
-                input = input.and_then(|(k, v)| shapes::linear_shapes(std::slice::from_ref(op), k, v, level).ok()?.pop());
+                input = input.and_then(|row| shapes::linear_shapes(std::slice::from_ref(op), row, level).ok()?.pop());
             }
             let Node::Linear { input, .. } = node else { unreachable!() };
             format!("{} | linear [ {} ]", names.of(input), printed.join(" | "))
         }
         Node::Join { left, right, projection } if !projection.returns_input() => {
-            let input = shapes.of(left).zip(shapes.of(right)).map(|(l, r)| Shape::Prod(vec![l.key, Shape::Prod(vec![l.val, r.val])]));
+            let input = shapes.of(left).zip(shapes.of(right)).and_then(|(l, r)| l.join_row(&r).ok());
             format!("{} | join({}, {})", names.of(left), names.of(right), slots.lambda(projection, input, &format!("{at}/join")))
         }
         Node::HalfJoin { stream, arrangement, strict, projection } if !projection.returns_input() => {
-            let input = shapes.of(stream).zip(shapes.of(arrangement)).and_then(|(s, a)| s.half_join_row(a.val).ok());
+            let input = shapes.of(stream).zip(shapes.of(arrangement)).and_then(|(s, a)| s.half_join_row(&a).ok());
             format!("{} | half_join({}, strict={strict}, {})", names.of(stream), names.of(arrangement), slots.lambda(projection, input, &format!("{at}/half_join")))
         }
         Node::Reduce { input, reducer: Reducer::Expr(l), limit } => {
-            let input_shape = shapes.of(input).map(|s| Shape::Prod(vec![s.key, Shape::List(Box::new(Shape::Prod(vec![s.val, s.diff])))]));
+            let input_shape = shapes.of(input).and_then(|s| s.reduce_row().ok());
             format!("{} | reduce({}{})", names.of(input), ddp::limit_text(*limit), slots.lambda(l, input_shape, &format!("{at}/reduce")))
         }
         _ => self::node(node, names)
@@ -630,10 +584,10 @@ mod tests {
 
     #[test]
     fn providers_are_required_and_as_of_filters_are_visible() {
-        let provider = report(r#"output "rows" = input 0 : (int, int);"#, &|_| None, &Config::all()).unwrap();
+        let provider = report(r#"input 0 as fed : (int, int); output rows = fed;"#, &|_| None, &Config::all()).unwrap();
         let text = r#"
-            let rows = input "rows" : (int, int);
-            output "out" = rows | lift | half_join(rows, 1, (k, ((v, w), t)) -> (k, (v, t)));
+            input rows : (int, int);
+            output out = rows | lift | half_join(rows, 1, (k, ((v, w), t)) -> (k, (v, t)));
         "#;
         let missing = report_bound(text, &[("rows", "rows")], &|_| None, &Config::all()).unwrap();
         assert_eq!(missing.unresolved, ["rows"]);
@@ -643,6 +597,6 @@ mod tests {
         assert!(plan.stages[3].changes.iter().any(|s| s.contains("inserted 1 filters")));
         assert!(plan.print_with(PrintOptions { lambda_source: true, ..PrintOptions::default() }).text.contains("(t0, 0) ne"));
         assert_eq!(plan.print(), report_bound(text, &[("rows", "rows")], &|name| provider.exports.get(name).cloned(), &Config::all()).unwrap().print());
-        assert!(report_bound(text, &[("rows", "rows")], &|_| Some((Shape::Unit, Shape::Unit)), &Config::all()).is_err());
+        assert!(report_bound(text, &[("rows", "rows")], &|_| Some(Shape::Prod(vec![Shape::Unit, Shape::Unit])), &Config::all()).is_err());
     }
 }

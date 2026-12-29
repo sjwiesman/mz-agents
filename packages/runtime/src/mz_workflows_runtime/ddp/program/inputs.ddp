@@ -52,20 +52,21 @@ let held = busy(id, job) * !done(id, _) |- (id, job);
 
 -- 2. Can a worker read this key?
 --
---   rows              (source, key) -> Json
+--   source_rows       (source, key) -> Json
 --   blocked_sources   source -> ()
 --
 -- The orders source can be blocked even if no row for A17 has arrived yet.
 -- A worker must be able to distinguish that state from confirmed absence.
-let rows = input "rows" : (RowKey, Json);
-let blocked_sources = input "blocked_sources" : (Text, ()) | distinct;
+input rows as source_rows : (RowKey, Json);
+input blocked_sources as raw_blocked_sources : (Text, ());
+let blocked_sources = raw_blocked_sources | distinct;
 
 -- A deployment binding such as orders -> (quote, quotes) gives two indexes.
 -- drivers finds the workflow to start. names finds the output source where a
 -- different workflow could read its result.
-let bindings = input "bindings" : (Text, (Text, Text));
-let drivers = bindings | map((s, (fn, _)) -> (s, fn));
-let names = bindings | map((_, pair) -> pair);
+input bindings as deployed : (Text, (Text, Text));
+let drivers = deployed | map((s, (fn, _)) -> (s, fn));
+let names = deployed | map((_, pair) -> pair);
 
 -- Count copies before choosing a value. Two copies of the same order create
 -- the same ambiguity as two different orders under the same key. When both
@@ -75,12 +76,12 @@ let names = bindings | map((_, pair) -> pair);
 --   duplicates   (orders,A17) -> ()
 --
 -- Absence from unique_rows alone would be insufficient proof of deletion.
-let counts = rows | map((k, _) -> (k, ())) | count;
+let counts = source_rows | map((k, _) -> k) | count;
 let duplicates = counts | filter((_, n) -> (n, 1) ne) | map((k, _) -> (k, ()));
 
 -- unique_rows removes every copy of an ambiguous key. Re-keying by source
 -- then lets a single readiness change withhold all rows of that source.
-let unique_rows = rows - (rows(k, v) * duplicates(k, _) |- (k, v));
+let unique_rows = source_rows - (source_rows(k, v) * duplicates(k, _) |- (k, v));
 
 --   ambiguous    (orders,A17) -> () for duplicates of a ready source
 --

@@ -3,25 +3,25 @@
 -- with DDIR_DIAGNOSTICS=1; drop it, or install another, like any program. Names are lists of
 -- their bytes. Every view leaves out the diagnostics program itself (program "diag").
 
-let operator = input "operator" : ((int, int), (List(int), List(int), List(int), List(int)));
-let time     = input "time" : ((int, int), ());
-let retired  = input "time_retired" : ((int, List(int), List(int), List(int)), ());
-let records  = input "records" : ((int, int), ());
+input operator : ((int, int), (List(int), List(int), List(int), List(int)));
+input time : ((int, int), ());
+input time_retired as retired : ((int, List(int), List(int), List(int)), ());
+input records : ((int, int), ());
 
 -- (worker, op) -> (program, statement), for the operators of every other program.
 let placed = operator | filter((_, (program, _, _, _)) -> (program, "diag") ne)
                       | map((key, (program, statement, _, _)) -> (key, (program, statement)));
 
 -- Nanoseconds scheduled: by live operators where they are, plus by operators that have shut down.
-let timed = time | join(placed, (_, ((), place)) -> (place, ()))
+let timed = time | join(placed, (_, ((), place)) -> place)
           + (retired | filter(((_, program, _, _), ()) -> (program, "diag") ne)
-                     | map(((_, program, statement, _), ()) -> ((program, statement), ())));
+                     | map(((_, program, statement, _), ()) -> (program, statement)));
 
-output "time_by_statement" = timed | count;
-output "time_by_program" = timed | map(((program, _), ()) -> (program, ())) | count;
+output time_by_statement = timed | count;
+output time_by_program = timed | map((program, _) -> program) | count;
 
 -- Updates the arrangements hold, by where they are.
-output "records_by_statement" = records | join(placed, (_, ((), place)) -> (place, ())) | count;
+output records_by_statement = records | join(placed, (_, ((), place)) -> place) | count;
 
 -- Live operators per program.
-output "operators_by_program" = placed | map((_, (program, _)) -> (program, ())) | count;
+output operators_by_program = placed | map((_, (program, _)) -> program) | count;

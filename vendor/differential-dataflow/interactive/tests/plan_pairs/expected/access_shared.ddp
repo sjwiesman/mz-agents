@@ -1,9 +1,9 @@
 enum Access = Owner | Edit | View;
 enum Member = User int | Group int;
 -- Time lanes: epoch.
-let grants = input 0 : (int, (Member, Access));
-let groups = input 1 : (int, Member);
-let blocks = input 2 : (int, Member);
+input 0 as grants : (int, (Member, Access));
+input 1 as groups : (int, Member);
+input 2 as blocks : (int, Member);
 let grants_map = grants | map((doc, (who, acc)) -> ((who, doc), acc));
 let blocks_map = blocks | map((doc, who) -> (who, doc));
 let members_map = groups | map((grp, who) -> (grp inject Member::Group, who));
@@ -14,10 +14,10 @@ let barring = loop {
     let barred_idx = barred | arrange;
     let beyond = barred_idx | join(::members, (_grp, (doc, who)) -> (who, doc));
     let barred_rows = ::blocks_map + beyond;
-    let barred_map = barred_rows | map((k, v) -> ((k, v), ()));
+    let barred_map = barred_rows | map(x -> (x, ()));
     let barred_idx2 = barred_map | arrange;
-    let barred_reduce = barred_idx2 | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
-    let barred_map2 = barred_reduce | map((kv, ()) -> kv);
+    let barred_reduce = barred_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
+    let barred_map2 = barred_reduce | map((x, ()) -> x);
     set barred = barred_map2;
 };
 let barred = barring::barred | map((who, doc) -> ((who, doc), ()));
@@ -38,4 +38,4 @@ let sharing = loop {
     set allowed = allowed_reduce;
 };
 -- Renderer: build an export arrangement.
-output "access" = sharing::allowed;
+output access = sharing::allowed;

@@ -42,9 +42,9 @@ def test_operation_tags():
 
 
 def test_inputs():
-    assert sorted(re.findall(r'\binput "(\w+)"', engine.PROGRAM)) == list(engine.INPUTS)
+    assert sorted(re.findall(r"^input (\w+)", engine.PROGRAM, re.M)) == list(engine.INPUTS)
     # Every input must be sealed, including inputs with no rows this epoch.
-    assert sorted(re.findall(r'\binput "(\w+)"', PROGRAM)) == list(INPUTS)
+    assert sorted(re.findall(r"^input (\w+)", PROGRAM, re.M)) == list(INPUTS)
 
 
 @pytest.mark.parametrize(
@@ -109,7 +109,7 @@ def test_duplicate_and_blocked_driver():
                 ]
             )
             assert await db.peek("rows", 1, key) == [Update(key, (1, ""))]
-            assert not await db.peek("assigned", 1)
+            assert not await db.peek("assigned_now", 1)
             await db.advance(
                 [
                     ("rows", Update(key, "null", -1)),
@@ -118,12 +118,12 @@ def test_duplicate_and_blocked_driver():
             )
             assert await point(db, "rows", 2, key) is None
             assert await point(db, "blocked", 2, key[0]) == ()
-            assert not await db.peek("assigned", 2)
+            assert not await db.peek("assigned_now", 2)
             await db.advance([("blocked_sources", Update("orders", (), -1))])
-            assert not await db.peek("assigned", 3)
+            assert not await db.peek("assigned_now", 3)
             await db.advance([("blocked_sources", Update("orders", (), -1))])
             assert await point(db, "rows", 4, key) == (0, "null")
-            assert await db.peek("assigned", 4) == [Update((1, 4), (("quote", "A"), ("quote", "null")))]
+            assert await db.peek("assigned_now", 4) == [Update((1, 4), (("quote", "A"), ("quote", "null")))]
 
     asyncio.run(check())
 
@@ -167,8 +167,8 @@ def test_first_receipt_use_and_freezing_call():
     probe = (
         PROGRAM
         + """
-output "used" = intents(t, (_, Intent { position, expectation = Consumed(Applied(op)), .. })) |- (t, (position, op));
-output "frozen" = calls(t, (_, Edge { position, seal = 1, .. })) |- (t, position);
+output used = intents(t, (_, Intent { position, expectation = Consumed(Applied(op)), .. })) |- (t, (position, op));
+output frozen = calls(t, (_, Edge { position, seal = 1, .. })) |- (t, position);
 """
     )
 

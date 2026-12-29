@@ -38,7 +38,7 @@
 --
 -- intake.ddp frees the slot and drops the facts of a lost run. What it had
 -- read by then is still in the inbox at this cut.
-let lost_jobs = input "lost" : (AssignmentId, (int, Text));
+input lost as lost_jobs : (AssignmentId, (int, Text));
 let lost_runs = lost_jobs(id, _) * evaluating(id, _) |- (id, ());
 let struck = (lost_jobs(id, (1, why)) * evaluating(id, (o, q)) * fates(id, fate) |- (o, (q, fate, why)))
     + (closing(_, (t, _, o, q)) * invalid_stream(t, _) |- (o, (q, 0, "the reply contradicts itself")));
@@ -168,7 +168,7 @@ let resting_calls = call_strikes_now(r, _) * !rested_calls(r, _) |- (r, ());
 --
 -- An activation is a request for every owner at once. A call that raised an
 -- error needs none, because the row of its code changes.
-let retries = input "retries" : (Owner, ());
+input retries : (Owner, ());
 let retries_at = retries | lift;
 let retries_new = retries_at - (retries_at | delay((_, (_, (t))) -> ((t, 1) add)))
     | reduce((_, rows) -> rows map ((row, n) -> ((n, 0) gt, (row, 1))) filter)
@@ -202,7 +202,7 @@ let revived = failed_nodes(n, _) * recorded(n, e) |- (n, e) | map(((o, q), e) ->
 -- lease of a call begins when it is sent, because the wait for permission is not
 -- the fault of its worker. engine.py closes the connection of an overdue worker
 -- and reports the job as lost, unless its reply is already in line.
-let leases = input "leases" : (Text, Millis);
+input leases : (Text, Millis);
 let authorized_at = authorize | lift;
 let authorize_time = authorized_at - (authorized_at | delay((_, (_, (t))) -> ((t, 1) add)))
     | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
@@ -212,7 +212,7 @@ let begun = sent_calls + (eval_starts | map((id : AssignmentId, _) -> ("", (id, 
 var leased : (AssignmentId, Epoch);
 let leases_now = (leased(id, t) * !done(id, _) |- (id, t)) + (begun | join(leases, (_, ((id, t), ms)) -> (id, (t, ms) add)));
 set leased = leases_now;
-output "overdue" = leases_now | delay((_, due) -> (due)) | map((id, _) -> (id, ()));
+output overdue = leases_now | delay((_, due) -> (due)) | map((id, _) -> (id, ()));
 
 -- 7. Which requests can never be granted?
 --
@@ -230,7 +230,7 @@ output "overdue" = leases_now | delay((_, due) -> (due)) | map((id, _) -> (id, (
 --
 --   stuck            (resource, owner) -> (action, target, why)
 --   stuck_for_good   the same without the requests in doubt
-let refused_commits = failures | filter((_, v : Record) -> (v.request.kind, () inject Commit) eq);
+let refused_commits = refused_records | filter((_, v : Record) -> (v.request.kind, () inject Commit) eq);
 let done_otherwise = requested | join(permanent, (r, ((o, req : Request), v : Record)) ->
     ((req.target, v.request.target) ne, (r, (o, req.name, req.target, ("it is done for good as ", v.request.target) append))));
 let refused_otherwise = requested(r, v) * !active(r, _) |- (r, v)
@@ -294,7 +294,7 @@ let stopped_reads = stopped_nodes((o, q), row) * walk::reached((o, q), _) * ?eli
 -- seats there is no number, and West is there twice all the same.
 --
 -- waiting.ddp lists the same requests as missing a number.
-let live_names = input "live_names" : (Text, Text);
+input live_names : (Text, Text);
 let ambiguous_numbers = ambiguous | map(((s, k), _) -> (s, k))
     | join(live_names, (s, (k, start)) -> ((start, k) append, (s, k)));
 let stopped_requests = missing_number | map(((p, name), _) -> (name, p))
@@ -349,7 +349,7 @@ set causes_since = causes_now;
 -- The key of an ambiguity has the source and the key of the row. A source has
 -- no slash and the name of a function never has one, so no two keys are equal.
 struct Failure = { kind: Text, owner: Owner, name: Text, args: Text, why: Text, since: Epoch };
-let raised_failures = failed_nodes(n, why) * recorded(n, e) * !invalid(n, _) |- (n, (why, e))
+let raised_failures = failed_nodes(n, why) * recorded(n, e) * !invalid_calls(n, _) |- (n, (why, e))
     | map(((o : Owner, q : Question), (why, e)) -> ((((o.workflow, ":") append, o.key) append, q.fn),
         Failure { kind = "raised", owner = o, name = q.fn, args = q.args, why, since = e }));
 let lost_failures = strikes_now(o, s) * parked_runs(o, _) |- (o, s)
@@ -358,7 +358,7 @@ let lost_failures = strikes_now(o, s) * parked_runs(o, _) |- (o, s)
 let call_failures = spent_calls
     | map((r, s : CallStrike) -> ((r, s.name),
         Failure { kind = "unanswered", owner = s.owner, name = s.name, args = s.target, why = s.why, since = s.at }));
-let kept_holds = undo | join(failures, (r, (a : Offer, v : Record)) ->
+let kept_holds = undo | join(refused_records, (r, (a : Offer, v : Record)) ->
         (((v.request.kind, () inject Undo) eq, (v.owner, a.owner) eq) all, (r, (a, v.outcome))))
     | filter((same, _) -> same) | map((_, (r, (a : Offer, outcome))) ->
         (r, (a.owner, a.request.name, a.old, outcome match (Success (v -> v), Refusal (v -> v), Unfit (v -> v), Unknown (v -> v)))));
@@ -376,7 +376,7 @@ let stuck_failures = causes_now(Stuck(c), since) |- (c, since) | map((c : Misfit
 let ambiguous_failures = causes_now(Ambiguous(c), since) |- (c, since) | map((Ambiguity { owner, row = (source, key) }, since) ->
     ((((owner.workflow, ":") append, owner.key) append, ((source, "/") append, key) append),
         Failure { kind = "ambiguous", owner, name = source, args = key, why = "more than one row has this key", since }));
-output "failures" = raised_failures + lost_failures + call_failures + undo_failures
+output failures = raised_failures + lost_failures + call_failures + undo_failures
     + stuck_failures + ambiguous_failures | min;
 
 -- Place in the program

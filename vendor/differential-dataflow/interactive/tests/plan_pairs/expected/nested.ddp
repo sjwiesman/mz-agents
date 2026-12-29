@@ -1,6 +1,6 @@
 -- Time lanes: epoch.
-let edges = input 0 : (int, int);
-let seeds = input 1 : (int, ());
+input 0 as edges : (int, int);
+input 1 as seeds : (int, ());
 let edges_idx = edges | arrange;
 let outer = loop {
     -- Loop depth 1. The new coordinate starts at zero.
@@ -13,11 +13,11 @@ let outer = loop {
         let step = reached_idx | join(::edges_idx, (_, ((), dst)) -> (dst, ()));
         let reached_rows = outer::starts + step;
         let reached_idx2 = reached_rows | arrange;
-        let reached_reduce = reached_idx2 | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
+        let reached_reduce = reached_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
         set reached = reached_reduce;
     };
     let again_filter = inner::reached | filter((k, ()) -> 0);
     set again = again_filter;
 };
 -- Renderer: build an export arrangement.
-output "out" = ::outer::inner::reached;
+output out = ::outer::inner::reached;

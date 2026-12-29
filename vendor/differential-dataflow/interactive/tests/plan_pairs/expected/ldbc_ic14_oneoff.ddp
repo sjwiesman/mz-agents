@@ -1,7 +1,7 @@
 -- Time lanes: epoch.
 -- Imported histories advance to G = [0].
-let request = input 0 : ((int, int, int), ());
-let weighted = input "weighted" : (int, (int, int)); -- Reuse the bound trace's index.
+input 0 as request : ((int, int, int), ());
+input weighted : (int, (int, int)); -- Reuse the bound trace's index.
 let starts = request | map(((rid, from, _), ()) -> ((rid, from), 0));
 let dist = loop {
     -- Loop depth 1. The new coordinate starts at zero.
@@ -34,7 +34,7 @@ let back = loop {
     let up = back_idx | join(::pred_idx3, ((rid, _), ((), u)) -> ((rid, u), ()));
     let back_rows = ::targets + up;
     let back_idx2 = back_rows | arrange;
-    let back_reduce = back_idx2 | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
+    let back_reduce = back_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
     set back = back_reduce;
 };
 let next_idx = back::back | arrange;
@@ -58,7 +58,6 @@ let answer_idx = answer_map | arrange;
 let targets_idx2 = targets | arrange;
 let answer_join = answer_idx | join(targets_idx2, ((rid, node), (path, ())) -> ((rid, node), path));
 let answer_idx2 = answer_join | arrange;
-let answer = answer_idx2 | join(best_idx, ((rid, _), (path, cost)) -> ((rid, 0), (path, cost)));
-let answer_idx3 = answer | arrange;
+let answer_join2 = answer_idx2 | join(best_idx, ((rid, _), (path, cost)) -> ((rid, 0), (path, cost)));
 -- Renderer: publish the existing arrangement.
-output "answer" = answer_idx3;
+output answer = answer_join2 | arrange;

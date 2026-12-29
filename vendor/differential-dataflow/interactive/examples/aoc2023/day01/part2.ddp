@@ -3,7 +3,8 @@
 -- from k successive self-joins (no substring primitive, no string literals).
 -- input 0: (line, pos, charcode)
 
-let chars = input 0 : ((int, int, int), ()) | map(((line, pos, c), _) -> ((line, pos), c));
+input 0 as chars_in : ((int, int, int), ());
+let chars = chars_in | map(((line, pos, c), _) -> ((line, pos), c));
 -- ((line, pos), code)
 
 let s2 = chars | map(((line, p), c0) -> ((line, (p, 1) add), (p, c0)))
@@ -37,7 +38,7 @@ let first = findings | min | map((line, (_, d)) -> (line, d));
 let last  = findings | map((line, (pos, d)) -> (line, (pos neg, d))) | min | map((line, (_, d)) -> (line, d));
 let calib = first | join(last, (line, (f, l)) -> (line, ((f, 10) mul, l) add));
 
-output "result" = calib
+output result = calib
     | map((_, v) -> ((), v)) | collect
     | map((k, vs) -> (k, vs fold_add))
-    | arrange | inspect(part2);
+    | arrange | inspect("part2");

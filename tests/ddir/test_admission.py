@@ -509,6 +509,6 @@ def test_page_eligibility(keys):
                 ]
             )
             expected = [Update((1, 1), (owner, ("review", "payload")))] if keys == ["x", "y"] else []
-            assert await db.peek("assigned", 1) == expected
+            assert await db.peek("assigned_now", 1) == expected
 
     asyncio.run(run())

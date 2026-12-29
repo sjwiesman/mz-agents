@@ -1,14 +1,14 @@
 --- lowered
 +++ optimized
 @@ -6,7 +6,6 @@
- let friend = input "friend" : (int, (int, int)); -- Reuse the bound trace's index.
- let tag = input "tag" : (int, (List(int), int)); -- Reuse the bound trace's index.
- let by_class = input "tag_by_class" : (int, int); -- Reuse the bound trace's index.
--let tagclass = input "tagclass" : (int, (List(int), int)); -- Reuse the bound trace's index.
- let classes = input "tagclass_by_name" : (List(int), int); -- Reuse the bound trace's index.
- let mtag = input "mtag_by_tag" : (int, int); -- Reuse the bound trace's index.
- let below_hl = input "below_hl" : (int, int); -- Reuse the bound trace's index.
-@@ -24,16 +23,14 @@
+ input friend : (int, (int, int)); -- Reuse the bound trace's index.
+ input tag : (int, (List(int), int)); -- Reuse the bound trace's index.
+ input tag_by_class as by_class : (int, int); -- Reuse the bound trace's index.
+-input tagclass : (int, (List(int), int)); -- Reuse the bound trace's index.
+ input tagclass_by_name as classes : (List(int), int); -- Reuse the bound trace's index.
+ input mtag_by_tag as mtag : (int, int); -- Reuse the bound trace's index.
+ input below_hl : (int, int); -- Reuse the bound trace's index.
+@@ -24,32 +23,26 @@
  let intag_join5 = intag_idx5 | join(mtag, (_, ((rid, name), m)) -> (m, (rid, name)));
  let intag_idx6 = intag_join5 | arrange;
  let intag_join6 = intag_idx6 | join(message, (m, ((rid, name), (kind, _, _, _, _, _, _, _, _, _, _, _, _))) -> ((rid, m, name), kind));
@@ -25,5 +25,29 @@
 -let hits_idx4 = hits_map2 | arrange;
 +let hits_idx4 = hits_rows | arrange;
  let hits = hits_idx3 | join(hits_idx4, ((rid, _), ((f, id), name)) -> ((rid, f), (id, name)));
- let counts_map = hits | map(((rid, f), (id, _)) -> ((rid, f, id), ()));
- let counts_idx = counts_map | arrange;
+-let counts_map = hits | map(((rid, f), (id, _)) -> (rid, f, id));
+-let counts_map2 = counts_map | map(x -> (x, ()));
+-let counts_idx = counts_map2 | arrange;
++let counts_map = hits | map(((a, b), (c, _)) -> ((a, b, c), ()));
++let counts_idx = counts_map | arrange;
+ let counts_reduce = counts_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
+-let counts_map3 = counts_reduce | map((x, ()) -> x);
+-let counts_map4 = counts_map3 | map((rid, f, _) -> (rid, f));
+-let counts_map5 = counts_map4 | map(x -> (x, ()));
+-let counts_idx2 = counts_map5 | arrange;
++let counts_map2 = counts_reduce | map(((a, b, _), _) -> ((a, b), ()));
++let counts_idx2 = counts_map2 | arrange;
+ let counts = counts_idx2 | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
+-let tagset_map = hits | map(((rid, f), (_, name)) -> ((rid, f), name));
+-let tagset_map2 = tagset_map | map(x -> (x, ()));
+-let tagset_idx = tagset_map2 | arrange;
++let tagset_map = hits | map((a, (_, b)) -> ((a, b), ()));
++let tagset_idx = tagset_map | arrange;
+ let tagset_reduce = tagset_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
+-let tagset_map3 = tagset_reduce | map((x, ()) -> x);
+-let tagset_idx2 = tagset_map3 | arrange;
++let tagset_map2 = tagset_reduce | map((x, ()) -> x);
++let tagset_idx2 = tagset_map2 | arrange;
+ let tagset = tagset_idx2 | reduce((_, vals) -> let lists = vals map ((v, d) -> (v, (0, d) range) cap_list map ((v, _) -> v)) in let flat = lists flatten in (flat, 1) enlist);
+ let ranked_join = counts | join(tagset, ((rid, f), (n, list)) -> (f, (rid, n, list)));
+ let ranked_idx = ranked_join | arrange;

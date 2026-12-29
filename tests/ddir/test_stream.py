@@ -17,8 +17,8 @@ from tests.protocol.test_contract import Row
 PROBE = (
     PROGRAM
     + """
-output "pending_rows" = inbox | map((id, (i, _, _)) -> (id, i));
-output "edges_at" = current_links | map((n, e : Edge) -> (n, e.position));
+output pending_rows = inbox | map((id, (i, _, _)) -> (id, i));
+output edges_at = current_links | map((n, e : Edge) -> (n, e.position));
 """
 )
 

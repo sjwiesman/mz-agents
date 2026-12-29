@@ -8,22 +8,23 @@ use interactive::{lower, parse, passes::Config};
 
 type Snapshot = Vec<(String, String, i64)>;
 
-const PRODUCER: &str = r#"output "edges" = input 0 : ((int, int), ()) | map(((src, dst), ()) -> (src, dst));"#;
+const PRODUCER: &str = r#"input 0 as rows : ((int, int), ()); output edges = rows | map(((src, dst), ()) -> (src, dst));"#;
 
 /// A consumer of `edges`. Each install of it publishes its outputs under its own program name.
 fn consumer() -> String {
     format!(
         r#"
-        let edges = input "edges" : (int, int);
-        let roots = input 0 : ((int), ()) | map(((n), ()) -> (n, ()));
+        input edges : (int, int);
+        input 0 as roots_in : ((int), ());
+        let roots = roots_in | map(((n), ()) -> (n, ()));
         r: {{
             let step = reach | join(edges, (_, (_, dst)) -> (dst, ()));
             set reach = roots + step | distinct;
         }}
-        output "hop" = roots | join(edges, (n, (_, dst)) -> (dst, n));
-        output "degree" = edges | count;
-        output "reach" = r::reach;
-        output "flipped" = edges | map((src, dst) -> (dst, src));
+        output hop = roots | join(edges, (n, (_, dst)) -> (dst, n));
+        output degree = edges | map((k, _) -> k) | count;
+        output reach = r::reach;
+        output flipped = edges | map((src, dst) -> (dst, src));
 
         "#
     )
@@ -138,17 +139,17 @@ fn install_operators(server: &mut Server, worker: &mut timely::worker::Worker, p
 fn two_readers_reuse_the_producers_index() {
     use interactive::plan;
     let text = r#"
-        let x = input "edges" : (int, int);
+        input edges as x : (int, int);
         s: { let low = x | min; let bag = x | collect; }
-        output "low" = s::low;
-        output "bag" = s::bag;
+        output low = s::low;
+        output bag = s::bag;
     "#;
     for passes in [Config::none(), Config::all()] {
         timely::execute_directly(move |worker| {
             let mut server = Server::new();
             install(&mut server, worker, "prod", PRODUCER);
             let report = |src: &str, passes| plan::report_bound(src, &[("edges", "prod::edges")],
-                &|t| server.trace_shape(t), &passes).unwrap();
+                &|t| server.source_shape(t), &passes).unwrap();
             let plan = report(text, passes);
             let ddp = plan.emit_ddp().unwrap().text;
             assert!(!ddp.contains("| arrange;"), "{ddp}");
@@ -192,7 +193,7 @@ fn concat_reads_each_occurrence_of_an_arranged_input() {
             let mut server = Server::new();
             install(&mut server, worker, "prod", PRODUCER);
             server.set_passes(passes);
-            let text = format!(r#"let x = input "edges" : (int, int); {body}"#);
+            let text = format!(r#"input edges as x : (int, int); {body}"#);
             let p = lower::lower_tree_with_bindings(parse::pipe::parse(&text), [("edges", "prod::edges")]).unwrap();
             let ops = install_operators(&mut server, worker, &p);
             assert_eq!(ops.iter().filter(|n| *n == "Concatenate").count(), expected, "{ops:?}");
@@ -213,11 +214,11 @@ fn row_readers_flatten_each_index_once() {
             install(&mut server, worker, "prod", PRODUCER);
             server.set_passes(passes);
             let mut p = lower::lower_tree(parse::pipe::parse(r#"
-                let x = input "edges" : (int, int);
+                input edges as x : (int, int);
                 let idx = x | arrange;
                 let other = x | arrange;
-                output "a" = idx | map((k,v) -> (v,k));
-                output "b" = other | map((k,v) -> (k,(v,1) add));
+                output a = idx | map((k,v) -> (v,k));
+                output b = other | map((k,v) -> (k,(v,1) add));
             "#));
             p.bind([("edges", "prod::edges")]).unwrap();
             let ops = install_operators(&mut server, worker, &p);
@@ -230,23 +231,23 @@ fn row_readers_flatten_each_index_once() {
 #[test]
 fn regions_pass_indexes_in_both_directions() {
     let text = r#"
-        let x = input "edges" : (int, int);
+        input edges as x : (int, int);
         let bundle = region {
             let inner = region {
                 let rows = x;
                 let low = x | min;
             };
         };
-        output "low" = bundle::inner::low;
-        output "bag" = bundle::inner::rows | collect;
-        output "singleton" = bundle::inner::low | collect;
+        output low = bundle::inner::low;
+        output bag = bundle::inner::rows | collect;
+        output singleton = bundle::inner::low | collect;
     "#;
     for passes in [Config::none(), Config::all()] {
         timely::execute_directly(move |worker| {
             let mut server = Server::new();
             install(&mut server, worker, "prod", PRODUCER);
             let report = |src: &str, passes| interactive::plan::report_bound(src, &[("edges", "prod::edges")],
-                &|t| server.trace_shape(t), &passes).unwrap();
+                &|t| server.source_shape(t), &passes).unwrap();
             let plan = report(text, passes);
             let ddp = plan.emit_ddp().unwrap().text;
             assert!(ddp.contains("let bundle = region {"), "{ddp}");

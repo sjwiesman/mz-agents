@@ -5,7 +5,8 @@
 enum Dir = Fwd int   -- src < dst
          | Bwd int;  -- otherwise
 
-let edges = input 0 : ((int, int), ()) | map(((a, b), ()) -> (a, b));
+input 0 as edges_in : ((int, int), ());
+let edges = edges_in | map(((a, b), ()) -> (a, b));
 
 let tagged = edges
     | map((a, b) ->
@@ -15,6 +16,6 @@ let tagged = edges
            , (fwd, sum inject Fwd, sum inject Bwd) select match (Fwd (s -> s), Bwd (s -> s))
            ));
 
-let buckets = tagged | count;
+let buckets = tagged | map((fwd, _) -> fwd) | count;
 
-output "result" = buckets | arrange | inspect(adt);
+output result = buckets | arrange | inspect("adt");

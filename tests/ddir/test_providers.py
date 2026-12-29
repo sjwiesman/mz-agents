@@ -254,7 +254,7 @@ struct WireRecord = {
     answer: Text, success: int, since: Millis, expires: Millis
 };
 
-let probes = input "probe_records" : (Text, WireRecord);
+input probe_records as probes : (Text, WireRecord);
 let settled = external + local_records + (probes
     | map((r, (owner, (kind, name, key, target, update, delay), op, answer, ok, since, expires)) ->
         (r, Record { owner, request = (((), kind) branch Operation, name, key, target, update, delay),
@@ -263,7 +263,7 @@ let settled = external + local_records + (probes
     ).replace(
         "let awaited = by_resource |",
         """
-let readers = input "probe_readers" : (Text, (Owner, int, int, Text, Text, int));
+input probe_readers as readers : (Text, (Owner, int, int, Text, Text, int));
 let awaited = by_resource + (readers | map((r, (o, pos, kind, target, v, tag)) ->
     let answer = ((tag, 1) eq, v inject Success, v inject Refusal) select in
     let evidence = (tag, answer inject Observed, v inject Applied) select in
@@ -271,7 +271,7 @@ let awaited = by_resource + (readers | map((r, (o, pos, kind, target, v, tag)) -
          evidence inject Consumed)))) |""",
     )
     program += (
-        '\noutput "valid" = available | filter((_, (e, a)) -> (e, a inject Consumed) eq) | map(((_, p), _) -> (p, ()));'
+        "\noutput valid = available | filter((_, (e, a)) -> (e, a inject Consumed) eq) | map(((_, p), _) -> (p, ()));"
     )
 
     async def run():
@@ -341,16 +341,16 @@ def test_count_overlapping_purchase():
     program = (
         direct.PROGRAM.replace(
             "let awaiting = unsettled + newly_due;",
-            'let due = input "due" : (Partition, (int,int,Text,Text,int)); let awaiting = unsettled + newly_due + due;',
+            "input due : (Partition, (int,int,Text,Text,int)); let awaiting = unsettled + newly_due + due;",
         )
         .replace(
             "let valid_reports = reports(",
-            'let count_probe = input "counts" : (Partition,(int,int,int)); let valid_reports = count_probe + (reports(',
+            "input counts as count_probe : (Partition,(int,int,int)); let valid_reports = count_probe + (reports(",
         )
         .replace("|- (k, (start, amount, end));", "|- (k, (start, amount, end)));")
         + """
-output "corrections" = reconcile;
-output "supply" = sampled;
+output corrections_at = reconcile;
+output supply = sampled;
 """
     )
 
@@ -359,7 +359,7 @@ output "supply" = sampled;
             await db.advance(pulse("due", ("cap", "stock"), (2, 5, "count", "x", 10), 5), 5)
             for t, start, n in [(6, 4, 8), (7, 5, -1), (8, 5, 0)]:
                 await db.advance(pulse("counts", ("cap", "stock"), (start, n, t + 10), t), t)
-                assert await db.peek("corrections", t) == ([Update(("cap/stock", ""), -2)] if t == 8 else [])
+                assert await db.peek("corrections_at", t) == ([Update(("cap/stock", ""), -2)] if t == 8 else [])
                 assert await db.peek("supply", t) == ([Update("cap/stock", 0)] if t == 8 else [])
 
     asyncio.run(run())

@@ -1,11 +1,11 @@
 --- parsed
 +++ lowered
 @@ -1,15 +1,27 @@
--let store = input "store" : (int, (int, int));
+-input store : (int, (int, int));
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
-+let store = input "store" : (int, (int, int)); -- Reuse the bound trace's index.
- let intents = input 0 : ((int, int, int), int);
++input store : (int, (int, int)); -- Reuse the bound trace's index.
+ input 0 as intents : ((int, int, int), int);
 -let reads = intents | filter(((_, r, _), _) -> (r, 1) eq) | map(((rid, _, k), e) -> ((rid, k), e));
 -let wr_all = intents | filter(((_, r, _), _) -> (r, 0) eq) | map(((wid, _, k), v) -> ((wid, k), v));
 +let reads_filter = intents | filter(((_, r, _), _) -> (r, 1) eq);
@@ -35,15 +35,17 @@
          let ws = (entries map ((t, _, _) -> (t, 0) eq), entries) zip filter in
          let rs = (entries map ((t, _, _) -> (t, 1) eq), entries) zip filter in
          let judged = (ws, rs) cap_list map ((ws, (_, i, x)) ->
-@@ -18,13 +30,25 @@
+@@ -18,13 +30,26 @@
              let (bid, bv) = best in
              (((bid, -1) eq, (x, -1) ne, (bv, x) ne) select, (i, 1))) in
          (judged map ((b, _) -> b), judged map ((_, o) -> o)) zip filter);
--    set rollback = bad | map((_, rid) -> (rid, ())) | map((k, v) -> ((k, v), ())) | reduce((_, vals) -> vals map (((), _) -> ((), 1))) | map((kv, ()) -> kv);
+-    set rollback = bad | map((_, rid) -> (rid, ())) | distinct;
 +    let rollback_map = bad | map((_, rid) -> (rid, ()));
-+    let rollback_idx2 = rollback_map | arrange;
-+    let rollback_reduce = rollback_idx2 | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
-+    set rollback = rollback_reduce;
++    let rollback_map2 = rollback_map | map(x -> (x, ()));
++    let rollback_idx2 = rollback_map2 | arrange;
++    let rollback_reduce = rollback_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
++    let rollback_map3 = rollback_reduce | map((x, ()) -> x);
++    set rollback = rollback_map3;
  };
  let rb = res::rollback;
 -let wbad = wid | join(rb, (wid, (kv, ())) -> (wid, kv));
@@ -59,10 +61,10 @@
 +let latest = latest_idx | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
  let new_rows = latest | map((k, (nw, v)) -> (k, (nw neg, v)));
  let old_rows = latest | join(store, (k, (_, (sw, sv))) -> (k, (sw, sv)));
+-output rollback = rb;
+-output delta = new_rows + (old_rows | negate);
 +let delta_neg = old_rows | negate;
-+let delta_rows = new_rows + delta_neg;
 +-- Renderer: build an export arrangement.
- output "rollback" = rb;
--output "delta" = new_rows + (old_rows | negate);
++output delta = new_rows + delta_neg;
 +-- Renderer: build an export arrangement.
-+output "delta" = delta_rows;
++output rollback = res::rollback;

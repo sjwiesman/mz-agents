@@ -95,7 +95,7 @@ def test_one_fence_answers_several_replies():
 def test_deadlines_inside_a_frontier_jump():
     async def run():
         async with server(PROGRAM, INPUTS) as db:
-            assignments = await db.tail("assigned")
+            assignments = await db.tail("assigned_now")
             start = 1_800_000_000_000
             changes = [("bindings", Update("orders", ("quote", "@quote")))]
             changes.extend(("slots", Update(i, i)) for i in range(3))

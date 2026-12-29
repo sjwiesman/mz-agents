@@ -13,29 +13,29 @@ Every authored plan answers exactly like the generated plan for the same query.
 
 An authored plan is a drop-in replacement for the generated one:
 
-- **Request input.** `input 0` is the request relation, with the fields of the
+- **Request input.** `input 0 as request` is the request relation, with the fields of the
   query's `@query(...)` declaration in `snb/queries.py`, prefixed by `rid`. For
   example IC3 is `(rid, person, country X, country Y, start, days)`. Byte strings
   are `List(int)`.
 - **Graph.** Plans read the arrangements the suite's shared graph program publishes
   (`snb/indexes.py`), and join against them directly.
-  Each is a named input, its label the output's name with `.` written `_` (`message_by_creator`
-  for `graph::message.by_creator`), and the driver binds it at load (`bench/ldbc/client.py`):
+  Each is a named input, its label the output's name (`message_by_creator`
+  for `graph::message_by_creator`), and the driver binds it at load (`bench/ldbc/client.py`):
   - **primary keys**, `graph::person`, `graph::message`, `graph::forum`, `graph::tag`,
     `graph::tagclass`, `graph::place`, `graph::org`: `(id, (the other fields))`, in
     `snb/data.py`'s field order;
   - **secondary indexes** from a foreign key to the id, such as
-    `graph::message.by_creator : (int, int)` (author, message) or `graph::person.by_city`;
+    `graph::message_by_creator : (int, int)` (author, message) or `graph::person_by_city`;
   - **relations without an id**, by the endpoint looked up from, such as
-    `graph::likes.by_message : (int, (int, int))` (message, (person, when));
+    `graph::likes_by_message : (int, (int, int))` (message, (person, when));
   - **derived**: `graph::friend` (person, (friend, since)), friendships in both
-    directions between people who exist; `graph::friend.pair` ((person, friend), ());
-    `graph::message.root` (message, root post) and `graph::message.by_root`.
+    directions between people who exist; `graph::friend_pair` ((person, friend), ());
+    `graph::message_root` (message, root post) and `graph::message_by_root`.
 
   Every query's server shares these, so a plan pays only for what it builds itself.
   A `map` or `filter` on a graph input makes a private copy; the plans do that only for
   parts kept for all requests, and each header says which.
-- **Answer.** `output "answer"`, read as `<query>::answer`, is arranged as `((rid, rank), (fields…))`,
+- **Answer.** `output answer`, read as `<query>::answer`, is arranged as `((rid, rank), (fields…))`,
   where rank is the 0-based position in the query's order and the fields are the
   query's outputs, in the order `finish(...)` lists them. One-field outputs are
   written `(n)`: parentheses make a one-field tuple.
@@ -162,12 +162,12 @@ Two conventions apply throughout:
 - **Loops.** A `set` inside a scope defines a feedback variable, and its rows are unit-valued:
   `((rid, node, cost), ())`. The tag-class hierarchy and the shortest-path searches
   are loops; threads (each message's root post) are a loop in the graph program.
-- **`distinct` takes unit values.** Re-key to `((fields), ())` first. Many
+- **`distinct` gives unit values an index.** Its rows of `((fields), ())` can be joined
+  by those fields without another arrangement. Many
   `distinct`s are unnecessary: a message has one thread language, tag names are
   unique, and (message, tag) pairs are a set. Each plan says why where it omits one.
 - **Sums go in the multiplicity.** To add up a value per key, move it into the diff and
-  let `count` total it: `join_function((key, v) -> ((key, ()), (0), v) enlist) | count`
-  (inside a loop the time is `(0, 0)`). This is differential's `explode`: the sum is
+  let `count` total it: `scale | count` over `(key, v)` rows. This is differential's `explode`: the sum is
   maintained incrementally, where `collect` and `fold` would rebuild a list per change.
   A total of zero has no row, so a default of 0 is added for keys that must appear.
   `collect` remains only for lists that are part of the answer (IC1, IC12), for

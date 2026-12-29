@@ -3,7 +3,7 @@
 A long-running Timely worker group hosts interpreted DDIR dataflows through a
 load-run-drop lifecycle. Programs share results by name — a load may bind a
 program's inputs to collections that others output, a program installed as `p` publishing its
-`output "x"` as `p::x` — and clients follow along over TCP, WebSocket, or stdin.
+`output x` as `p::x` — and clients follow along over TCP, WebSocket, or stdin.
 
 ## Server command reference
 
@@ -20,7 +20,7 @@ For a first session, load a program, feed timestamped updates, seal the contribu
 | `tail P::OUT` | Subscribe to an output at any time width. Replay starts at its retained read floor and continues with timestamped changes, including retractions. Use `as corgi` for binary data and progress frames. |
 | `stop ID` | Cancel the tail started under request ID on this connection. |
 | `open` … `shut` | Run the commands between as one request, back to back, with one answer. A group holds `feed`, `seal`, `trim` and `spin`. [Groups](#groups-open-and-shut) |
-| `trim P::OUT T` | Release reads before T. The server does not wait for the output to reach T. T may be ahead of the output's progress, or incomparable with its write frontier, as when a wider program imports a narrower trace whose changes arrive with zeros in the coordinates it lacks. Reads at or after T still see every update, including ones written later at times before T. Existing importers retain independent holds. `[]` releases all future reads through this handle. |
+| `trim P::OUT T` | Release reads before T. The server does not wait for the output to reach T. T may be ahead of the output's progress, or incomparable with its write frontier, as when a wider program imports a narrower trace whose changes arrive with zeros in the coordinates it lacks. Reads at or after T still see every update, including ones written later at times before T. Existing importers retain independent holds. `[]` drops the server’s read handle. The trace is freed when its last reader releases it. |
 | `feed P I time=T from SOURCE [diff=D]` | Stamp the file rows or latest complete retained scalar trace snapshot with destination time T. As with `peek`, an empty snapshot succeeds and a trace with no complete retained time returns `err`. T can be a product point. |
 | `feed P I time=now …` | Stage an untimed row, batch, zero-lane frame, or `from SOURCE` load at the input’s sole frontier element. With zero or multiple capabilities there is no unique write time and the command fails. |
 
@@ -111,15 +111,15 @@ and `seal` advances a single input. `load` also accepts
 an inline pipe-syntax program:
 
     load graph begin
-    let edges = input 0 : ((int, int), ());
-    output "edges" = edges;
+    input 0 as rows : ((int, int), ());
+    output edges = rows;
     graph end-load
     feed graph 0 1,2 time=0
     seal graph 0 1
     peek graph::edges as-of 0
 
 A program does not name the traces it reads: a load binds its inputs to them, as `load <name> from <path> <label>=<trace> ...`.
-The label is the input's: `0` for `input 0`, and `edges` for `input "edges"`.
+The label is the input's: `0` for `input 0 as roots`, and `edges` for `input edges` or `input edges as links`.
 A bound input reads the trace, checked against the shape the input declares, and is no longer fed.
 For example, `load reach from reach_import.ddp edges=prod::edges` reads `prod`'s output `edges` as `reach`'s input `edges`.
 `plan <name> from <path>` prints the same four preparation stages as
@@ -128,11 +128,6 @@ form is `plan <name> begin`, DDP lines, then `<name> end-plan`. Each report line
 is an `<id> data` reply, followed by `<id> ok planned ...`. The name labels the
 reply; it does not reserve a name or install anything. Bindings to traces not published and
 shape problems appear in the report and mark the reply incomplete.
-
-Add `--timings` as `plan <name> from <path> --timings` or
-`plan <name> --timings begin` to include per-stage and per-pass wall times,
-call/change counts, and fixed-point rounds. Timings are a display option;
-ordinary plan replies remain deterministic.
 
 Planning uses the configured passes and treats bound inputs as arrangements.
 Like `load`, both forms of `plan` take `width=N` and default to one root coordinate.
@@ -196,14 +191,14 @@ A `tail` whose client falls more than 256 MiB of frames behind gets `err client 
     feed <prog> <in> <key> [val=<v>] time=<t> [diff=<d>]
 
 pushes one update into an input of a loaded program. The input declares
-its shapes (`input 0 : ((int, int), ())`), and each value is read at them:
+its shapes (`input 0 as edges : ((int, int), ())`), and each value is read at them:
 an integer, a decimal number for a float, `tuple(a,b)`, `list(a,b)`, and
 `inject(lane,payload)` for a sum. A whole key or value may drop its wrapper:
 `1,2` for a tuple of integers, and `_` or nothing for unit. The session reads
 the text into columns before the workers see it, and refuses text that is not
 of the input's shapes.
 
-An input `<in>` of a program `<prog>` is its label, the number or the name it is written with, as `0` in `input 0 : …` or `rows` in `input "rows" : …`, and `<prog> <in>` may also be written `<prog>::<in>`.
+An input `<in>` of a program `<prog>` is its label, the number or the name after `input`, as `0` in `input 0 as rows : …` or `rows` in `input rows : …`, and `<prog> <in>` may also be written `<prog>::<in>`.
 The workers resolve the name against the program installed.
 
 For many updates at a single time, put the time on the batch header.
@@ -282,9 +277,9 @@ A command that fails on the workers does not stop the group: each command runs a
 
 ```text
 load u begin
-let a = input "a" : (int, ());
-let b = input "b" : (int, ());
-output "both" = a + b;
+input a : (int, ());
+input b : (int, ());
+output both = a + b;
 u end-load
 feed u a 42 time=7
 seal u a 10
@@ -301,7 +296,7 @@ refused and time 4 is still available. [TCP regression test](tests/multiworker.r
 
 With `load p width=0 begin`, all writes have the same time, `()`.
 The point `()` and the empty frontier `[]` mean different things.
-For example, given `output rows = input 0 : (int, ());`, these commands leave one copy of 42.
+For example, given `input 0 as fed : (int, ()); output rows = fed;`, these commands leave one copy of 42.
 
 ```
 feed p 0 42 time=()

@@ -24,17 +24,17 @@ from tests.rules import allocation_policy, call_policy, decision_policy
 
 ROOT = Question("claim", "")
 PROBES = """
-output "balances_now" = opening | filter(((_, side), _) -> (side, 0) eq) | map(((a, _), n) -> (a, n));
-output "granted_now" = (paid_entries | map((_, e : Entry) -> (e.key.key, ()))) + (local_wins | map((r, _) -> (r, ())));
-output "refused_now" = (entries | join(losses, (_, (e : Entry, _)) -> (e.key.key, ())))
+output balances_now = opening | filter(((_, side), _) -> (side, 0) eq) | map(((a, _), n) -> (a, n));
+output granted_now = (paid_entries | map((_, e : Entry) -> (e.key.key, ()))) + (local_wins | map((r, _) -> (r, ())));
+output lost_now = (entries | join(losses, (_, (e : Entry, _)) -> (e.key.key, ())))
     + (local_losses | map((r, _) -> (r, ())));
-output "unknown_now" = entries | join(unpriced_bids, (_, (e : Entry, _)) -> (e.key.key, ()));
-output "settled_now" = selected_local | map((r, offer : Offer) ->
+output unknown_now = entries | join(unpriced_bids, (_, (e : Entry, _)) -> (e.key.key, ()));
+output settled_now = selected_local | map((r, offer : Offer) ->
     ((r, offer.owner.key), (offer.request.kind, () inject Undo) eq));
-output "won_now" = local_wins | map((r, offer : Offer) ->
+output won_now = local_wins | map((r, offer : Offer) ->
     ((r, offer.owner.key), (offer.request.kind, () inject Undo) eq));
-output "started_now" = starting_calls | map((k : Applicant, _) -> (k.resource, k.owner.key));
-output "refusals" = failures | map((r, record : Record) -> (r, record.request.target));
+output started_now = starting_calls | map((k : Applicant, _) -> (k.resource, k.owner.key));
+output refusals = refused_records | map((r, record : Record) -> (r, record.request.target));
 """
 
 
@@ -213,10 +213,10 @@ class Desk:
         self.pending, self.pulses = [], []
         await self.db.advance(rows, t)
         ahead = await self.names("granted_now")
-        self.refused = await self.names("refused_now")
+        self.refused = await self.names("lost_now")
         self.rerun = []
         self.callers |= {row.key: row.value for row in await self.db.peek("started_now", t)}
-        for row in await self.db.peek("assigned", t):
+        for row in await self.db.peek("assigned_now", t):
             (workflow, name), _ = row.value
             if workflow:
                 self.rerun.append(name)

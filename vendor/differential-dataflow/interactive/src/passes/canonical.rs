@@ -4,7 +4,7 @@ use corgi::{Graph, NodeRef, NumOp, Op, Shape};
 use crate::ir::{Lambda, LinearOp};
 use crate::level::Level;
 use crate::lambda::{normalize::canonical, Projection};
-use crate::scope_ir::{Item, Node, Ref, Scope};
+use crate::scope_ir::{Import, Item, Node, Ref, Scope, Source};
 use crate::shapes::{ItemShapes, ScopeShapes};
 
 /// Compose adjacent maps, remove identity maps, and cancel adjacent negations.
@@ -16,11 +16,11 @@ pub(super) fn canonical_linear(scope: &mut Scope, shapes: &ScopeShapes, level: L
             (Item::Sub(child), ItemShapes::Sub(shapes)) => changed += canonical_linear(child, shapes, level.enter(child.kind)),
             (Item::Op(Node::Linear { input, ops }), _) => {
                 let steps = shapes.of(input).and_then(|s| {
-                    crate::shapes::linear_shapes(ops, s.key, s.val, level).ok()
+                    crate::shapes::linear_shapes(ops, s.row, level).ok()
                 });
                 let mut pending = Vec::new();
                 for (i, op) in std::mem::take(ops).into_iter().enumerate() {
-                    let input = steps.as_ref().map(|s| Shape::Prod(vec![s[i].0.clone(), s[i].1.clone()]));
+                    let input = steps.as_ref().map(|s| s[i].clone());
                     if matches!(op, LinearOp::Negate) && matches!(pending.last(), Some((LinearOp::Negate, _))) {
                         pending.pop();
                         changed += 1;
@@ -89,6 +89,59 @@ pub(super) fn canonical_linear(scope: &mut Scope, shapes: &ScopeShapes, level: L
         }
     }
     scope.for_each_ref(|r| if let Ref::Local(i) = r { *r = remap[*i].clone(); });
+    super::structural::compact(scope, &dead);
+    changed
+}
+
+/// Where one map undoes another, read what the first one reads. Fusion does this for a first map
+/// with one reader. With several, or one in a child scope, the first map stays for the others, and
+/// `map(x -> (x, ()))` after a `distinct` still finds the index the `distinct` has.
+pub(super) fn undo_shared(scope: &mut Scope, shapes: &ScopeShapes) -> usize { undo(scope, shapes, &[]) }
+
+/// `entered` gives, for an import whose value is a map in the parent, that map, its input as an
+/// import, and the shape of that input.
+fn undo(scope: &mut Scope, shapes: &ScopeShapes, entered: &[Option<(Ref, Lambda, Shape)>]) -> usize {
+    let mut changed = 0;
+    let mut remap: Vec<_> = (0..scope.items.len()).map(Ref::Local).collect();
+    for i in 0..scope.items.len() {
+        let map = |r: &Ref| match r {
+            Ref::Local(i) => match &scope.items[*i] {
+                Item::Op(Node::Linear { input, ops }) => match ops.as_slice() {
+                    [LinearOp::Project(map)] => Some((input.clone(), map.clone(), shapes.of(input)?.row)),
+                    _ => None,
+                },
+                _ => None,
+            },
+            Ref::Import(k) => entered.get(*k)?.clone(),
+            Ref::Var(_) | Ref::ChildExport(..) => None,
+        };
+        if let Item::Sub(child) = &scope.items[i] {
+            let maps: Vec<_> = child.imports.iter().map(|import| match &import.from { Source::Parent(r) => map(r), _ => None }).collect();
+            let (Item::Sub(child), ItemShapes::Sub(inner)) = (&mut scope.items[i], &shapes.items[i]) else { unreachable!("a scope's shapes are a scope's") };
+            let before = child.imports.len();
+            let entered: Vec<_> = maps.into_iter().enumerate().map(|(k, map)| map.map(|(input, map, row)| {
+                child.imports.push(Import { name: child.imports[k].name.clone(), from: Source::Parent(input), shape: None });
+                (Ref::Import(child.imports.len() - 1), map, row)
+            })).collect();
+            changed += undo(child, inner, &entered);
+            // Keep only the inputs that some reader now uses.
+            let mut used = vec![false; child.imports.len()];
+            child.for_each_ref(|r| if let Ref::Import(k) = r { used[*k] = true; });
+            for k in (before..used.len()).rev().filter(|k| !used[*k]) {
+                child.imports.remove(k);
+                child.for_each_ref(|r| if let Ref::Import(j) = r { if *j > k { *j -= 1; } });
+            }
+            continue;
+        }
+        let Some((read, second, _)) = map(&Ref::Local(i)) else { continue };
+        let Some((source, first, row)) = map(&read) else { continue };
+        if compose_run(&[&first, &second], &row).is_some_and(|both| identity(&both, &row)) {
+            remap[i] = if let Ref::Local(k) = source { remap[k].clone() } else { source };
+            changed += 1;
+        }
+    }
+    scope.for_each_ref(|r| if let Ref::Local(i) = r { *r = remap[*i].clone(); });
+    let dead: Vec<_> = remap.iter().enumerate().map(|(i, r)| *r != Ref::Local(i)).collect();
     super::structural::compact(scope, &dead);
     changed
 }

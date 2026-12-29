@@ -23,7 +23,8 @@ use interactive::{explain, lower, parse};
 /// `include_str!`: the tests query result edges by one-field keys (`row(&[773])`),
 /// where `scc.ddp` keys bare integers and counts its result.
 const SCC_ROW: &str = r#"
-    let edges = input 0 : ((int, int), ()) | map(((src, dst), ()) -> ((src), (dst)));
+    input 0 as edges_in : ((int, int), ());
+    let edges = edges_in | map(((src, dst), ()) -> ((src), (dst)));
     let trans = edges | map((src, dst) -> (dst, src));
     outer: {
         let scc = edges + trim;
@@ -49,12 +50,13 @@ const SCC_ROW: &str = r#"
             | map((dst, (src, _, _)) -> (dst, (src)));
         set trim = trim_bwd - edges;
     }
-    output "result" = outer::scc;
+    output result = outer::scc;
 "#;
 
 /// Transitive closure, with the closure's pairs as the result.
 const TC_ROW: &str = r#"
-    let edges = input 0 : ((int, int), ()) | map(((src, dst), ()) -> ((src), (dst)));
+    input 0 as edges_in : ((int, int), ());
+    let edges = edges_in | map(((src, dst), ()) -> ((src), (dst)));
     outer: {
         let tc = edges + more
             | map(((a), (b)) -> ((a, b), ()))
@@ -64,18 +66,20 @@ const TC_ROW: &str = r#"
             | map((a, b) -> (b, a))
             | join(edges, (_, (a, c)) -> (a, c));
     }
-    output "result" = outer::tc;
+    output result = outer::tc;
 "#;
 
 /// Reachability from roots (two inputs), the reached set as the result.
 const REACH_ROW: &str = r#"
-    let edges = input 0 : ((int, int), ()) | map(((src, dst), ()) -> ((src), (dst)));
-    let roots = input 1 : ((int), ()) | map(((n), ()) -> ((n), ()));
+    input 0 as edges_in : ((int, int), ());
+    let edges = edges_in | map(((src, dst), ()) -> ((src), (dst)));
+    input 1 as roots_in : ((int), ());
+    let roots = roots_in | map(((n), ()) -> ((n), ()));
     reach: {
         let proposals = reach | join(edges, (_, (_, dst)) -> (dst, ()));
         set reach = roots + proposals | distinct;
     }
-    output "result" = reach::reach;
+    output result = reach::reach;
 "#;
 
 fn lowered(src: &str) -> Program {
@@ -170,7 +174,7 @@ fn demand_for_queries(
     let exports = evaluate_query(&ex, inputs, Some(query_rows(queries)));
     (0..inputs.len())
         .map(|i| {
-            let name = format!("demand:{i}");
+            let name = format!("demand_{i}");
             exports
                 .get(&name)
                 .unwrap_or_else(|| panic!("no export {:?}; have {:?}", name, exports.keys().collect::<Vec<_>>()))
@@ -380,8 +384,9 @@ fn report_demand_excess() {
 /// inputs the keyed all-rows demand happens to be exactly what the count
 /// needs.
 const INDEG_ROW: &str = r#"
-    let edges = input 0 : ((int, int), ()) | map(((src, dst), ()) -> ((src), (dst)));
-    output "result" = edges | map((_, dst) -> (dst, ())) | count;
+    input 0 as edges_in : ((int, int), ());
+    let edges = edges_in | map(((src, dst), ()) -> ((src), (dst)));
+    output result = edges | map((_, dst) -> dst) | count;
 "#;
 
 /// A declared input the program never reads: no demand reaches it, so its demand set binds only
@@ -390,9 +395,10 @@ const INDEG_ROW: &str = r#"
 #[test]
 fn unread_input_explanations_sufficient() {
     const UNREAD: &str = r#"
-        let edges = input 0 : ((int, int), ()) | map(((src, dst), ()) -> ((src), (dst)));
-        let unread = input 1 : ((int, int), ());
-        output "result" = edges;
+        input 0 as edges_in : ((int, int), ());
+        let edges = edges_in | map(((src, dst), ()) -> ((src), (dst)));
+        input 1 as unread : ((int, int), ());
+        output result = edges;
     "#;
     let sizes = assert_all_rows_sufficient(UNREAD, &[gen_edges(10, 12), vec![]]);
     assert!(!sizes.is_empty());
@@ -404,14 +410,15 @@ fn unread_input_explanations_sufficient() {
 #[test]
 fn unread_loop_explanations_sufficient() {
     const UNREAD: &str = r#"
-        let edges = input 0 : ((int, int), ()) | map(((src, dst), ()) -> ((src), (dst)));
+        input 0 as edges_in : ((int, int), ());
+        let edges = edges_in | map(((src, dst), ()) -> ((src), (dst)));
         let roots = edges | map((src, _) -> (src, ()));
-        reach: {
+        reach_scope: {
             let step = x | join(edges, (_, ((), dst)) -> (dst, ()));
             set x = (roots + step) | distinct;
         }
-        output "result" = edges;
-        output "reach" = reach::x;
+        output result = edges;
+        output reach = reach_scope::x;
     "#;
     let sizes = assert_all_rows_sufficient(UNREAD, &[gen_edges(10, 12)]);
     assert!(!sizes.is_empty());
@@ -424,7 +431,8 @@ fn unread_loop_explanations_sufficient() {
 #[test]
 fn sibling_scope_explanations_sufficient() {
     const SIBLINGS: &str = r#"
-        let edges = input 0 : ((int, int), ()) | map(((src, dst), ()) -> ((src), (dst)));
+        input 0 as edges_in : ((int, int), ());
+        let edges = edges_in | map(((src, dst), ()) -> ((src), (dst)));
         let roots = edges | map((src, _) -> (src, ()));
         reach: {
             let step = x | join(edges, (_, ((), dst)) -> (dst, ()));
@@ -435,7 +443,7 @@ fn sibling_scope_explanations_sufficient() {
             let step = y | join(edges, (_, ((), dst)) -> (dst, ()));
             set y = (reached + step) | distinct;
         }
-        output "result" = again::y;
+        output result = again::y;
     "#;
     let sizes = assert_all_rows_sufficient(SIBLINGS, &[gen_edges(10, 12)]);
     assert!(!sizes.is_empty());
@@ -447,14 +455,15 @@ fn sibling_scope_explanations_sufficient() {
 #[test]
 fn flatmap_of_a_parent_explanations_sufficient() {
     const PARENT: &str = r#"
-        let edges = input 0 : ((int, int), ()) | map(((src, dst), ()) -> ((src), (dst)));
+        input 0 as edges_in : ((int, int), ());
+        let edges = edges_in | map(((src, dst), ()) -> ((src), (dst)));
         let roots = edges | map((src, _) -> (src, ()));
         reach: {
             let hops = edges | flatmap((k, (dst)) -> (k, (dst enlist, (dst, 1) add enlist) append) cap_list) | map((src, dst) -> (src, (dst)));
             let step = x | join(hops, (_, ((), (dst))) -> ((dst), ()));
             set x = (roots + step) | distinct;
         }
-        output "result" = reach::x;
+        output result = reach::x;
     "#;
     let sizes = assert_all_rows_sufficient(PARENT, &[gen_edges(10, 12)]);
     assert!(!sizes.is_empty());
@@ -467,10 +476,10 @@ fn flatmap_of_a_parent_explanations_sufficient() {
 #[test]
 fn negated_fanout_explanations_sufficient() {
     const NEGATED: &str = r#"
-        let i0 = input 0 : ((int, int), ());
+        input 0 as i0 : ((int, int), ());
         let r2 = i0 | negate | map(((a, b), ()) -> (b, b));
         let r3 = r2 | map((x, y) -> (y, x));
-        output "result" = r3 | join(r2);
+        output result = r3 | join(r2);
     "#;
     let sizes = assert_all_rows_sufficient(NEGATED, &[vec![(row(&[3, 0]), row(&[]))]]);
     assert!(!sizes.is_empty());
@@ -484,9 +493,9 @@ fn negated_fanout_explanations_sufficient() {
 #[test]
 fn min_then_count_explanations_sufficient() {
     const MIN_COUNT: &str = r#"
-        let i0 = input 0 : (int, int);
+        input 0 as i0 : (int, int);
         s: { let step = x | join(i0, (k, (l, e)) -> (e, l)); set x = (i0 + step) | min; }
-        output "result" = s::x | map((k, l) -> ((l), ())) | count;
+        output result = s::x | map((k, l) -> (l)) | count;
     "#;
     let sizes = assert_all_rows_sufficient(MIN_COUNT, &[vec![(int(2), int(4)), (int(4), int(1))]]);
     assert!(!sizes.is_empty());
@@ -500,10 +509,10 @@ fn min_then_count_explanations_sufficient() {
 #[test]
 fn restricted_rows_keep_their_counts() {
     const COUNT_MIN: &str = r#"
-        let i0 = input 0 : (int, int);
-        let counts = i0 | count;
+        input 0 as i0 : (int, int);
+        let counts = i0 | map((k, _) -> k) | count;
         let r = (counts - i0) | min;
-        output "result" = r;
+        output result = r;
     "#;
     let inputs = vec![vec![(int(0), int(4)), (int(0), int(4)), (int(0), int(2))]];
     let sizes = assert_all_rows_sufficient(COUNT_MIN, &inputs);
@@ -550,8 +559,9 @@ fn count_duplicate_inputs_sufficient() {
 #[test]
 fn reduce_lambda_explanations_sufficient_small() {
     const SUM_ROW: &str = r#"
-        let edges = input 0 : ((int, int), ()) | map(((src, dst), ()) -> ((src), (dst)));
-        output "result" = edges | map((src, dst) -> (dst, src))
+        input 0 as edges_in : ((int, int), ());
+        let edges = edges_in | map(((src, dst), ()) -> ((src), (dst)));
+        output result = edges | map((src, dst) -> (dst, src))
             | reduce((_, vals) -> (((0, vals) fold ((acc, ((v), d)) -> (acc, (v, d) mul) add)), 1) enlist);
     "#;
     let sizes = assert_all_rows_sufficient(SUM_ROW, &[gen_edges(20, 22)]);
@@ -598,15 +608,16 @@ fn fuzz_explanations_sufficient() {
 /// demanded exploded output back to the input edge that carried it. This is the
 /// op that used to `panic!` in explain.
 const FLATMAP_ROW: &str = r#"
-    let rows = input 0 : ((int, int), ()) | map(((a, b), ()) -> ((a), ((a enlist, b enlist) append)));
-    output "result" = rows | flatmap((k, (l)) -> (k, ((0, l len) range, l) zip) cap_list);
+    input 0 as rows_in : ((int, int), ());
+    let rows = rows_in | map(((a, b), ()) -> ((a), ((a enlist, b enlist) append)));
+    output result = rows | flatmap((k, (l)) -> (k, ((0, l len) range, l) zip) cap_list);
 "#;
 
 #[test]
 fn flatmap_rekey_and_drop_explanations_sufficient() {
     let src = r#"
-        let rows = input 0 : ((int, int), ());
-        output "result" = rows | flatmap(((a, b), ()) ->
+        input 0 as rows : ((int, int), ());
+        output result = rows | flatmap(((a, b), ()) ->
             ((a, b), (a, b) lt) branch Result match (
                 Ok (_ -> [] : List((int, int))), Err ((a, b) -> (b, a) enlist)));
     "#;
@@ -623,13 +634,15 @@ fn flatmap_explanations_sufficient_small() {
 /// carries more after the user's fields: reach, with an always-true filter on the edges and a
 /// flatmap that reads the key.
 const LAMBDAS: &str = r#"
-    let edges = input 0 : ((int, int), ()) | map(((src, dst), ()) -> ((src), (dst))) | filter((_, (d)) -> (d, d) eq);
-    let roots = input 1 : ((int), ()) | map(((n), ()) -> ((n), ()));
+    input 0 as edges_in : ((int, int), ());
+    let edges = edges_in | map(((src, dst), ()) -> ((src), (dst))) | filter((_, (d)) -> (d, d) eq);
+    input 1 as roots_in : ((int), ());
+    let roots = roots_in | map(((n), ()) -> ((n), ()));
     reach: {
         let proposals = reach | join(edges, (_, (_, dst)) -> (dst, ()));
         set reach = roots + proposals | distinct;
     }
-    output "result" = reach::reach | map((k, _) -> (k, k)) | flatmap(((a), (b)) -> let l = (a enlist, b enlist) append in ((a), ((0, l len) range, l) zip) cap_list);
+    output result = reach::reach | map((k, _) -> (k, k)) | flatmap(((a), (b)) -> let l = (a enlist, b enlist) append in ((a), ((0, l len) range, l) zip) cap_list);
 "#;
 
 #[test]
@@ -644,14 +657,14 @@ fn lambda_explanations_sufficient_small() {
 /// (`collect`) read by a flatmap, and scalar keys inside an iterative scope
 /// (lifted host forms) read whole by a filter.
 const SCALARS: &str = r#"
-    let pairs = input 0 : (int, int);
-    let counted = pairs | filter((_, v) -> (v, 3) gt) | count;
+    input 0 as pairs : (int, int);
+    let counted = pairs | filter((_, v) -> (v, 3) gt) | map((k, _) -> k) | count;
     let lists = pairs | map((k, v) -> (k, (v, 2) mul)) | collect;
     let flat = lists | flatmap((k, l) -> (k, l) cap_list);
     inner: {
         set low = (flat | filter((_, x) -> (x, 15) lt)) + (low | filter((k, _) -> (k, k) eq)) | min;
     }
-    output "result" = inner::low | join(counted);
+    output result = inner::low | join(counted);
 "#;
 
 fn scalar_pairs() -> Vec<(Row, Row)> {
@@ -667,11 +680,11 @@ fn scalar_explanations_sufficient_small() {
 #[test]
 fn scale_demands_only_nonzero_products() {
     let src = r#"
-        output "result" = input 0 : (int, ((), (int, (int, int))))
-            | scale
+        input 0 as rows : ((int, ()), (int, (int, int)));
+        output result = rows | scale
             | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
     "#;
-    let factor = |a, b| (int(1), format!("tuple(tuple(),tuple(0,tuple({a},{b})))"));
+    let factor = |a, b| ("tuple(1,tuple())".to_string(), format!("tuple(0,tuple({a},{b}))"));
     let inputs = vec![vec![factor(0, 7), factor(1, -1), factor(0, 0)]];
     let sizes = assert_all_rows_sufficient(src, &inputs);
     assert_eq!(sizes, [((int(1), "tuple(0,tuple(1,6))".into()), 2)]);
@@ -682,8 +695,9 @@ fn scale_demands_only_nonzero_products() {
 /// lookup ("demand all same-key inputs"), so no new rule is needed; this
 /// confirms the existing path handles a `List`-valued reducer output.
 const COLLECT_ROW: &str = r#"
-    let rows = input 0 : ((int, int), ()) | map(((a, b), ()) -> ((a), (b)));
-    output "result" = rows | collect;
+    input 0 as rows_in : ((int, int), ());
+    let rows = rows_in | map(((a, b), ()) -> ((a), (b)));
+    output result = rows | collect;
 "#;
 
 #[test]
@@ -700,14 +714,16 @@ fn collect_explanations_sufficient_small() {
 
 /// `delay` through the rewrite, at depth 1.
 const REACH_DELAY: &str = r#"
-    let edges = input 0 : ((int, int), ()) | map(((src, dst), ()) -> ((src), (dst)));
-    let roots = input 1 : ((int), ()) | map(((n), ()) -> ((n), ()));
+    input 0 as edges_in : ((int, int), ());
+    let edges = edges_in | map(((src, dst), ()) -> ((src), (dst)));
+    input 1 as roots_in : ((int), ());
+    let roots = roots_in | map(((n), ()) -> ((n), ()));
     reach: {
         let seeds = roots | delay(((n), ()) -> (0, (256, n call bit_length) mul));
         let proposals = reach | join(edges, (_, (_, dst)) -> (dst, ()));
         set reach = seeds + proposals | distinct;
     }
-    output "result" = reach::reach;
+    output result = reach::reach;
 "#;
 
 #[test]
@@ -718,10 +734,11 @@ fn delay_explanations_sufficient() {
 
 /// Root `join_function` and `delay` with one-coordinate time tuples, through the rewrite.
 const ROOT_TIMES: &str = r#"
-    let edges = input 0 : ((int, int), ()) | map(((src, dst), ()) -> (src, dst));
-    let degree = edges | join_function((src, _) -> ((src, ()), (0), 1) enlist) | count;
+    input 0 as edges_in : ((int, int), ());
+    let edges = edges_in | map(((src, dst), ()) -> (src, dst));
+    let degree = edges | join_function((src, _) -> (src, (0), 1) enlist) | count;
     let later = edges | delay((_, dst) -> ((dst, 100) rem)) | map((src, dst) -> (dst, src));
-    output "result" = later | join(degree, (dst, (src, n)) -> (src, (dst, n)));
+    output result = later | join(degree, (dst, (src, n)) -> (src, (dst, n)));
 "#;
 
 #[test]
@@ -731,13 +748,14 @@ fn root_time_explanations_sufficient() {
 
 /// A `min` reducer in an iterative loop, at depth 1.
 const MIN_LOOP: &str = r#"
-    let edges = input 0 : ((int, int), ()) | map(((src, dst), ()) -> ((src), (dst)));
+    input 0 as edges_in : ((int, int), ());
+    let edges = edges_in | map(((src, dst), ()) -> ((src), (dst)));
     outer: {
         let nodes = edges | map((_, dst) -> (dst, dst));
         let labels = proposals + nodes | min;
         set proposals = labels | join(edges, (_, (label, dst)) -> (dst, label));
     }
-    output "result" = outer::labels;
+    output result = outer::labels;
 "#;
 
 #[test]
@@ -748,7 +766,8 @@ fn min_loop_explanations_sufficient() {
 /// SCC's shape — depth-2 nesting, `min`, three joins, a filtered feedback — with
 /// the feedback not negated; the twin below differs only in that line.
 const SCC_ONE_SCOPE: &str = r#"
-    let edges = input 0 : ((int, int), ()) | map(((src, dst), ()) -> ((src), (dst)));
+    input 0 as edges_in : ((int, int), ());
+    let edges = edges_in | map(((src, dst), ()) -> ((src), (dst)));
     outer: {
         let scc = edges + trim;
         fwd: {
@@ -763,12 +782,13 @@ const SCC_ONE_SCOPE: &str = r#"
             | map((dst, (src, _, _)) -> (dst, (src)));
         set trim = trim_fwd | filter(((n), _) -> (n, 1000000) gt);
     }
-    output "result" = outer::scc;
+    output result = outer::scc;
 "#;
 
 /// The same program with `set trim = trim_fwd - edges`.
 const SCC_ONE_SCOPE_NEGATED: &str = r#"
-    let edges = input 0 : ((int, int), ()) | map(((src, dst), ()) -> ((src), (dst)));
+    input 0 as edges_in : ((int, int), ());
+    let edges = edges_in | map(((src, dst), ()) -> ((src), (dst)));
     outer: {
         let scc = edges + trim;
         fwd: {
@@ -783,7 +803,7 @@ const SCC_ONE_SCOPE_NEGATED: &str = r#"
             | map((dst, (src, _, _)) -> (dst, (src)));
         set trim = trim_fwd - edges;
     }
-    output "result" = outer::scc;
+    output result = outer::scc;
 "#;
 
 #[test]
@@ -818,7 +838,7 @@ fn declared_sources_shape_the_rewrite() {
     use corgi::Shape;
     let ex = explain::explain(&lowered(REACH_ROW));
     let query = ex.root.imports.iter().find(|imp| imp.name == "query").unwrap();
-    assert_eq!(query.shape, Some((Shape::Prod(vec![Shape::Int]), Shape::Prod(vec![Shape::Unit, Shape::Int]))));
+    assert_eq!(query.shape, Some(Shape::Prod(vec![Shape::Prod(vec![Shape::Int]), Shape::Prod(vec![Shape::Unit, Shape::Int])])));
     // So does a rewrite through nested iterative scopes.
     for ex in [ex, explain::explain(&lowered(SCC_ROW))] {
         let (_, problems) = interactive::shapes::infer(&ex, &|_| None);
@@ -830,18 +850,20 @@ fn declared_sources_shape_the_rewrite() {
 /// `input 0` gives two outputs, and the explained program installs.
 #[test]
 fn demand_outputs_are_named_by_label() {
-    let ex = explain::explain(&lowered(r#"output "out" = input 0 : (int, ()) + input "input0" : (int, ());"#));
+    let ex = explain::explain(&lowered(r#"input 0 as rows : (int, ()); input input0 : (int, ()); output out = rows + input0;"#));
     let mut names: Vec<&str> = ex.root.exports.iter().map(|e| e.name.as_str()).collect();
     names.sort();
-    assert_eq!(names, ["demand:0", "demand:input0"]);
+    assert_eq!(names, ["demand_0", "demand_input0"]);
     timely::execute_directly(move |worker| interactive::server::Server::new().install(worker, "p", &ex).unwrap());
 }
 
 #[test]
 fn explanations_count_only_loop_rounds() {
     let src = r#"
-        let edges = input 0 : ((int, int), ()) | map(((src, dst), ()) -> ((src), (dst)));
-        let roots = input 1 : ((int), ()) | map(((n), ()) -> ((n), ()));
+        input 0 as edges_in : ((int, int), ());
+        let edges = edges_in | map(((src, dst), ()) -> ((src), (dst)));
+        input 1 as roots_in : ((int), ());
+        let roots = roots_in | map(((n), ()) -> ((n), ()));
         let bundle = region {
             let seeds = roots | delay((_, _) -> (0));
             let reach = loop {
@@ -851,7 +873,7 @@ fn explanations_count_only_loop_rounds() {
                 };
             };
         };
-        output "result" = bundle::reach::work::found;
+        output result = bundle::reach::work::found;
     "#;
     let inputs = vec![gen_edges(50, 55), vec![(row(&[0]), unit())]];
     assert_eq!(assert_all_rows_sufficient(src, &inputs).len(), 5);

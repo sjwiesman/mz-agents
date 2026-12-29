@@ -46,7 +46,7 @@ let awaits = wait_check::awaits;
 -- A missing declaration and a declaration after its use are separate errors.
 -- Observations ask their own questions and need no earlier declaration.
 let resource_counts = declared_sites | filter((_, d : WireIntent) -> (d.request.kind, 0) ne)
-    | map((k, d : WireIntent) -> ((k, d.resource), ())) | count;
+    | map((k, d : WireIntent) -> (k, d.resource)) | count;
 let duplicated_resource = resource_counts | filter((_, n) -> (n, 1) gt)
     | map((((t, _), _), _) -> (t, ()));
 
@@ -104,7 +104,7 @@ let suspensions = awaits + raises + missed + (blocked_sites | map((k, _) -> (k, 
     + (terminals | filter((_, (_, e : EndSite)) -> (e.node.deadline, 0) gt) | map((k, _) -> (k, ())))
     + (terminals(k, (_, (_, (_, _, 1, _, _), _, _))) |- (k, ()))
     + (terminals(k, (_, (_, _, _, 1))) |- (k, ())) + pauses;
-let suspend_counts = suspensions | count;
+let suspend_counts = suspensions | map((k, _) -> k) | count;
 let short_stream_result = child_stops((t, h), _) * !suspend_counts((t, h), 1) |- (t, ());
 let unexpected_result = suspensions((t, h), _) * !child_stops((t, h), _) |- (t, ());
 
@@ -124,7 +124,7 @@ let freezing = linked_sites | filter((_, l : LinkSite) -> (l.freeze, 1) eq)
     | join(terminals, (k, (l : LinkSite, (_, e : EndSite))) -> (k, (l.position, e.size)));
 let wrong_step = terminals((t, h), (_, (_, _, _, 1))) * !freezing((t, h), _) |- (t, ());
 let late_step = freezing | filter((_, (p, n)) -> ((p, 1) add, n) ne) | map(((t, _), _) -> (t, ()));
-let duplicate_wait = consumed_sites(k, (_, p, _, 0, _)) |- ((k, p), ()) | count
+let duplicate_wait = consumed_sites(k, (_, p, _, 0, _)) |- (k, p) | count
     | filter((_, n) -> (n, 1) gt) | map((((t, _), _), _) -> (t, ()));
 let doubted = consumed_sites(k, (_, _, _, 4, _)) |- (k, ()) | distinct;
 let wrong_pause = pauses((t, h), _) * !doubted((t, h), _) |- (t, ());
@@ -155,7 +155,7 @@ let invalid_stream = stream_check::errors + call_check::errors + wait_check::err
     + future_use + continued + short_stream_result + unexpected_result
     + wrong_step + late_step + wrong_pause + wrong_missing + duplicate_wait + unknown_read | distinct;
 
-output "invalid" = invalid_stream;
+output invalid = invalid_stream;
 let accepted_stream = assignments(t, job) * !invalid_stream(t, _) |- (t, job);
 
 -- Place in the program

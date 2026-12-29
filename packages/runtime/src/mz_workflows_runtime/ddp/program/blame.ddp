@@ -36,7 +36,7 @@
 -- The runtime cannot tell a crash from a cable that somebody has pulled. A
 -- reply shows that the process has survived the job. A silent worker shows
 -- nothing about its process, so it changes no count.
-let fates = input "fates" : (AssignmentId, int);
+input fates : (AssignmentId, int);
 let lost_there = fates(id, 2) * busy(id, job) |- (job, ());
 let survived = fates(id, 0) * busy(id, job) |- (job, ());
 

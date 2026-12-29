@@ -305,9 +305,11 @@ class Compiler:
             self.inputs.append((args[0],args[1]))
             if self.imports and args[0] != 'request':
                 from .indexes import input_rows
-                code = input_rows(args[0])
+                declaration,code = input_rows(args[0])
+                if declaration not in self.lines: self.lines.append(declaration)
             else:
-                code = f'input {0 if self.imports else len(self.inputs)-1} : ({source_shape(args[1])}, ())'
+                self.lines.append(f'-- {name}: ({", ".join(r.fields)})\ninput {0 if self.imports else len(self.inputs)-1} as {name} : ({source_shape(args[1])}, ());')
+                return name
         elif op == 'select':
             source,pairs = args
             code = f'{self.emit(source)} | map((row, ()) -> ({projection(pairs.values(),positions(source.fields))}, ()))'
@@ -345,12 +347,12 @@ class Compiler:
                 for i, (kind, e) in enumerate(aggs.values()):
                     aggregate = f'{name}_aggregate_{i}'
                     if kind == 'count':
-                        code = f'{group_rows} | count'
+                        code = f'{group_rows} | map((key, ()) -> key) | count'
                     else:
                         # DD adds integer contributions in the diff field. Zero
                         # time leaves the input timestamp unchanged.
                         weight = scalar(expr(e), refs)
-                        code = f'{source_name} | join_function((row, ()) -> (({group_key}, ()), (0), {weight}) enlist) | count'
+                        code = f'{source_name} | join_function((row, ()) -> ({group_key}, (0), {weight}) enlist) | count'
                     self.lines.append(f'let {aggregate} = {code};')
                     if kind == 'sum':
                         # count omits zero totals, but SQL-style grouping keeps
@@ -436,9 +438,9 @@ class Compiler:
     def compile_many(self, roots):
         exports=[]
         for export,root in roots.items():
-            if not export.replace('_','').replace('.','').isalnum(): raise ValueError('invalid export name')
+            if not export.replace('_','').isalnum(): raise ValueError('invalid export name')
             name = self.emit(root)
             refs = {n:f'row.{i}' for i,n in enumerate(root.fields)}
             values = [refs[n] for n in root.fields if n not in ('rid','rank')]
-            exports.append(f'output "{export}" = {name} | map((row, ()) -> (({refs["rid"]}, {refs["rank"]}), {product(values)})) | arrange;')
+            exports.append(f'output {export} = {name} | map((row, ()) -> (({refs["rid"]}, {refs["rank"]}), {product(values)})) | arrange;')
         return '\n\n'.join([*self.lines,*exports])+'\n'

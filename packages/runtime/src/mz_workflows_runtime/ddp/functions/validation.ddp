@@ -77,14 +77,14 @@ func check_waits {
     --   misplaced         positions 2,3,5 in the interval [2,5)
     --   repeated_member   positions 2,3,3 or a site shared by two groups
     --   past_wait         pending [2,5) followed by a site at 5
-    let group_sizes = group_positions | map((key, _) -> (key, ())) | count;
+    let group_sizes = group_positions | map((key, _) -> key) | count;
     let wrong_size = group_sizes | filter(((_, g : WaitGroup), n) -> (n, g.size) ne)
         | map((((t, _), _), _) -> (t, ()));
     let misplaced = group_positions | map(((k, g), p) -> (k, (g, p)))
         | join(terminals, (k, ((g : WaitGroup, p), (_, e : EndSite))) -> (k, (g.first, (g.first, g.size) add, p, e.size)))
         | filter((_, (first, end, p, n)) -> ((first, 0) lt, (p, first) lt, (p, end) ge, (end, n) gt) any)
         | map(((t, _), _) -> (t, ()));
-    let repeated_member = group_positions | map(((k, _), p) -> ((k, p), ())) | count
+    let repeated_member = group_positions | map(((k, _), p) -> (k, p)) | count
         | filter((_, n) -> (n, 1) ne) | map((((t, _), _), _) -> (t, ()));
     let past_wait = pending_groups | map(((k, g : WaitGroup), _) -> (k, (g.first, g.size) add))
         | join(terminals, (k, (end, (_, e : EndSite))) -> (k, (end, e.size)))
@@ -113,8 +113,8 @@ func check_stream<F> {
     input terminals : (Occurrence, (int, EndSite));
 
     let attempts = closing | map((_, (t, n, o, q)) -> (t, (n, o, q)));
-    let finish_counts = closing | map((id, _) -> (id, ())) | count;
-    let ticket_counts = attempts | map((t, _) -> (t, ())) | count;
+    let finish_counts = closing | map((id, _) -> id) | count;
+    let ticket_counts = attempts | map((t, _) -> t) | count;
 
     --   duplicate_finish   reject every ticket on a multiply closed assignment
     --   duplicate_ticket   reject a number reused by two assignments
@@ -130,13 +130,13 @@ func check_stream<F> {
     -- has four different ordinals but one outside the interval. Together the
     -- three tests prove coverage of 1 through n without enumerating that range.
     let ordinals = completed_stream | map(((t, _), (i, _)) -> ((t, i), ()));
-    let repeated = ordinals | count | filter((_, n) -> (n, 1) ne)
+    let repeated = ordinals | map((k, _) -> k) | count | filter((_, n) -> (n, 1) ne)
         | map(((t, _), _) -> (t, ()));
 
     -- stream_sizes counts rows without collapsing equal ordinals. short_stream
     -- compares that total with the declared size, catching excess rows too.
     -- outside checks the interval independently of that count.
-    let stream_sizes = ordinals | map(((t, _), _) -> (t, ())) | count;
+    let stream_sizes = ordinals | map(((t, _), _) -> t) | count;
     let short_stream = attempts(t, (n, _, _)) * !stream_sizes(t, n) |- (t, ());
     let outside = completed_stream((t, _), (i, _)) * attempts(t, (n, _, _)) |- (t, (i, n))
         | filter((_, (i, n)) -> ((i, 1) lt, (i, n) gt) any) | map((t, _) -> (t, ()));
@@ -144,7 +144,7 @@ func check_stream<F> {
     -- Every handle with facts needs exactly one terminal. The empty handle
     -- identifies the top of this execution. For a driver run its saved question
     -- uses empty arguments. A helper repair retains the assigned arguments.
-    let terminal_counts = terminals | map((k, _) -> (k, ())) | count;
+    let terminal_counts = terminals | map((k, _) -> k) | count;
     let orphan_fact = completed_stream((t, h), _) * !terminal_counts((t, h), 1) |- (t, ());
 
     --   terminal_counts        (3,h1) -> 1
@@ -204,7 +204,7 @@ func check_calls {
     -- For a ticket with two price(West) calls, $4 and $4 give one result.
     -- $4 and $5 produce a counterexample even if both calls were attached.
     let inconsistent = terminals | map(((t, _), (_, e : EndSite)) -> ((t, e.question), e.node.result))
-        | distinct | map((k, _) -> (k, ())) | count | filter((_, n) -> (n, 1) gt)
+        | distinct | map((k, _) -> k) | count | filter((_, n) -> (n, 1) gt)
         | map(((t, _), _) -> (t, ()));
 
     -- A child that actually ran contributes a local handle. Repeated
@@ -246,7 +246,7 @@ func check_saga {
     --   paired       (call, twice the number of adjacent pairs) -> ()
     --
     -- The difference is broken_saga. Empty sagas need no count row.
-    let pair_counts = pairs | map((k, _) -> (k, ())) | count;
+    let pair_counts = pairs | map((k, _) -> k) | count;
     let bad_pairs = saga_sites | filter((_, n) -> (n, 0) gt)
         | map((k, n) -> ((k, n), ()));
     let paired = pair_counts | map((k, n) -> ((k, (n, n) add), ()));

@@ -9,9 +9,11 @@ For the commands that load programs, feed them and read them, see the [server re
 
 ```
 -- Total sales per store, kept current as sales and refunds arrive.
-let sales = input 0 : (int, int);    -- (store, amount)
+input 0 as sales : (int, int);    -- (store, amount)
 
-output "total" = sales | sum;
+output total = sales
+    | scale     -- the row is `store`, and `amount` multiplies its diff
+    | count;    -- the sum of each store's diffs
 ```
 
 A session loads it, feeds rows at times, closes those times, and reads the result:
@@ -29,7 +31,12 @@ This program is the [`sum`](examples/recipes/sum.ddp) recipe.
 
 ## Collections
 
-A collection is a multiset of rows, each a `(key, value)` pair, that changes over time.
+A collection is a multiset of rows that changes over time.
+A row can have any shape.
+`map`, `flatmap`, `filter`, `join_function`, `+`, `distinct` and `count` take rows of any shape.
+The operators that read or build an index need rows that are `(key, value)` pairs: `arrange`, `join`, `half_join` and the reductions `min`, `collect` and `reduce`.
+So do `lift` and `scale`, which read the value, and each `output`, which is published as an index.
+Write `map(x -> (x, ()))` to use a whole row as the key.
 Each update carries a row, a time and a diff. Inputs and published outputs use signed integer diffs.
 Inside a program, a diff can also be a nonempty tuple of diffs. Addition and negation act field by field.
 A row is present when any field of its accumulated diff is nonzero.
@@ -37,9 +44,15 @@ A row is present when any field of its accumulated diff is nonzero.
 Operators that group rows, such as `join`, `reduce` and `min`, group them by key.
 When the whole row should be the key, use the unit value: `((a, b), ())` is a row keyed by the pair `(a, b)`.
 
+Any row of exactly two fields is a key and a value, whatever its fields are called.
+With `struct Cell = { row: int, col: int }`, `cells | min` gives the least `col` in each `row`.
+With one field, or three or more, `cells | min` is an error, as those rows have no key.
+
 ### Shapes
 
-Every collection has a shape, written `(key_shape, val_shape)`.
+Every collection has a shape, such as `int` or `(key_shape, val_shape)`.
+An input whose rows are not pairs is fed each row as the key, with no value.
+An output's rows must be pairs, so an input that a load binds to an output must declare a pair, such as `(int, ())`.
 
 | Shape | Meaning |
 |---|---|
@@ -77,8 +90,8 @@ The names are erased when the program is parsed, so a program that uses them is 
 ```
 struct Person = { id: int, city: int };
 struct Post = { author: Person, likes: int };
-let people = input 0 : (int, Person);
-let posts = input 1 : (int, Post);
+input 0 as people : (int, Person);
+input 1 as posts : (int, Post);
 let by_city = people | map((k, p : Person) -> (p.city, p.id));
 let liked = posts(post, Post { author = Person { id, .. }, likes }) * people(id, Person { city, .. })
           |- (city, likes);
@@ -92,36 +105,65 @@ A join fragment takes a struct apart with the same pattern, as the tuple of its 
 
 | Statement | Meaning |
 |---|---|
-| `let x = expr;` | name a collection |
-| `output x = expr;` | bind `x` like a `let` and export it from the program or function |
-| `output "x" = expr;` | publish as `PROGRAM::x` without binding a local name |
+| `input x : shape;` or `input label as x : shape;` | declare an [input](#inputs) and name it `x` |
+| `let x = expr;` or `let x : shape = expr;` | name a collection, optionally specifying the shape of its rows |
+| `output x = expr;` | bind `x` like a `let`, and export it from the function or publish it as `PROGRAM::x` |
 | `let name = region { ... };` | group a computation at the enclosing time |
 | `let name = loop { ... };` | add a round coordinate and iterate to a fixed point (see [Iteration](#iteration)) |
 | `let name = call f { arg = expr, ... };` | bind the named outputs of a [collection function](#collection-functions-experimental) |
 | `name: { ... }` | another spelling of a loop |
-| `var x;` or `var x : (k, v);` | declare a feedback variable, optionally specifying its key and value shapes. The binding determines the diff |
+| `var x;` or `var x : shape;` | declare a feedback variable, optionally specifying the shape of its rows. The binding determines the diff |
 | `set x = expr;` | bind a feedback variable |
 | `enum ...;`, `type ...;` | declare types |
 
 A `--` starts a comment to the end of the line, inside lambdas too.
 Within a scope the order of statements does not matter.
 
-An unquoted output name is available throughout the body, including before its definition.
-At the program root, `output pairs = expr;` means `let pairs = expr;` followed by `output "pairs" = pairs;`.
-A quoted label belongs only to the program’s exports, so `output "top" = top | count;` can use an existing local `top`.
-Each output name must be unique, even when mixing the two forms.
+DDIR infers the shape of a `let`, and refuses the program if the `let` declares another.
+Declare one to say what you expect, and to have a mistake reported by the name of the collection:
+
+```ddp
+input sales : (int, (int, int));
+let totals : (int, int) = sales | map((store, (_, dollars)) -> (store, dollars));
+```
+
+A `let` that names a region, a loop or a call takes no shape, because each may hold several collections.
+
+The words of the operators, such as `count` and `join`, are ordinary names wherever an operator cannot be, so `output count = rows | count;` is fine.
+
+A name is letters, digits and `_`, in any script, and does not start with a digit: `person_by_city`, `数量`, `α`.
+Case matters.
+A letter that Unicode can write in two ways, such as `é`, is one letter, in programs and in the names clients send.
+`_` alone is a wildcard, not a name, and a name cannot hold an invisible character, such as a joiner.
+There are no quoted names.
+
+An output's name is available throughout the body, including before its definition.
+It belongs to the output alone: an input, `let` or loop beside it needs another name, as `input top as rows : shape;` gives an input.
+Declare outputs at the root of a program or function, not inside a region or loop.
+
+### Inputs
+
+An input has a label, by which the outside knows it, and a name, by which the program does:
+
+```ddp
+input edges : (int, int);
+input person_by_city as residents : (int, int);
+input 0 as roots : (int, ());
+```
+
+The name is the label unless `as` gives another.
+Only the name is bound, so `person_by_city` is still free for an output or a `let`.
+Clients, loads and calls use the label, and never see the name.
+A label may be a number, except in a function, and then needs a name.
+
+Declare inputs at the root of a program or function, in any order, each label once, and always with the shape of its rows.
+Then use the name wherever a collection can be.
 
 ### Sources
 
 | Source | Meaning |
 |---|---|
-| `input N : (k, v)` | the input labelled `N`, with its shape |
-| `input "name" : (k, v)` | the input labelled `name`, an identifier, with its shape |
-| `name`, `scope::name` | a binding in this scope, an enclosing one, or a child scope's result |
-
-An input's label is its identity, and the order inputs are written in never matters.
-Writing a label again reads the same input.
-An input must declare its shape.
+| `name`, `scope::name` | an input or binding in this scope, an enclosing one, or a child scope's result |
 
 A program does not name the traces it reads.
 The client feeds an input by its label, or the load binds it to another program's output instead, as `load p from p.ddp edges=graph::edges`.
@@ -139,11 +181,11 @@ func pair_up<K, A, B> {
     input right : (K, B);
 
     output pairs = left | join(right);
-    output counts = pairs | count;
+    output counts = pairs | map((k, _) -> k) | count;
 }
 
-let people = input 0 : (int, int);
-let addresses = input 1 : (int, List(int));
+input 0 as people : (int, int);
+input 1 as addresses : (int, List(int));
 let matches = call pair_up { left = people, right = addresses };
 output pairs = matches::pairs;
 output counts = matches::counts;
@@ -163,6 +205,15 @@ Argument expressions use the caller’s bindings.
 DDIR matches the arguments against the declared shapes and infers the output shapes.
 Here `matches::pairs` has shape `(int, (int, List(int)))` and `matches::counts` has shape `(int, int)`.
 Only the named outputs are visible to the caller.
+A function's outputs are not published, so their rows can have any shape:
+
+```ddp
+func endpoints<N> {
+    input edges : (N, N);
+    output nodes = (edges | map((a, _) -> a)) + (edges | map((_, b) -> b)) | distinct;
+}
+```
+
 A function can call other functions and cannot capture collections from its caller.
 
 Each call expands to a region at the caller's time.
@@ -170,7 +221,8 @@ Use an explicit `loop` inside the function for feedback.
 Recursive calls and feedback at the function root are rejected.
 For now, let DDIR infer any loop variable whose shape involves a type parameter.
 The prototype excludes `lift`, `delay`, `join_function`, and `half_join` throughout the body.
-Both `scale` and `sum` work inside functions because neither needs to know the timestamp width.
+`scale` works inside functions because it does not need to know the timestamp width.
+An argument's diffs must be integers, so `count` rows whose diffs are tuples before you pass them.
 
 Run `ddir-plan --emit-ddp-stage parsed` to see the definitions and calls, or `ddir-plan --emit-ddp` to see the expanded plan.
 See [pairs.ddp](examples/programs/functions/pairs.ddp) for this example and [reach.ddp](examples/programs/functions/reach.ddp) for one traversal applied to two vertex shapes.
@@ -189,7 +241,7 @@ A sugar's expansion is shown next to it, and writing the expansion gives the sam
 ### Linear operators
 
 The reference form is `join_function((k, v) -> list)`.
-Each row becomes the lambda's `List` of `((key, value), time, diff)`, at the row's time joined with `time`, with the two diffs multiplied.
+Each row becomes the lambda's `List` of `(row, time, diff)`, at the row's time joined with `time`, with the two diffs multiplied.
 The `time` is a tuple with one integer per [time coordinate](#time-and-scopes).
 A zero leaves that coordinate unchanged.
 The expansions below assume a single coordinate.
@@ -199,28 +251,28 @@ The expansions below assume a single coordinate.
 | `map((k, v) -> (k2, v2))` | `join_function((k, v) -> ((k2, v2), (0), 1) enlist)` |
 | `filter((k, v) -> mask)` | `join_function((k, v) -> (mask, ((k, v), (0), 1)) enlist filter)` |
 | `flatmap((k, v) -> rows)` | `join_function((k, v) -> rows map (r -> (r, (0), 1)))` |
-| `scale` with integer factor | `join_function((k, (v, r)) -> ((k, v), (0), r) enlist)` |
+| `scale` with integer factor | `join_function((x, r) -> (x, (0), r) enlist)` |
 | `negate` | `join_function((k, v) -> ((k, v), (0), -1) enlist)` |
 | `delay((k, v) -> t)` | `join_function((k, v) -> ((k, v), t, 1) enlist)` |
 
 A `filter` keeps the rows where `mask` is a nonzero `int`.
 At greater widths, replace `(0)` with a tuple of zeros, such as `(0, 0)` one loop down.
 
-The `scale` operator takes `(k, (v, r))` to `(k, v)` at the same time and multiplies the diff by `r`.
+The `scale` operator takes `(x, r)` to the row `x`, of any shape, at the same time and multiplies the diff by `r`.
 Either the diff or `r` must be an integer. The other can be a tuple, in which case each field is scaled.
-For example, retracting two copies of `(k, (v, 3))` retracts six copies of `(k, v)`.
+For example, retracting two copies of `((k, v), 3)` retracts six copies of `(k, v)`.
 
-To maintain a count and a sum in one arrangement, give each value `v` the weight `(1, v)` and group on `()` within each key.
+To maintain a count and a sum in one arrangement, give each value `v` the weight `(1, v)` and count the keys.
 
 ```
-output totals = input 0 : (int, int)
-    | map((k, v) -> (k, ((), (1, v))))
+input 0 as rows : (int, int);
+output totals = rows | map((k, v) -> (k, (1, v)))
     | scale
-    | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
+    | count;
 ```
 
 Replacing a 5 with a 12 changes the pair by `(0, 7)`. The sum still changes when the count stays fixed.
-Use `reduce` to return to integer diffs before a join, a half join or publication.
+Use `count` or `reduce` to return to integer diffs before a join, a half join or publication.
 
 `delay` retracts rows after a fixed time ([`retention`](examples/recipes/retention.ddp)) and orders work within a loop ([`connected_components`](examples/recipes/connected_components.ddp), [`shortest_paths`](examples/recipes/shortest_paths.ddp)).
 
@@ -297,15 +349,26 @@ Input diffs may be tuples. Output diffs must be integers.
 | Sugar | Result per key | Expansion |
 |---|---|---|
 | `min` | the least value | `reduce(limit 1, (k, vals) -> (vals head .0, 1) enlist)` |
-| `count` | the sum of the diffs | `map((k, _) -> (k, ())) \| reduce((k, vals) -> (vals head .1, 1) enlist)` |
-| `sum` | the sum of the integer values, each weighted by its diff | `map((k, v) -> (k, ((), v))) \| scale \| count` |
-| `distinct` | each present value once | `reduce((k, vals) -> vals map ((v, _) -> (v, 1)))` |
 | `collect` | a `List` of the values, each repeated by its count | `reduce((k, vals) -> (vals map ((v, d) -> (v, (0, d) range) cap_list map ((v, _) -> v)) flatten .1, 1) enlist)` |
 
-When the value is not `()`, `count` drops it first and `distinct` keys by the whole record, so neither reduce reads a key's values together.
+Each sugar in the table is its expansion, whatever the shape of the value, and reads its input's index by key where there is one.
+So a change to one value of a key hands the reduce all of that key's values.
 
-[`sum`](examples/recipes/sum.ddp) uses each value as a factor and counts the resulting diffs by key.
-A key whose diffs sum to zero has no row, so a total of zero is absent.
+`distinct` and `count` read whole rows, whatever their shape.
+
+`count` gives `(x, n)` for each present row `x`, where `n` is the sum of its diffs, a tuple if they are.
+It is sugar for `map(x -> (x, ())) | reduce((x, vals) -> vals map ((_, d) -> (d, 1)))`, so its result is an index with `x` as the key.
+To count the rows of each key, keep only the key: `map((k, _) -> k) | count`.
+
+`distinct` gives each present row once.
+It is sugar for `map(x -> (x, ())) | reduce((x, vals) -> vals map ((v, _) -> (v, 1))) | map((x, ()) -> x)`, so it groups by the whole row.
+A change to one row reads no others, and the output is rows rather than an index.
+The optimizer lets readers share the index it groups by, where they make the row the key again: `distinct | map(x -> (x, ())) | join(..)` builds no other index of those rows.
+When the rows are `(k, ())`, it groups them by `k` instead, and a reader by `k` shares that index.
+For other rows, write `reduce((k, vals) -> vals map ((v, _) -> (v, 1)))` to have the same rows indexed by `k`.
+
+To sum the integer values of each key, write `scale | count`: `scale` leaves the key as the row, with its diff multiplied by the value, and `count` adds up the diffs, as [`sum`](examples/recipes/sum.ddp) does.
+A row whose diffs sum to zero is not present, so a total of zero is absent.
 There is no `max` or top-k operator; negate the value and use `min` or `reduce(limit n, ...)`, through a tree of groups for large inputs ([`top_k`](examples/recipes/top_k.ddp)).
 
 ### Operators that read time
@@ -328,7 +391,7 @@ A loop's round is the last coordinate of `lift`'s time.
 | Operator | Result |
 |---|---|
 | `arrange` | the collection indexed by key, reusing an existing index when available |
-| `inspect(label)` | the collection unchanged, with its updates printed to the server's stdout |
+| `inspect("tag")` | the collection unchanged, with its updates printed to the server's stdout |
 
 Both inputs of `join`, the lookup side of `half_join`, and the input of `reduce` require an index.
 Lowering inserts `arrange` wherever the input lacks one.
@@ -343,7 +406,7 @@ Root feedback also arranges its updates to cancel opposite weights before advanc
 
 ## Lambdas
 
-A lambda runs `let pattern = input in body`, where `input` is the tuple of the operator's rows: `(key, value)` for a row-by-row operator, `(key, (left value, right value))` for a join, and `(key, vals)` for `reduce`.
+A lambda runs `let pattern = input in body`, where `input` is what the operator reads: the row for a row-by-row operator, `(key, (left value, right value))` for a join, and `(key, vals)` for `reduce`.
 The language is corgi's.
 
 Patterns are names, `_`, and tuples of patterns, each optionally with a shape: `((src, dst), ())`, `(k, v : int)`.
@@ -408,15 +471,15 @@ With `width=0`, a row has time `()` outside the loop and `(round)` inside it.
 Leaving the loop removes the round and returns to `()`.
 
 ```
-let rows = input 0 : (int, int);
+input 0 as rows : (int, int);
 let bundle = region {
     let low = rows | min;
     let traversal = loop {
         let scheduled = low | delay((_, d) -> (0, d)) | lift;
     };
 };
-output "low" = bundle::low;
-output "schedule" = bundle::traversal::scheduled;
+output low = bundle::low;
+output schedule = bundle::traversal::scheduled;
 ```
 
 With a scalar root time, `low` has time `(epoch)` and `scheduled` observes `(epoch, round)`.
@@ -467,10 +530,10 @@ A `set` breaks a dependency cycle in the scope that owns the variable.
 For example, the parent can read a region's output to update a variable that the region reads.
 
 ```
-let x = input 0 : (int, ());
+input 0 as x : (int, ());
 let r = region { let next = x + s; };
 set s = r::next;
-output "previous" = s;
+output previous = s;
 ```
 
 Moving `set s` inside `r` while computing its next value in the parent from `r::s` would create a cycle between the parent binding and the region.
@@ -493,5 +556,5 @@ These are deliberate, and differ from what SQL users expect.
 ## Seeing what a program does
 
 `ddir-plan file.ddp` prints a program's plan and its inferred shapes without running it, and exits non-zero when a program has a problem.
-`peek` reads an output at a time, `tail` follows its changes, and `inspect(label)` prints a collection's updates to the server's stdout.
+`peek` reads an output at a time, `tail` follows its changes, and `inspect("tag")` prints a collection's updates to the server's stdout.
 Only outputs can be read, so to see an intermediate collection, publish it as an output.

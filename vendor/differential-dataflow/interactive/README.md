@@ -1,6 +1,6 @@
 # DDIR
 
-[Language reference](LANGUAGE.md) · [Recipes](examples/recipes/README.md) · [Server command reference](server/README.md#server-command-reference)
+[Tutorial](tutorial/README.md) · [Playground](tutorial/page/playground/README.md) · [Language reference](LANGUAGE.md) · [Recipes](examples/recipes/README.md) · [Server command reference](server/README.md#server-command-reference)
 
 
 An interpreted language (and runtime) for computation over continually changing collections.
@@ -54,9 +54,9 @@ Enums are structural: variant names are for reading and erase, so two enums with
 enum Access = Owner | Edit | View;           -- decreasing levels of access
 enum Member = User int | Group int;          -- a user, or group of members
 
-let grants = input 0 : (int, (Member, Access));   -- doc -> (member, access)
-let groups = input 1 : (int, Member);             -- group id -> member
-let blocks = input 2 : (int, Member);             -- doc -> blocked member
+input 0 as grants : (int, (Member, Access));   -- doc -> (member, access)
+input 1 as groups : (int, Member);             -- group id -> member
+input 2 as blocks : (int, Member);             -- doc -> blocked member
 ```
 
 <details>
@@ -155,7 +155,7 @@ You get to choose!
 
 ```
 -- Access spreads from `grants` through `groups`, except where `barred`.
-output "access" = sharing::allowed;
+output access = sharing::allowed;
 sharing: {
    var allowed : ((Member, int), Access);  -- (member, doc) -> strongest
    set allowed = offered
@@ -318,7 +318,7 @@ The implementation has four parts.
 
 ### Where arrangements enter the program
 
-Consider `output "pairs" = x | join(y);` with two declared inputs.
+Consider `output pairs = x | join(y);` with two declared inputs.
 If the client feeds both inputs, lowering inserts an `arrange` on each side.
 If the load binds `y` to another program's output, the join uses that trace directly.
 The same rule applies when a loop or region reads an index from its parent.
@@ -329,14 +329,18 @@ The host publishes the join result by building a separate index.
 1. Parsing expands join fragments into ordinary expressions.
 2. `lower_tree_at_width` resolves dependencies into an ordered scope tree and applies the load's bindings.
    The resulting `Program` records the root time width used to check the calls, even after their signatures disappear.
-   `reducers::finish_lowering` expands shape-dependent operations and supplies the indexes each reader requires.
-   For example, a unit-valued `distinct` ends in an indexed reduce, while a whole-record `distinct` ends in a map back to the original key.
+   Its last step supplies the indexes each reader requires and does not already have.
+   No step depends on the shapes of the data: `count` and `distinct` are each one reduce, by the whole row.
 3. The server checks the submitted tree, runs `passes::run`, and checks the result.
    The optional passes may share or remove arrangements.
    With all of them off, the lowered tree already supplies every required index.
 4. The renderer reads each index where the tree supplies it.
    A row reader of an arrangement receives its updates.
    The renderer may still build indexes for root publication and to net root feedback.
+
+Both checks in step 3 are in [`validate`](src/validate.rs), which lists what must hold for a program to render.
+The renderer takes only a program that has passed it, and uses the lambdas it compiled.
+A program that fails is refused with its problems, before any operator is built.
 
 `Node::inputs` describes what each operand requires.
 `Node::indexed` describes what each operator produces.
@@ -369,6 +373,9 @@ this cleanup. Structural optimization performs no liveness pruning of its own.
 Each sum of collections such as `a + b + c` renders as one Timely `Concatenate` operator.
 The `structural` pass also flattens nested sums within a scope when the inner sum has a single use.
 Shared sums stay separate.
+
+The `compose-maps` pass also removes a map that undoes the one it reads, whatever else reads that one, in this scope or a child.
+So `nodes | distinct | map(k -> (k, ())) | join(edges)` joins with the index the `distinct` already has, also when there are other readers.
 
 The stack aims to stay generic over two things: the expression language and the backend.
 - **The expression language** is corgi today. Slots are corgi lambdas, typed and compiled to corgi
@@ -441,26 +448,6 @@ For example, `ddir-plan --width 2 --as-of '[7,3]' q.ddp` uses two coordinates.
 The declared width determines the shape of `lift` even when the floor ends in zeros.
 When reloading emitted DDP, supply the same width and bindings.
 `--check-roundtrip` does this automatically.
-
-`ddir-plan --timings file.ddp` adds wall times, call counts, rewrite counts, and
-fixed-point rounds. The table separates parsing, lowering, preparation stages,
-report snapshots/diffs, source context, and printing. Pass totals include calls
-made by projection, including rejected candidates; they are subtotals of the
-stages, so do not add both. Shape inference includes schedule and projection
-checks; inference for report snapshots stays in the snapshot row. Times exclude
-file I/O. With `--emit-ddp`, the table goes to stderr, leaving DDP stdout unchanged.
-Default reports, stage diffs, and plan-pairs snapshots never contain timings.
-
-Changes use the stage's `Change` observations: structural rewrites count one per
-observation, map canonicalization counts one per rewrite (a bulk composition is
-one), binding/import cleanup counts removed bindings, and projection/as-of count
-masks/fusions and inserted filters. Pass counts include attempted rewrites; stage
-counts describe accepted changes. Disabled passes have zero calls. A disabled
-projection stage still checks providers and shapes. Fixed-point rounds include
-the final stable round; optimizer totals include projection's optimizer calls.
-`passes::run` returns `Timings`; because it receives lowered IR, the plan frontend
-supplies the lowering measurement. `report_program` leaves parse and lowering
-counts at zero. Collection uses clocks around calls, never around individual items.
 
 Use `plan::report` for an unbound program and `plan::report_bound` to supply trace bindings and a provider shape lookup.
 Both take an explicit pass configuration and default to one root coordinate and the as-of time of a fresh server.

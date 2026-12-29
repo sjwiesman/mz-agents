@@ -1,28 +1,28 @@
 --- parsed
 +++ lowered
-@@ -1,17 +1,33 @@
--let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
--let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
--let friend = input "friend" : (int, (int, int));
--let tag = input "tag" : (int, (List(int), int));
--let by_class = input "tag_by_class" : (int, int);
--let tagclass = input "tagclass" : (int, (List(int), int));
--let classes = input "tagclass_by_name" : (List(int), int);
--let mtag = input "mtag_by_tag" : (int, int);
+@@ -1,15 +1,33 @@
+-input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
+-input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+-input friend : (int, (int, int));
+-input tag : (int, (List(int), int));
+-input tag_by_class as by_class : (int, int);
+-input tagclass : (int, (List(int), int));
+-input tagclass_by_name as classes : (List(int), int);
+-input mtag_by_tag as mtag : (int, int);
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
-+let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
-+let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
-+let friend = input "friend" : (int, (int, int)); -- Reuse the bound trace's index.
-+let tag = input "tag" : (int, (List(int), int)); -- Reuse the bound trace's index.
-+let by_class = input "tag_by_class" : (int, int); -- Reuse the bound trace's index.
-+let tagclass = input "tagclass" : (int, (List(int), int)); -- Reuse the bound trace's index.
-+let classes = input "tagclass_by_name" : (List(int), int); -- Reuse the bound trace's index.
-+let mtag = input "mtag_by_tag" : (int, int); -- Reuse the bound trace's index.
++input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
++input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
++input friend : (int, (int, int)); -- Reuse the bound trace's index.
++input tag : (int, (List(int), int)); -- Reuse the bound trace's index.
++input tag_by_class as by_class : (int, int); -- Reuse the bound trace's index.
++input tagclass : (int, (List(int), int)); -- Reuse the bound trace's index.
++input tagclass_by_name as classes : (List(int), int); -- Reuse the bound trace's index.
++input mtag_by_tag as mtag : (int, int); -- Reuse the bound trace's index.
  let selves = tagclass | map((id, _) -> ((id, id), ()));
  let below = loop {
 -    let step = below | map(((low, high), ()) -> (high, low)) | join(tagclass, (_, (low, (_, parent))) -> (low, parent)) | filter((_, parent) -> (parent, 0) ge) | map((low, higher) -> ((low, higher), ()));
--    set below = selves + step | map((k, v) -> ((k, v), ())) | reduce((_, vals) -> vals map (((), _) -> ((), 1))) | map((kv, ()) -> kv);
+-    set below = selves + step | distinct;
 +    -- Loop depth 1. The new coordinate starts at zero.
 +    var below;
 +    let step_map = below | map(((low, high), ()) -> (high, low));
@@ -31,19 +31,18 @@
 +    let step_filter = step_join | filter((_, parent) -> (parent, 0) ge);
 +    let step = step_filter | map((low, higher) -> ((low, higher), ()));
 +    let below_rows = ::selves + step;
-+    let below_idx = below_rows | arrange;
-+    let below_reduce = below_idx | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
-+    set below = below_reduce;
++    let below_map = below_rows | map(x -> (x, ()));
++    let below_idx = below_map | arrange;
++    let below_reduce = below_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
++    let below_map2 = below_reduce | map((x, ()) -> x);
++    set below = below_map2;
  };
- let below_hl = below::below | map(((low, high), ()) -> (high, low));
--let reply = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 1) eq) | map((id, (_, _, who, _, _, _, _, _, _, parent, _, _, _)) -> (who, (id, parent)));
--output "below_hl" = below_hl | arrange;
--output "reply" = reply | arrange;
+-output below_hl = below::below | map(((low, high), ()) -> (high, low)) | arrange;
+-output reply = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 1) eq) | map((id, (_, _, who, _, _, _, _, _, _, parent, _, _, _)) -> (who, (id, parent))) | arrange;
++let below_hl_map = below::below | map(((low, high), ()) -> (high, low));
++-- Renderer: publish the existing arrangement.
++output below_hl = below_hl_map | arrange;
 +let reply_filter = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 1) eq);
-+let reply = reply_filter | map((id, (_, _, who, _, _, _, _, _, _, parent, _, _, _)) -> (who, (id, parent)));
-+let below_hl_idx = below_hl | arrange;
-+let reply_idx = reply | arrange;
++let reply_map = reply_filter | map((id, (_, _, who, _, _, _, _, _, _, parent, _, _, _)) -> (who, (id, parent)));
 +-- Renderer: publish the existing arrangement.
-+output "below_hl" = below_hl_idx;
-+-- Renderer: publish the existing arrangement.
-+output "reply" = reply_idx;
++output reply = reply_map | arrange;

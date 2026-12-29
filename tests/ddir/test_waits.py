@@ -13,10 +13,10 @@ from mz_workflows_runtime.server import ServerError, server
 
 # Inject index entries directly, avoiding unrelated workflow and settlement state.
 PRODUCER = (
-    PROGRAM.replace('output "receipts" =', "let actual_receipts =")
+    PROGRAM.replace("output receipts =", "let actual_receipts =")
     + """
-let fixtures = input "fixtures" : ((Text, Text, int, Owner), Answer);
-output "receipts" = actual_receipts + fixtures;
+input fixtures : ((Text, Text, int, Owner), Answer);
+output receipts = actual_receipts + fixtures;
 """
 )
 OWNER = ("work", "a")

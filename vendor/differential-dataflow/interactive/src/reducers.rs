@@ -4,112 +4,16 @@
 use crate::ir::{Lambda, Reducer};
 use crate::lambda::Projection;
 
-/// Distinct after its input has been keyed by the whole record.
-pub(crate) fn unit_distinct() -> Lambda {
-    Lambda::new("let (_, vals) = input in vals map (((), _) -> ((), 1))".into(), &corgi::Scope::default())
-}
-
 /// A fragment test's key set: `()` with diff 1 for each key that has values. `val` is the test's
 /// value pattern, all wildcards, which the reduce checks the tested value against.
 pub(crate) fn key_set(val: &str) -> Lambda {
     Lambda::new(format!("let (k, vals : List(({val}, int))) = input in ((), 1) enlist"), &corgi::Scope::default())
 }
 
-/// A reduce sugar whose lowering waits for its input's shape.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ByShape {
-    /// Keyed by the whole record, so that a key's values are not read together.
-    Distinct,
-    /// Values projected away, so that a key's values are not read together.
-    Count,
-}
-
-/// Finish lowering distinct and count once the tree's shapes are known. A unit-valued input
-/// needs no projection. Otherwise distinct writes the record key and its inverse into the IR, and
-/// count writes the projection to a unit value, where arrangements, projections and readers
-/// can see them. Insert required arrangements as each consumer is emitted,
-/// once the final node of each producer is known.
-pub(crate) fn finish_lowering(
-    scope: &mut crate::scope_ir::Scope,
-    shapes: &crate::shapes::ScopeShapes,
-    pending: &std::collections::HashMap<Vec<String>, Vec<(usize, ByShape)>>,
-    path: &mut Vec<String>,
-    parent: Option<(&[crate::scope_ir::Item], &[bool])>,
-) {
-    use crate::scope_ir::{self, Access, Item, Node, Ref};
-    use crate::ir::LinearOp;
-    let imports = scope.import_indexes(parent);
-    let sites = pending.get(path).map_or(&[][..], Vec::as_slice);
-    let mut sites = sites.iter().copied().peekable();
-    let mut remap = Vec::new();
-    let mut items = Vec::new();
-    let mut labels = Vec::new();
-    let remap_ref = |r: &mut Ref, remap: &[usize]| {
-        if let Ref::Local(i) | Ref::ChildExport(i, _) = r { *i = remap[*i]; }
-    };
-    for (i, mut item) in std::mem::take(&mut scope.items).into_iter().enumerate() {
-        let site = if sites.peek().map(|s| s.0) == Some(i) { sites.next().map(|s| s.1) } else { None };
-        // Whether the reduce's values are not unit: count then drops them, and distinct keys by the whole record.
-        let valued = site.is_some() && match &item {
-            Item::Op(Node::Reduce { input, .. }) => !shapes.of(input).is_some_and(|s| s.val == corgi::Shape::Unit),
-            _ => false,
-        };
-        // Child imports must name the final producers after shape expansion.
-        item.for_each_ref(|r| remap_ref(r, &remap));
-        if let Item::Sub(child) = &mut item {
-            let crate::shapes::ItemShapes::Sub(shapes) = &shapes.items[i] else { unreachable!() };
-            path.push(child.name.clone());
-            finish_lowering(child, shapes, pending, path, Some((&items, &imports)));
-            path.pop();
-        }
-        let mut push = |mut node: Node| {
-            // Distinct can replace a Reduce with a map back from the record key.
-            // Check consumers after remapping, when their actual input is known.
-            for (input, access) in node.inputs_mut() {
-                if access == Access::Index && !scope_ir::indexed(&items, &imports, input) {
-                    let r = Ref::Local(items.len());
-                    items.push(Item::Op(Node::Arrange(input.clone())));
-                    labels.push(scope.labels[i].clone());
-                    *input = r;
-                }
-            }
-            let r = Ref::Local(items.len());
-            items.push(Item::Op(node));
-            labels.push(scope.labels[i].clone());
-            r
-        };
-        if site == Some(ByShape::Count) {
-            let Item::Op(Node::Reduce { input, reducer, limit }) = item else { unreachable!() };
-            let input = if valued {
-                push(Node::Linear { input, ops: vec![LinearOp::Project(Lambda::new("let (k, _) = input in (k, ())".into(), &corgi::Scope::default()))] })
-            } else { input };
-            push(Node::Reduce { input, reducer, limit });
-        } else if site == Some(ByShape::Distinct) {
-            let Item::Op(Node::Reduce { input, .. }) = item else { unreachable!() };
-            let input = if valued {
-                push(Node::Linear { input, ops: vec![LinearOp::Project(Lambda::new("let (k, v) = input in ((k, v), ())".into(), &corgi::Scope::default()))] })
-            } else { input };
-            // Both paths now have unit values: either they were known to be unit,
-            // or the map above keyed the collection by its whole record.
-            let reducer = Reducer::Expr(unit_distinct());
-            let output = push(Node::Reduce { input, reducer, limit: None });
-            if valued {
-                push(Node::Linear { input: output, ops: vec![LinearOp::Project(Lambda::new("let (kv, ()) = input in kv".into(), &corgi::Scope::default()))] });
-            }
-        } else if let Item::Op(node) = item {
-            push(node);
-        } else {
-            items.push(item);
-            labels.push(scope.labels[i].clone());
-        }
-        remap.push(items.len() - 1);
-    }
-    for bind in &mut scope.binds { remap_ref(&mut bind.value, &remap); }
-    for export in &mut scope.exports { remap_ref(&mut export.value, &remap); }
-    for (_, value) in &mut scope.names { remap_ref(value, &remap); }
-    scope.items = items;
-    scope.labels = labels;
-}
+/// `distinct` and `count` group whole rows. Lowering makes a row the key, with a unit value, before
+/// the reduce. After the reduce of a `distinct`, it makes the key the row again.
+pub(crate) fn whole_row_key() -> Lambda { Lambda::new("let x = input in (x, ())".into(), &corgi::Scope::default()) }
+pub(crate) fn whole_row() -> Lambda { Lambda::new("let (x, ()) = input in x".into(), &corgi::Scope::default()) }
 
 impl crate::parse::Reducer {
     /// The definitions of the four sugars. Empty keys are suppressed by reduce itself.
@@ -118,7 +22,8 @@ impl crate::parse::Reducer {
             // Lowered with a limit of one, so `vals` holds just the least value.
             Self::Min => "let first = vals head in (first.0, 1) enlist",
             Self::Distinct => "vals map ((v, _) -> (v, 1))",
-            Self::Count => "let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter",
+            // Lowered with a unit value, so `vals` holds just the sum of the row's diffs.
+            Self::Count => "vals map ((_, d) -> (d, 1))",
             Self::Collect => "let lists = vals map ((v, d) -> (v, (0, d) range) cap_list map ((v, _) -> v)) in let flat = lists flatten in (flat, 1) enlist",
             Self::Expr(lambda, _) => return lambda.clone(),
         };
@@ -220,26 +125,26 @@ mod tests {
             assert_eq!(running.graph(), printed.graph(), "{sugar:?}: {}", lambda.src);
             // The spelling emitted by ddir-plan is already valid DDP. Replanning it
             // must not add a mask to the output that was narrowed in the expression.
-            let text = format!("output \"out\" = input 0 : (int, (int, int)) | reduce(input -> {});", lambda.src);
+            let text = format!("input 0 as rows : (int, (int, int)); output out = rows | reduce(input -> {});", lambda.src);
             let mut program = crate::lower::lower_tree(crate::parse::pipe::parse(&text));
             crate::passes::optimize(&mut program);
             assert_eq!(crate::passes::projection::pushdown(&mut program, &|_| None).unwrap(), 0);
         }
-        // Nonempty input with zero total count emits nothing; a negative total is retained.
+        // A negative count is retained.
         let lambda = crate::lambda::compile_reduce(&Sugar::Count.lambda(), &Shape::Int, &Shape::Int, &Shape::Int).unwrap().graph().clone();
         let mut h = Heap::new();
         let k = h.i64(vec![1,2]);
-        let v = h.i64(vec![10,20,30]);
-        let d = h.i64(vec![1,-1,-2]);
+        let v = h.i64(vec![0,0]);
+        let d = h.i64(vec![1,-2]);
         let pairs = h.prod([v,d]);
-        let lists = h.list_from_ends(vec![2,3], pairs).unwrap();
+        let lists = h.list_from_ends(vec![1,2], pairs).unwrap();
         let input = h.prod([k, lists]);
         let output = h.eval(&lambda, input).unwrap();
         let (bounds, values) = h.split_list(output);
-        assert!(bounds.ends().eq([0, 1]));
+        assert!(bounds.ends().eq([1, 2]));
         let (v,d) = h.unpair(values);
-        assert_eq!(&*h.ints(&v), &[-2]);
-        assert_eq!(&*h.ints(&d), &[1]);
+        assert_eq!(&*h.ints(&v), &[1, -2]);
+        assert_eq!(&*h.ints(&d), &[1, 1]);
     }
 
 }

@@ -64,8 +64,8 @@ def prefix(text, n):
 
 
 def cascade_program(export_live=False):
-    lines = [f"let {name}_in = input {i} : ({shape(list(s), s)}, ());" for i, (name, s) in enumerate(SCHEMA.items())]
-    lines += [f"let {name} = input {i} : ({sh}, ());" for i, (name, sh) in DELETES.items()]
+    lines = [f"input {i} as {name}_in : ({shape(list(s), s)}, ());" for i, (name, s) in enumerate(SCHEMA.items())]
+    lines += [f"input {i} as {name} : ({sh}, ());" for i, (name, sh) in DELETES.items()]
     walls = f"({prefix('title', 'Album ')}, {prefix('title', 'Wall ')}) any"
     group = prefix('title', 'Group ')
     m = binders(SCHEMA['message'])
@@ -107,16 +107,16 @@ let gone_likes  = del_likes  | map(((p, x, _), ()) -> ((p, x), ())) | distinct;
     }
     for name in SCHEMA:
         if name == 'forum':
-            lines.append(f"let forum = forum_in - (({killed('forum', 'id', 'dead_f')} + (kept | map((id, (title, created, moderator)) -> ((id, title, created, moderator), ())))) | distinct)\n"
+            lines.append(f"let forum_rows = forum_in - (({killed('forum', 'id', 'dead_f')} + (kept | map((id, (title, created, moderator)) -> ((id, title, created, moderator), ())))) | distinct)\n"
                          f"          + (kept | map((id, (title, created, _)) -> ((id, title, created, -1), ())));")
         elif name in live:
             kills = ' + '.join(live[name])
-            lines.append(f"let {name} = {name}_in - (({kills}) | distinct);")
+            lines.append(f"let {name}_rows = {name}_in - (({kills}) | distinct);")
         else:
-            lines.append(f"let {name} = {name}_in;")
+            lines.append(f"let {name}_rows = {name}_in;")
         if export_live:
-            lines.append(f'output "live.{name}" = {name} | arrange;')
-    rest = [l for l in graph_program().splitlines() if not re.match(r'let \w+ = input \d+ :', l)]
+            lines.append(f'output live_{name} = {name}_rows | arrange;')
+    rest = [l for l in graph_program().splitlines() if not re.match(r'input \d+ as \w+ :', l)]
     return '\n'.join(lines) + '\n' + '\n'.join(rest) + '\n'
 
 

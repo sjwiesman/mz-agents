@@ -51,7 +51,7 @@ pub enum Ref {
 }
 
 /// A program's input, as a client names it: by its label, a number (`input 0`) or a name
-/// (`input "edges"`). Workers resolve a label against the program installed, so a client's view
+/// (`input edges`). Workers resolve a label against the program installed, so a client's view
 /// of the program cannot misdirect a feed, and a number only ever finds the input written with it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum InputId {
@@ -60,12 +60,12 @@ pub enum InputId {
 }
 
 impl InputId {
-    /// Digits are a number, and anything else a name.
+    /// Digits are a number, and anything else a name, in the spelling names are kept in.
     pub fn parse(text: &str) -> Self {
         let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
         match text.parse() {
             Ok(number) if digits => InputId::Number(number),
-            _ => InputId::Name(text.to_string()),
+            _ => InputId::Name(crate::names::canonical(text)),
         }
     }
 
@@ -75,15 +75,14 @@ impl InputId {
     /// The label as a client writes it, and as an input's import is named.
     pub fn label(&self) -> String { match self { InputId::Number(n) => n.to_string(), InputId::Name(name) => name.clone() } }
 
-    /// Whether `text` may name an input: an identifier, so that it never reads as a number.
+    /// Whether `text` may name an input: a name as programs keep it, in NFC, so that it never reads
+    /// as a number, and not a keyword.
     pub fn is_name(text: &str) -> bool {
-        let mut chars = text.chars();
-        chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        crate::names::whole(text).is_some_and(|name| name == text) && !crate::ir::KEYWORDS.contains(&text)
     }
 }
 
-/// As the label is written in a program: `0`, or `"edges"`.
+/// As messages quote the label: `0`, or `"edges"`.
 impl std::fmt::Display for InputId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self { InputId::Number(n) => write!(f, "{n}"), InputId::Name(name) => write!(f, "{name:?}") }
@@ -111,8 +110,8 @@ pub enum Source {
     Trace(String),
 }
 
-/// The shape of a collection's rows: its key's and its value's.
-pub type RowShape = (corgi::Shape, corgi::Shape);
+/// The shape of a collection's rows. An operator that reads an index needs a `(key, val)` pair.
+pub type RowShape = corgi::Shape;
 
 // Install commands cross workers in bincode's positional format. Keep
 // absent shapes and empty labels on the wire so later fields stay aligned.
@@ -421,10 +420,10 @@ impl Program {
     pub fn bind<'a>(&mut self, bindings: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<(), String> {
         for (label, trace) in bindings {
             let import = self.root.imports.iter_mut()
-                .find(|import| matches!(&import.from, Source::Input(id) if id.label() == label))
+                .find(|import| matches!(&import.from, Source::Input(id) if *id == InputId::parse(label)))
                 .ok_or_else(|| format!("binding names no input {label:?}"))?;
             if import.shape.is_none() { return Err(format!("input {label:?} declares no shape")); }
-            import.from = Source::Trace(trace.to_string());
+            import.from = Source::Trace(crate::names::canonical(trace));
         }
         Ok(())
     }
@@ -524,7 +523,7 @@ fn dump_scope_body(s: &Scope, indent: usize) {
                     Node::Join { left, right, .. } => format!("join({}, {})", fmt_ref(left), fmt_ref(right)),
                     Node::HalfJoin { stream, arrangement, strict, .. } => format!("{} | half_join({}, {})", fmt_ref(stream), fmt_ref(arrangement), *strict as u8),
                     Node::Reduce { input, reducer, limit } => format!("{} | {:?} limit={limit:?}", fmt_ref(input), reducer),
-                    Node::Inspect { input, label } => format!("{} | inspect({})", fmt_ref(input), label),
+                    Node::Inspect { input, label } => format!("{} | inspect(\"{}\")", fmt_ref(input), label),
                 };
                 println!("{}n{} = {};", pad2, i, desc);
             }

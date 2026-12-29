@@ -1,5 +1,5 @@
-let store = input "store" : (int, (int, int));
-let intents = input 0 : ((int, int, int), int);
+input store : (int, (int, int));
+input 0 as intents : ((int, int, int), int);
 let reads = intents | filter(((_, r, _), _) -> (r, 1) eq) | map(((rid, _, k), e) -> ((rid, k), e));
 let wr_all = intents | filter(((_, r, _), _) -> (r, 0) eq) | map(((wid, _, k), v) -> ((wid, k), v));
 let wid = wr_all | map(((wid, k), v) -> (wid, (k, v)));
@@ -18,7 +18,7 @@ let res = loop {
             let (bid, bv) = best in
             (((bid, -1) eq, (x, -1) ne, (bv, x) ne) select, (i, 1))) in
         (judged map ((b, _) -> b), judged map ((_, o) -> o)) zip filter);
-    set rollback = bad | map((_, rid) -> (rid, ())) | map((k, v) -> ((k, v), ())) | reduce((_, vals) -> vals map (((), _) -> ((), 1))) | map((kv, ()) -> kv);
+    set rollback = bad | map((_, rid) -> (rid, ())) | distinct;
 };
 let rb = res::rollback;
 let wbad = wid | join(rb, (wid, (kv, ())) -> (wid, kv));
@@ -26,5 +26,5 @@ let committed = wid + (wbad | negate);
 let latest = committed | map((wid, (k, v)) -> (k, (wid neg, v))) | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
 let new_rows = latest | map((k, (nw, v)) -> (k, (nw neg, v)));
 let old_rows = latest | join(store, (k, (_, (sw, sv))) -> (k, (sw, sv)));
-output "rollback" = rb;
-output "delta" = new_rows + (old_rows | negate);
+output rollback = rb;
+output delta = new_rows + (old_rows | negate);

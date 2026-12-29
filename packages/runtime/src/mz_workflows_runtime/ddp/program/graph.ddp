@@ -193,7 +193,7 @@ invalidate: {
     let indirect = via_child + via_output | map(((n, _), _) -> (n, ()));
     set bad = bad_local + awake + gaps + revived + indirect | distinct;
 }
-let invalid = invalidate::bad;
+let invalid_calls = invalidate::bad;
 
 -- 5. What can a worker see at this snapshot?
 --
@@ -203,9 +203,9 @@ let invalid = invalidate::bad;
 --
 -- For shipping, the old $12 must cease to be readable before the $15
 -- replacement exists. A blocked answer prevents branching on a false miss.
-let reusable = completed_nodes - (completed_nodes(n, v) * invalid(n, _) |- (n, v));
-let live = reusable | join(publishable, ((o, _), (v, _)) -> (o, v));
-let stale_outputs = producers | map((k, n) -> (n, k)) | join(invalid, (_, (k, _)) -> (k, ()));
+let reusable = completed_nodes - (completed_nodes(n, v) * invalid_calls(n, _) |- (n, v));
+output live = reusable | join(publishable, ((o, _), (v, _)) -> (o, v));
+let stale_outputs = producers | map((k, n) -> (n, k)) | join(invalid_calls, (_, (k, _)) -> (k, ()));
 
 -- The rows index returns either bytes or an explicit block for a known
 -- bad key. A miss still requires checking blocked by source. This covers a
@@ -217,12 +217,12 @@ let stale_outputs = producers | map((k, n) -> (n, k)) | join(invalid, (_, (k, _)
 let blocked_keys = unusable + stale_outputs | distinct;
 struct RowAnswer = { blocked: int, value: Text };
 let readable = all_rows((s, k), v) * !blocked_keys((s, k), _) * !blocked_views(s, _) |- ((s, k), (0, v));
-output "rows" = readable + (blocked_keys | map((k, _) -> (k, RowAnswer { blocked = 1, value = "" })));
-output "blocked" = blocked_views | distinct;
+output rows = readable + (blocked_keys | map((k, _) -> (k, RowAnswer { blocked = 1, value = "" })));
+output blocked = blocked_views | distinct;
 
 -- A worker reuses the value of an ordinary call. The index excludes
 -- invalid nodes.
-output "reuse" = reusable;
+output reuse = reusable;
 
 -- 6. Is the last answer still on record?
 --
@@ -240,10 +240,8 @@ var previous : (Owner, Json);
 -- supplies neither. A confirmed departure clears standing even if the last
 -- value was already invalid.
 let clear = (completed | map((o, _) -> (o, ()))) + gone;
-let standing = previous - (previous(o, v) * clear(o, _) |- (o, v)) + completed;
+output standing = previous - (previous(o, v) * clear(o, _) |- (o, v)) + completed;
 set previous = standing;
-output "live" = live;
-output "standing" = standing;
 
 -- 7. Which site should run next?
 --
@@ -255,8 +253,8 @@ output "standing" = standing;
 -- requests East, running price(West) again would repair an obsolete branch.
 let issues = local + invalidate::via_child + invalidate::via_output | distinct;
 let first = issues | map(((n, p), _) -> (n, p)) | min | map(np -> (np, ()));
-let blocked = unavailable + invalidate::via_output | distinct;
-let waits = first | join(blocked, ((n, _), _) -> (n, ()));
+let blocked_calls = unavailable + invalidate::via_output | distinct;
+let waits = first | join(blocked_calls, ((n, _), _) -> (n, ()));
 
 --   descend   parent -> child at the first failing site
 --
@@ -268,7 +266,7 @@ let incomplete = graph(n, Node { result = Suspended(), .. }) |- (n, ());
 -- incomplete adds suspended children to follow. A child waiting on a
 -- receipt can be valid yet have no answer. Visiting it lets providers.ddp
 -- discover the missing operation at the right site.
-let follow = invalid + incomplete | distinct;
+let follow = invalid_calls + incomplete | distinct;
 let descend = callers | join(follow, (child, (np, _)) -> (np, child))
     | join(first, ((n, _), (child, _)) -> (n, child));
 
@@ -277,7 +275,7 @@ let descend = callers | join(follow, (child, (np, _)) -> (np, child))
 -- read at any particular site. So can a retry. resume has the callers that
 -- stopped for a seal, which run once more to read it.
 let resume = requests | map((n, _) -> (n, ())) | distinct;
-let wanted = invalid + resume | distinct;
+let wanted = invalid_calls + resume | distinct;
 
 --   wanted      nodes needing repair or resumption
 --   stop_here   those that can make progress here
@@ -305,7 +303,7 @@ let walk = call propagate { seeds = starts, edges = descend };
 -- than a repair. A node elsewhere can be valid as well, but it belongs to a
 -- path that nobody may take any more. So only this one can make requests, sleep
 -- or freeze an answer on behalf of its owner.
-let actionable = walk::reached - (walk::reached(n, ()) * invalid(n, _) |- (n, ()));
+let actionable = walk::reached - (walk::reached(n, ()) * invalid_calls(n, _) |- (n, ()));
 
 -- 8. When can the caller freeze a child's answer?
 --
@@ -341,7 +339,7 @@ set sealed = seals;
 -- to suspend for a seal.
 struct StepAnswer = { sealed: int, value: Text };
 let unsealed = reusable(n, v) * !seals(n, _) |- (n, v);
-output "steps" = (seals | map((n, v) -> (n, StepAnswer { sealed = 1, value = v })))
+output steps = (seals | map((n, v) -> (n, StepAnswer { sealed = 1, value = v })))
     + (unsealed | map((n, v) -> (n, StepAnswer { sealed = 0, value = v })));
 
 -- 9. What question does the scheduler get?

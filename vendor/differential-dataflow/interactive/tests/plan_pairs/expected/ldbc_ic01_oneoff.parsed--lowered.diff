@@ -1,30 +1,30 @@
 --- parsed
 +++ lowered
-@@ -1,26 +1,94 @@
+@@ -1,25 +1,93 @@
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
- let request = input 0 : ((int, int, List(int)), ());
--let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
--let friend = input "friend" : (int, (int, int));
--let place = input "place" : (int, (List(int), List(int), int));
--let org = input "org" : (int, (List(int), List(int), int));
--let study = input "study_by_person" : (int, (int, int));
--let work = input "work_by_person" : (int, (int, int));
--let email = input "email_by_person" : (int, List(int));
--let language = input "language_by_person" : (int, List(int));
+ input 0 as request : ((int, int, List(int)), ());
+-input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
+-input friend : (int, (int, int));
+-input place : (int, (List(int), List(int), int));
+-input org : (int, (List(int), List(int), int));
+-input study_by_person as study : (int, (int, int));
+-input work_by_person as work : (int, (int, int));
+-input email_by_person as email : (int, List(int));
+-input language_by_person as language : (int, List(int));
 -let hop1 = request | map(((rid, who, name), ()) -> (who, (rid, who, name))) | join(friend, (_, (req, (f, _))) -> (f, (req, 1)));
 -let hop2 = hop1 | join(friend, (_, ((req, _), (g, _))) -> (g, (req, 2)));
 -let hop3 = hop2 | join(friend, (_, ((req, _), (h, _))) -> (h, (req, 3)));
 -let circle = hop1 + hop2 + hop3 | filter((node, ((_, who, _), _)) -> (node, who) ne) | map((node, ((rid, _, name), d)) -> ((rid, node, name), d)) | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
 -let found = circle | map(((rid, node, name), d) -> (node, (rid, name, d))) | join(person, (node, ((rid, name, d), (first, last, gender, birthday, created, ip, browser, home, _, _, _))) -> ((first, name) eq, (home, (rid, node, d, last, gender, birthday, created, ip, browser)))) | filter((named, _) -> named) | map((_, row) -> row) | join(place, (_, ((rid, node, d, last, gender, birthday, created, ip, browser), (town, _, _))) -> ((rid, node), (d, (last, gender, birthday, created, ip, browser, town))));
-+let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
-+let friend = input "friend" : (int, (int, int)); -- Reuse the bound trace's index.
-+let place = input "place" : (int, (List(int), List(int), int)); -- Reuse the bound trace's index.
-+let org = input "org" : (int, (List(int), List(int), int)); -- Reuse the bound trace's index.
-+let study = input "study_by_person" : (int, (int, int)); -- Reuse the bound trace's index.
-+let work = input "work_by_person" : (int, (int, int)); -- Reuse the bound trace's index.
-+let email = input "email_by_person" : (int, List(int)); -- Reuse the bound trace's index.
-+let language = input "language_by_person" : (int, List(int)); -- Reuse the bound trace's index.
++input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
++input friend : (int, (int, int)); -- Reuse the bound trace's index.
++input place : (int, (List(int), List(int), int)); -- Reuse the bound trace's index.
++input org : (int, (List(int), List(int), int)); -- Reuse the bound trace's index.
++input study_by_person as study : (int, (int, int)); -- Reuse the bound trace's index.
++input work_by_person as work : (int, (int, int)); -- Reuse the bound trace's index.
++input email_by_person as email : (int, List(int)); -- Reuse the bound trace's index.
++input language_by_person as language : (int, List(int)); -- Reuse the bound trace's index.
 +let hop1_map = request | map(((rid, who, name), ()) -> (who, (rid, who, name)));
 +let hop1_idx = hop1_map | arrange;
 +let hop1 = hop1_idx | join(friend, (_, (req, (f, _))) -> (f, (req, 1)));
@@ -54,6 +54,7 @@
 -let with3 = (with2 | join(school, (key, ((row, e, l), list)) -> (key, (row, e, l, list)))) + (with2 + (with2 | join(school, (key, (row, _)) -> (key, row)) | negate) | map((key, (row, e, l)) -> (key, (row, e, l, [] : List((List(int), int, List(int)))))));
 -let with4 = (with3 | join(jobs, (key, ((row, e, l, s), list)) -> (key, (row, e, l, s, list)))) + (with3 + (with3 | join(jobs, (key, (row, _)) -> (key, row)) | negate) | map((key, (row, e, l, s)) -> (key, (row, e, l, s, [] : List((List(int), int, List(int)))))));
 -let ranked = with4 | map(((rid, node), ((d, (last, gender, birthday, created, ip, browser, town)), e, l, s, w)) -> (rid, ((d, last, node), (gender, birthday, created, ip, browser, town, e, l, s, w)))) | reduce((_, vals) -> let positive = (vals map ((_, d) -> (d, 0) gt), (0, vals len) range) zip filter in let indices = ((0, (positive len, 20) min) range, positive) gather in let prefix = (indices, vals) gather in let ends = prefix map ((_, d) -> (d, 20) min) scan_add in let chosen = (prefix, ends) zip map (((item, d), end) -> let count = (d, 20) min in let before = (end, count) sub in let keep = (((20, before) sub, 0) max, count) min in ((keep, 0) gt, (item, keep))) filter in let ends = chosen map ((_, d) -> d) scan_add in (chosen, ends) zip map (((item, d), end) -> (item, ((end, d) sub, end) range) cap_list map ((item, rank) -> ((rank, item), 1))) flatten);
+-output answer = ranked | map((rid, (rank, ((d, last, node), (gender, birthday, created, ip, browser, town, e, l, s, w)))) -> ((rid, rank), (node, last, d, birthday, created, gender, browser, ip, e, l, town, s, w))) | arrange;
 +let who_idx = who | arrange;
 +let emails_join = who_idx | join(email, (node, (rid, value)) -> ((rid, node), value));
 +let emails_idx = emails_join | arrange;
@@ -113,8 +114,6 @@
 +let ranked_map = with4 | map(((rid, node), ((d, (last, gender, birthday, created, ip, browser, town)), e, l, s, w)) -> (rid, ((d, last, node), (gender, birthday, created, ip, browser, town, e, l, s, w))));
 +let ranked_idx = ranked_map | arrange;
 +let ranked = ranked_idx | reduce((_, vals) -> let positive = (vals map ((_, d) -> (d, 0) gt), (0, vals len) range) zip filter in let indices = ((0, (positive len, 20) min) range, positive) gather in let prefix = (indices, vals) gather in let ends = prefix map ((_, d) -> (d, 20) min) scan_add in let chosen = (prefix, ends) zip map (((item, d), end) -> let count = (d, 20) min in let before = (end, count) sub in let keep = (((20, before) sub, 0) max, count) min in ((keep, 0) gt, (item, keep))) filter in let ends = chosen map ((_, d) -> d) scan_add in (chosen, ends) zip map (((item, d), end) -> (item, ((end, d) sub, end) range) cap_list map ((item, rank) -> ((rank, item), 1))) flatten);
- let answer = ranked | map((rid, (rank, ((d, last, node), (gender, birthday, created, ip, browser, town, e, l, s, w)))) -> ((rid, rank), (node, last, d, birthday, created, gender, browser, ip, e, l, town, s, w)));
--output "answer" = answer | arrange;
-+let answer_idx = answer | arrange;
++let answer_map = ranked | map((rid, (rank, ((d, last, node), (gender, birthday, created, ip, browser, town, e, l, s, w)))) -> ((rid, rank), (node, last, d, birthday, created, gender, browser, ip, e, l, town, s, w)));
 +-- Renderer: publish the existing arrangement.
-+output "answer" = answer_idx;
++output answer = answer_map | arrange;

@@ -91,13 +91,14 @@ fn assert_sharing_agrees(written: &str, shared: &str) {
 }
 
 const REACH: &str = r#"
-    let edges = input 0 : ((int, int), ()) | map(((src, dst), ()) -> (src, dst)) EDGES;
+    input 0 as edges_in : ((int, int), ());
+    let edges = edges_in | map(((src, dst), ()) -> (src, dst)) EDGES;
     let roots = edges | map((src, _) -> (src, ())) | distinct | filter((n, ()) -> (n, 3) lt);
     reach: {
         let proposals = reach | join(edges, (_, (_, dst)) -> (dst, ()));
         set reach = roots + proposals | distinct;
     }
-    output "result" = reach::reach;
+    output result = reach::reach;
 "#;
 
 #[test]
@@ -108,7 +109,7 @@ fn reach() {
 #[test]
 fn scc() {
     let src = std::fs::read_to_string(format!("{}/examples/programs/scc.ddp", env!("CARGO_MANIFEST_DIR"))).unwrap();
-    let src = src.replace(r#"output "result" = outer::scc | map(_ -> ((), ())) | arrange | inspect(total);"#, r#"output "result" = outer::scc;"#);
+    let src = src.replace(r#"output result = outer::scc | map(_ -> ((), ())) | arrange | inspect("total");"#, r#"output result = outer::scc;"#);
     let shared = src
         .replace("| map(((src, dst), ()) -> (src, dst));", "| map(((src, dst), ()) -> (src, dst)) | arrange;")
         .replace("let trans = edges | map((src, dst) -> (dst, src));", "let trans = edges | map((src, dst) -> (dst, src)) | arrange;")

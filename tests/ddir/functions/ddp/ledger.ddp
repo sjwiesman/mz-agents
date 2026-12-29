@@ -35,15 +35,15 @@ type Id = Text;
 type Account = Text;
 type Fact = Text;
 struct Post = { event: Text, account: Account, units: int, rate: Fact, live: int, lasts: Millis, cond: int };
-let asks = input "asks" : (Id, (Millis, Millis, Millis, Millis));
-let fact_terms = input "fact_terms" : (Id, (int, int, Fact, int));
-let account_terms = input "account_terms" : (Id, (int, int, Account, int));
-let posts = input "posts" : (Id, Post);
-let facts_in = input "facts" : (Fact, int);
-let settled_in = input "settled" : (Id, (Text, int));
+input asks : (Id, (Millis, Millis, Millis, Millis));
+input fact_terms : (Id, (int, int, Fact, int));
+input account_terms : (Id, (int, int, Account, int));
+input posts : (Id, Post);
+input facts as facts_in : (Fact, int);
+input settled as settled_in : (Id, (Text, int));
 
 -- Two rows for one fact give no answer. Requests that need it wait.
-let fact_counts = facts_in | map((f, _) -> (f, ())) | count;
+let fact_counts = facts_in | map((f, _) -> f) | count;
 let facts = facts_in(f, v) * fact_counts(f, 1) |- (f, v);
 
 -- 2. Finish the work that already had permission.
@@ -82,7 +82,7 @@ let landed = later | join(settled) | filter((_, (p : Post, (event, _))) -> (p.ev
 -- Python. Ann's 35 lands at 12 and is gone at 32. The time of a cut comes
 -- from the changes that made it. A row that appears at 12 carries the time
 -- 12. Subtract the copy from one cut earlier and one time remains.
-var decided : (Id, (Text, Millis));
+var already_decided : (Id, (Text, Millis));
 var booked : ((Account, Fact), int);
 var timed : (Id, (Account, Fact, int, Millis));
 let settlements = settled | map((i, _) -> (i, ())) | lift;
@@ -93,27 +93,27 @@ let timed_all = timed + (landed_at | filter((_, (_, _, _, lasts, _)) -> (lasts, 
     | map((i, (a, r, n, lasts, t)) -> (i, (a, r, n, (t, lasts) add))));
 let timed_open = timed_all - (timed_all | delay((_, (_, _, _, end)) -> (end)));
 let booked_open = booked + (landed | filter((_, (_, _, _, lasts)) -> (lasts, 0) eq)
-    | map((_, (a, r, n, _)) -> ((a, r), n))) | sum;
+    | map((_, (a, r, n, _)) -> ((a, r), n))) | scale | count;
 
 -- A live posting needs today's rate. Without it the account has no known
 -- balance and every request that reads the account waits.
-let units = booked_open + (timed_open | map((_, (a, r, n, _)) -> ((a, r), n))) | sum
+let units = booked_open + (timed_open | map((_, (a, r, n, _)) -> ((a, r), n))) | scale | count
     | map(((a, r), n) -> (r, (a, n)));
 let unpriced = (units - (units(r, v) * facts(r, _) |- (r, v))) | map((_, (a, _)) -> (a, ())) | distinct;
-let value = units | join(facts, (_, ((a, n), v)) -> (a, (n, v) mul)) | sum;
+let value = units | join(facts, (_, ((a, n), v)) -> (a, (n, v) mul)) | scale | count;
 
---   balances   (account, 0) -> high side, (account, 1) -> low side
+--   opening    (account, 0) -> high side, (account, 1) -> low side
 --
 -- A charge that may still be dropped counts on the high side only. A credit
 -- that may still be dropped counts on the low side only.
-let balances = (value | map((a, n) -> ((a, 0), n))) + (value | map((a, n) -> ((a, 1), n)))
-    + (open_holds | map((_, (a, n)) -> ((a, (n, 0) lt), n))) | sum;
+let opening = (value | map((a, n) -> ((a, 0), n))) + (value | map((a, n) -> ((a, 1), n)))
+    + (open_holds | map((_, (a, n)) -> ((a, (n, 0) lt), n))) | scale | count;
 
 -- 4. Who is asking?
 --
 -- A request keeps asking until it is decided, withdrawn or out of time. The
 -- same ID never gets a second decision. A deadline wins a tie with a grant.
-let open_asks = asks(i, v) * !decided(i, _) |- (i, v);
+let open_asks = asks(i, v) * !already_decided(i, _) |- (i, v);
 let late = open_asks | filter((_, (_, end, _, _)) -> (end, 0) gt) | delay((_, (_, end, _, _)) -> (end));
 let current = open_asks - late;
 
@@ -172,10 +172,10 @@ let reserved = priced | filter((_, (p : Post, _)) -> (p.event, "held") eq)
 let claimed = priced | filter((_, (p : Post, _)) -> ((p.event, "held") eq, (p.event, "grant") eq) any)
     | map((i, (p : Post, n)) -> (i, (p.account, n)));
 let lasting = booked_open | map(((a, r), n) -> (r, (a, n)))
-    | join(facts, (_, ((a, n), v)) -> (a, (n, v) mul)) | sum;
+    | join(facts, (_, ((a, n), v)) -> (a, (n, v) mul)) | scale | count;
 let verdict = call decide {
     asks = places, reservers = reservers, lasting = lasting,
-    blocked = blocked, facts = facts, balances = balances,
+    blocked = blocked, facts = facts, balances = opening,
     fact_terms = fact_terms, account_terms = tests,
     moves = (immediate | map((i, (w, a, n)) -> (i, (w, a, 0, n))))
         + (immediate | map((i, (w, a, n)) -> (i, (w, a, 1, n))))
@@ -197,8 +197,8 @@ let stamps = events | lift;
 let now = stamps - (stamps | delay((_, (_, (t))) -> ((t, 1) add)))
     | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
 let fresh = events | map((i, v) -> ((), (i, v))) | join(now, (_, ((i, v), t)) -> (i, (v, t)));
-let closing = decided + fresh;
-set decided = closing;
+let closing = already_decided + fresh;
+set already_decided = closing;
 
 -- Post what happened. A failed condition can post too, which is how an
 -- overdraft starts a cooldown.
@@ -228,15 +228,15 @@ set later = open_later + (outcomes_later | join(verdict::granted, (i, (p, _)) ->
 -- balances is the state after this cut, so a reader never sees a grant
 -- without its charge. reasons gives the failed condition and its shortfall.
 let units_after = booked_open + (timed_open | map((_, (a, r, n, _)) -> ((a, r), n)))
-    + (posted | map((_, (a, r, n, _, _)) -> ((a, r), n))) | sum
+    + (posted | map((_, (a, r, n, _, _)) -> ((a, r), n))) | scale | count
     | map(((a, r), n) -> (r, (a, n)));
-output "decided" = closing;
-output "waiting" = verdict::waiting;
-output "reserving" = verdict::reserving;
-output "unknown" = verdict::unknown;
-output "reasons" = verdict::reasons;
-output "holds" = open_holds + new_holds;
-output "balances" = units_after | join(facts, (_, ((a, n), v)) -> (a, (n, v) mul)) | sum;
+output decided = closing;
+output waiting = verdict::waiting;
+output reserving = verdict::reserving;
+output unknown = verdict::unknown;
+output reasons = verdict::reasons;
+output holds = open_holds + new_holds;
+output balances = units_after | join(facts, (_, ((a, n), v)) -> (a, (n, v) mul)) | scale | count;
 
 -- Place in the experiment
 --   sdk/rules.py turns the rules a Python policy yields into terms and posts.

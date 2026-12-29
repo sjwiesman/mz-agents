@@ -680,8 +680,9 @@ MUTANTS = {
     "ignore the person who asks for a retry": Mutant(
         program(
             (
-                'let retries = input "retries" : (Owner, ());',
-                'let retries = input "retries" : (Owner, ()) | filter((_, _) -> (0, 1) eq);',
+                "input retries : (Owner, ());",
+                "input retries as asked_retries : (Owner, ());\n"
+                "let retries = asked_retries | filter((_, _) -> (0, 1) eq);",
             )
         ),
         once("price", moods=(Mood("fulfil", "x", "raise", 1),)),
@@ -713,7 +714,7 @@ MUTANTS = {
     ),
     "hide a hold that cannot be undone": Mutant(program((" + undo_failures\n", "\n")), UNDO, "balanced"),
     "wait forever for a silent worker": Mutant(
-        program(('output "overdue" = leases_now |', 'output "overdue" = leases_now | filter((_, _) -> (0, 1) eq) |')),
+        program(("output overdue = leases_now |", "output overdue = leases_now | filter((_, _) -> (0, 1) eq) |")),
         # Worker zero gets the only slot before its replacement arrives. Its second send
         # is a job reply. A rejected worker would stall on a second hello instead.
         once("price", Fault(0, "send", 2, "stall", 10_000_000), workers=(Worker(), Worker(at=100))),
@@ -789,13 +790,13 @@ MUTANTS = {
         "needs",
     ),
     "name a row that nobody asks for any more": Mutant(
-        program(("* actionable((o, q), _) * ?eligible", "* !invalid((o, q), _) * ?eligible")), LACKING, "needs"
+        program(("* actionable((o, q), _) * ?eligible", "* !invalid_calls((o, q), _) * ?eligible")), LACKING, "needs"
     ),
     "let a later sleep release a hold": Mutant(
         program(
             (
                 "let safe_sleep = asleep(n, _) * actionable(n, _) |- (n, ());",
-                "let safe_sleep = asleep - (asleep(n, ()) * invalid(n, _) |- (n, ()));",
+                "let safe_sleep = asleep - (asleep(n, ()) * invalid_calls(n, _) |- (n, ()));",
             )
         ),
         NAPPING,
@@ -818,7 +819,9 @@ MUTANTS = {
         "progress",
     ),
     "freeze where the workflow cannot come any more": Mutant(
-        program(("let safe = requests(n, r) * actionable(n, _) |-", "let safe = requests(n, r) * !invalid(n, _) |-")),
+        program(
+            ("let safe = requests(n, r) * actionable(n, _) |-", "let safe = requests(n, r) * !invalid_calls(n, _) |-")
+        ),
         AUTHORITY,
         "needs",
     ),
@@ -983,8 +986,8 @@ MUTANTS = {
     "grant one more than there is": Mutant(
         program(
             (
-                "opening + seen::shift | sum | filter((_, n) -> (n, 0) gt)",
-                "opening + seen::shift | sum | filter((_, n) -> (n, 1) gt)",
+                "opening + seen::shift | scale | count | filter((_, n) -> (n, 0) gt)",
+                "opening + seen::shift | scale | count | filter((_, n) -> (n, 1) gt)",
             )
         ),
         CONTEST,

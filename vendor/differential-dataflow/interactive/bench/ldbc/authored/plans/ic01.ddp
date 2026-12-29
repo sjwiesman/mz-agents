@@ -3,15 +3,15 @@
 -- Everything after the friendship hops is a lookup for the people found: profile and
 -- city by primary key, emails, languages, study and work by their person indexes.
 
-let request  = input 0 : ((int, int, List(int)), ());           -- (rid, person, first name)
-let person  = input "person"  : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
-let friend  = input "friend"  : (int, (int, int));      -- (person, (friend, since))
-let place   = input "place"   : (int, (List(int), List(int), int));
-let org      = input "org"      : (int, (List(int), List(int), int));
-let study    = input "study_by_person" : (int, (int, int));   -- (person, (org, year))
-let work     = input "work_by_person"  : (int, (int, int));
-let email    = input "email_by_person"    : (int, List(int));
-let language = input "language_by_person" : (int, List(int));
+input 0 as request : ((int, int, List(int)), ());           -- (rid, person, first name)
+input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
+input friend : (int, (int, int));      -- (person, (friend, since))
+input place : (int, (List(int), List(int), int));
+input org : (int, (List(int), List(int), int));
+input study_by_person as study : (int, (int, int));   -- (person, (org, year))
+input work_by_person as work : (int, (int, int));
+input email_by_person as email : (int, List(int));
+input language_by_person as language : (int, List(int));
 
 -- The circle with distances: least hops (1 to 3) to each person, not the person.
 let hop1   = request | map(((rid, who, name), ()) -> (who, (rid, who, name)))
@@ -57,7 +57,5 @@ let with4  = (with3 | join(jobs, (key, ((row, e, l, s), list)) -> (key, (row, e,
 let ranked = with4 | map(((rid, node), ((d, (last, gender, birthday, created, ip, browser, town)), e, l, s, w)) ->
                          (rid, ((d, last, node), (gender, birthday, created, ip, browser, town, e, l, s, w))))
                    | reduce((_, vals) -> let positive = (vals map ((_, d) -> (d, 0) gt), (0, vals len) range) zip filter in let indices = ((0, (positive len, 20) min) range, positive) gather in let prefix = (indices, vals) gather in let ends = prefix map ((_, d) -> (d, 20) min) scan_add in let chosen = (prefix, ends) zip map (((item, d), end) -> let count = (d, 20) min in let before = (end, count) sub in let keep = (((20, before) sub, 0) max, count) min in ((keep, 0) gt, (item, keep))) filter in let ends = chosen map ((_, d) -> d) scan_add in (chosen, ends) zip map (((item, d), end) -> (item, ((end, d) sub, end) range) cap_list map ((item, rank) -> ((rank, item), 1))) flatten);
-let answer = ranked | map((rid, (rank, ((d, last, node), (gender, birthday, created, ip, browser, town, e, l, s, w)))) ->
-                          ((rid, rank), (node, last, d, birthday, created, gender, browser, ip, e, l, town, s, w)));
-
-output "answer" = answer | arrange;
+output answer = ranked | map((rid, (rank, ((d, last, node), (gender, birthday, created, ip, browser, town, e, l, s, w)))) ->
+                          ((rid, rank), (node, last, d, birthday, created, gender, browser, ip, e, l, town, s, w))) | arrange;

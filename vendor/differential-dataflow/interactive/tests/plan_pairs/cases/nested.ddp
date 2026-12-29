@@ -1,6 +1,6 @@
 -- Two feedback lanes and parent imports. No root feedback.
-let edges = input 0 : (int, int);
-let seeds = input 1 : (int, ());
+input 0 as edges : (int, int);
+input 1 as seeds : (int, ());
 outer: {
     let starts = seeds + again;
     inner: {
@@ -9,4 +9,4 @@ outer: {
     }
     set again = inner::reached | filter((k, ()) -> 0);
 }
-output "out" = outer::inner::reached;
+output out = outer::inner::reached;

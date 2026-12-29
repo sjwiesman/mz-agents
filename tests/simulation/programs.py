@@ -252,7 +252,7 @@ def prefix(row: dict, inputs: dict, frozen: dict[str, int], at: int) -> Prefix:
 
 
 PROBE = """
-output "program_sleep" = safe_sleep | map(((o : Owner, _), _) -> (o.key, ())) | distinct;
+output program_sleep = safe_sleep | map(((o : Owner, _), _) -> (o.key, ())) | distinct;
 """
 
 

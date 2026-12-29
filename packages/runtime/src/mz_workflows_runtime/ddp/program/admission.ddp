@@ -29,10 +29,10 @@
 -- workflow that decides a page at a time. final_names separates permanent workflows from the
 -- reactive workflows in graph.ddp, whose answers can keep changing.
 struct PageItem = { key: Text, position: int, size: int };
-let page_items = input "members" : (Owner, PageItem);
-let labels = input "labels" : (RowKey, (Text, Json));
-let pages = input "pages" : (Text, int);
-let final_names = input "final_names" : (Text, ());
+input members as page_items : (Owner, PageItem);
+input labels : (RowKey, (Text, Json));
+input pages : (Text, int);
+input final_names : (Text, ());
 
 -- A single driver supplies its own key. For a page, compare the count of
 -- distinct nonempty IDs with the original size after checking the bound.
@@ -55,7 +55,7 @@ let single_members = driving((fn, k), _) * singles(fn, _) |- ((fn, k), (fn, k));
 let candidates_page = page_items((fn, k), (id, pos, size)) * pages(fn, bound)
     * @le(size, bound) |- (((fn, k), size), id);
 let page_keys = candidates_page | filter((_, id) -> (id len, 0) gt) | distinct;
-let complete_pages = page_keys | map((page, _) -> (page, ())) | count
+let complete_pages = page_keys | map((page, _) -> page) | count
     | filter(((_, size), n) -> (size, n) eq);
 let members = single_members + (page_keys(((fn, k), size), id) * complete_pages(((fn, k), size), _)
     |- ((fn, k), (fn, id)));
@@ -119,7 +119,7 @@ let matched_results = positions_by_ticket | join(answers_by_position, ((t, _), (
 --   sizes         ticket -> number of matched results
 --   whole         ticket -> () when that count equals the declared size
 --   new_entries   ticket -> one matched Entry per business key
-let sizes = matched_results | map((t, _) -> (t, ())) | count;
+let sizes = matched_results | map((t, _) -> t) | count;
 let whole = sizes(t, n) * proposals_in(t, Proposal { size = n, .. }) |- (t, ());
 let new_entries = matched_results(t, entry) * whole(t, _) |- (t, entry);
 
@@ -277,17 +277,17 @@ let possible = contenders(b, ()) * !conflicts(b, _) |- (b, ());
 -- would then wait behind it. A missing price leaves the whole bid unknown,
 -- even if another of its rules already fails. The refusal would be permanent.
 --
---   overdue          bids whose deadline has come
+--   overdue_bids     bids whose deadline has come
 --   decision_line    request -> arrival plus deferral
 --   decision_rules   request -> one of its rules
 --   left_bids        bids that wait for a rule or a price
 --
 -- At its deadline a bid trades its rules for one that always fails. It is
 -- then refused in its turn like any other and posts no penalty.
-let overdue = parts(b, Deadline(at)) |- (b, at) | delay((_, at) -> (at)) | map((b, _) -> (b, ()));
-let decision_rules = (policies_asked(b, policy) * possible(b, _) * !overdue(b, _) |- (b, policy)
+let overdue_bids = parts(b, Deadline(at)) |- (b, at) | delay((_, at) -> (at)) | map((b, _) -> (b, ()));
+let decision_rules = (policies_asked(b, policy) * possible(b, _) * !overdue_bids(b, _) |- (b, policy)
         | flatmap((b, p : Policy) -> (b, p.terms) cap_list) | map((b, rule) -> (b inject Proposed, rule)))
-    + (possible(b, _) * overdue(b, _) |- (b, ()) | map((b, _) -> (b inject Proposed,
+    + (possible(b, _) * overdue_bids(b, _) |- (b, ()) | map((b, _) -> (b inject Proposed,
         Rule { part = 0, condition = 0, name = "", units = 1, event = "refuse", rate = "", lasts = 0 })));
 let possible_line = bid_line(b, v) * possible(b, _) |- (b, v);
 let decision_line = possible_line | map((b, (t, defer, _)) -> (b inject Proposed, (t, defer) add));
@@ -343,11 +343,11 @@ let pending_entries = paid_entries | filter((_, p : Entry) -> p.pending);
 -- choice need a unique (source, ID, label) so one vote yields one outcome.
 let accept = pending_entries | map((_, p : Entry) ->
     ((p.body.review.source, p.id, p.body.review.accept), p.success));
-let releases = branches | join(pending_entries, (_, ((label, v), p : Entry)) ->
+let releases_now = branches | join(pending_entries, (_, ((label, v), p : Entry)) ->
     ((p.body.review.source, p.id, label), v));
-output "releases" = releases | map(((_, id, label), v) -> ((id, label), v));
+output releases = releases_now | map(((_, id, label), v) -> ((id, label), v));
 set choices = (remaining_choices | map((id, (s, label, v)) -> ((s, id, label), v)))
-    + releases + accept;
+    + releases_now + accept;
 
 -- A review with a timeout ends that long after the grant.
 let new_ends = pending_entries | filter((_, p : Entry) -> (p.timeout, 0) gt)
@@ -397,7 +397,7 @@ let unchanged = decisions - (decisions(k, v) * closed_keys(k, _) |- (k, v));
 -- the reviewed one. A second vote cannot find the choices already consumed.
 let bindings_now = unchanged + admitted + finished;
 set decisions = bindings_now;
-output "bindings" = bindings_now | map((key, d : Decision) ->
+output bindings = bindings_now | map((key, d : Decision) ->
     let (status, proof) = d.status match (
         Pending (_ -> ("pending", "")), Final (_ -> ("direct", "")), Resolved (body -> ("resolved", body))
     ) in (key, (d.id, d.start, d.body, d.value, status, proof, d.end)));

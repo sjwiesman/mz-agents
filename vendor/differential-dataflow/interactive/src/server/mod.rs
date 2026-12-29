@@ -20,7 +20,7 @@
 //!
 //! # The two binding points
 //!
-//! The named-trace IR (an input bound to a trace, and `output "y"`) flows through parse → lower
+//! The named-trace IR (an input bound to a trace, and `output y`) flows through parse → lower
 //! → `scope_ir`. The server resolves both ends:
 //!
 //! - **`Source::Trace(name)`** — import the registered trace into the new
@@ -123,8 +123,9 @@ impl Published {
     }
 }
 
-/// The shape of a collection's rows: its key's and its value's.
-pub type RowShape = (corgi::Shape, corgi::Shape);
+/// The shapes of the two columns rows are fed and published as: a key's and a value's. An input
+/// whose rows are not pairs is fed the row as the key, and a unit value.
+pub type ColumnShapes = (corgi::Shape, corgi::Shape);
 
 /// A container of corgi columns at the program time, as a published trace's readers see them.
 pub type HostContainer = crate::runtime::container::CorgiContainer;
@@ -137,7 +138,7 @@ enum Origin {
     Diagnostics,
 }
 
-fn fmt_shape((k, v): &RowShape) -> String {
+fn fmt_shape((k, v): &ColumnShapes) -> String {
     format!("({k}, {v})")
 }
 
@@ -245,7 +246,8 @@ pub struct ProgramInfo {
 /// A live registry of installed programs and the traces they publish.
 pub struct Server {
     outputs: HashMap<String, Output>,
-    /// Published export name -> trace of corgi chunks shared with importing programs.
+    /// Read handles for published exports.
+    /// After `trim []` the output remains in `outputs` and existing importers keep their own handles.
     traces: HashMap<String, crate::backend::corgi::ExportTrace>,
     /// With export taps: each export's new batches on this worker, drained by `take_changes`: a
     /// standing change stream without a snapshot.
@@ -256,7 +258,7 @@ pub struct Server {
     programs: HashMap<String, Installed>,
     /// Published trace name -> the shape of its rows: inferred from its producer's program, or
     /// fixed by the diagnostic schema.
-    shapes: HashMap<String, RowShape>,
+    shapes: HashMap<String, ColumnShapes>,
     /// Trace name -> number of installed programs importing it (the drop gate).
     importers: HashMap<String, usize>,
     /// The passes install runs on programs installed afterwards (default all except projection).
@@ -285,7 +287,7 @@ impl Server {
     }
 
     fn is_published(&self, name: &str) -> bool {
-        self.traces.contains_key(name)
+        self.outputs.contains_key(name)
     }
 
     /// The passes install runs on programs installed afterwards (default all except projection). None of them is
@@ -306,18 +308,19 @@ impl Server {
     }
 
     /// A reader for published trace `name`, for a transient peek or subscription dataflow.
+    /// Returns `None` if the server has released its read handle.
     pub fn published(&self, name: &str) -> Option<Published> {
         self.traces.get(name).cloned().map(Published)
     }
 
     /// The shape of a published trace's rows.
-    pub fn trace_shape(&self, name: &str) -> Option<RowShape> {
+    pub fn trace_shape(&self, name: &str) -> Option<ColumnShapes> {
         self.shapes.get(name).cloned()
     }
 
-    /// The shape of a published trace or a source install can create on demand.
-    pub fn source_shape(&self, name: &str) -> Option<RowShape> {
-        self.trace_shape(name).or_else(|| crate::diag::shape(name))
+    /// The row, a pair, of a published trace or a source install can create on demand.
+    pub fn source_shape(&self, name: &str) -> Option<st::RowShape> {
+        self.trace_shape(name).or_else(|| crate::diag::shape(name)).map(|(key, val)| corgi::Shape::Prod(vec![key, val]))
     }
 
     /// The time width of the same sources as [`Server::source_shape`].
@@ -357,7 +360,7 @@ impl Server {
 
     pub fn trace_info(&self) -> Vec<(String, usize)> {
         let mut result: Vec<_> = self
-            .traces
+            .outputs
             .keys()
             .map(|name| (name.clone(), self.importers.get(name).copied().unwrap_or(0)))
             .collect();

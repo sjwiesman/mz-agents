@@ -20,22 +20,22 @@ Job = tuple[str, str]
 # A service is ("", resource) here, as in the output for the engine. An evaluation is (workflow, key).
 NAME = 'job match (Service (r -> ("", r)), Evaluate (o -> o))'
 PROBES = f"""
-output "line_ready" = ready_jobs | map((job, _) -> ({NAME}, ()));
-output "line_slots" = slots;
-output "line_busy" = hosted(id, _) * held(id, job) |- (id, job)
+output line_ready = ready_jobs | map((job, _) -> ({NAME}, ()));
+output line_slots = slots;
+output line_busy = hosted(id, _) * held(id, job) |- (id, job)
     | map((id : AssignmentId, job) -> (id.slot, {NAME}));
-output "line_started" = assigned | map((id : AssignmentId, (job, _)) -> (id, {NAME}));
-output "line_alone" = alone | map((job, _) -> ({NAME}, ()));
-output "line_done" = done;
-output "line_drivers" = rows | map(((s, k), _) -> (s, k))
+output line_started = assigned | map((id : AssignmentId, (job, _)) -> (id, {NAME}));
+output line_alone = alone | map((job, _) -> ({NAME}, ()));
+output line_done = done;
+output line_drivers = source_rows | map(((s, k), _) -> (s, k))
     | join(drivers, (_, (k, fn)) -> ((fn, k), ()));
-output "line_blocked" = blocked_drivers;
-output "line_bound" = bound_drivers;
-output "line_requested" = evaluations | map((o, _) -> (o, ())) | distinct;
-output "line_deaths" = deaths_kept | map((job, n) -> ({NAME}, n));
-output "line_needed" = concerned | map((job, _) -> ({NAME}, ()));
-output "line_strikes" = strikes_now | map((o, s : Strike) -> (o, (s.at, s.own, s.deaths)));
-output "line_parked" = (giving_up | map((o, _) -> (o, ()))) + (spent_calls | map((r, _) -> (("", r), ())));
+output line_blocked = blocked_drivers;
+output line_bound = bound_drivers;
+output line_requested = evaluations | map((o, _) -> (o, ())) | distinct;
+output line_deaths = deaths_kept | map((job, n) -> ({NAME}, n));
+output line_needed = concerned | map((job, _) -> ({NAME}, ()));
+output line_strikes = strikes_now | map((o, s : Strike) -> (o, (s.at, s.own, s.deaths)));
+output line_parked = (giving_up | map((o, _) -> (o, ()))) + (spent_calls | map((r, _) -> (("", r), ())));
 """
 
 

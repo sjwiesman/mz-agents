@@ -60,7 +60,7 @@ let hopeless = failing_now((p, c), _) * left_behind(p, _) * !about_something((p,
 -- come and go.
 let wanted_moves = terms::moves | filter((_, (cause, _, side, _)) -> ((cause, (1, 0)) eq, (side, 0) eq) all)
     | map((p, (_, a, _, n)) -> ((p, a), n));
-let units_wanted = wanted_moves(k, n) * short_balances(k, _) |- (k, n) | sum;
+let units_wanted = wanted_moves(k, n) * short_balances(k, _) |- (k, n) | scale | count;
 let why_balance = units_wanted + (short_balances(k, _) * !units_wanted(k, _) |- (k, 0));
 
 -- 3. Which number is nobody supplying?
@@ -119,7 +119,7 @@ let why_waiting = (why_balance | map(((p, a), n) -> (p, ("balance", a, n))))
     + (missing_number | map(((p, name), _) -> (p, ("missing", name, 0))))
     + (hopeless | map((p, _) -> (p, ("never", "", 0))))
     + (unstaffed | map((p, _) -> (p, ("worker", "", 0))));
-output "waiting" = why_waiting | join(request_names, (p, (why, who)) -> (p, (why, who)))
+output waiting = why_waiting | join(request_names, (p, (why, who)) -> (p, (why, who)))
     | join(request_places, (_, (((reason, name, n), (id, owner, action, key)), at)) ->
         ((id, ((reason, ":") append, name) append), (owner, action, key, reason, name, n, at)));
 
@@ -158,7 +158,7 @@ let unmet = absent_rows(((o, q), p), row) * needs_row(((o, q), p), _) * actionab
 let decided_now = bindings_now | filter((_, d : Decision) -> (d.status, () inject Pending) ne)
     | map(((fn, k), _) -> (fn, k)) | join(names, (_, (k, name)) -> ((name, k), ()));
 let still_missing = unmet - (unmet(row, n) * decided_now(row, _) |- (row, n));
-output "missing_rows" = still_missing | map((row, n) -> (n, row)) | join(recorded, (n, (row, since)) -> (n, (row, since)))
+output missing_rows = still_missing | map((row, n) -> (n, row)) | join(recorded, (n, (row, since)) -> (n, (row, since)))
     | map(((o : Owner, q : Question), ((source, key), since)) ->
         ((((o.workflow, ":") append, o.key) append, ((q.fn, ":") append, q.args) append),
             (o, q.fn, q.args, source, key, since)));

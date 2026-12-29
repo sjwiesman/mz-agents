@@ -8,7 +8,7 @@ fn program(src: &str) -> Program { lower::lower_tree(parse::pipe::parse(src)) }
 #[test]
 fn unread_operators_and_recursive_scopes_are_removed() {
     let original = program(r#"
-        let x = input 0 : (int, int);
+        input 0 as x : (int, int);
         let used = x | map((k, v) -> (v, k));
         let dead = x | map((k, v) -> (k, (v, 1) add)) | arrange;
         let dead2 = dead | reduce((k, vs) -> vs);
@@ -18,7 +18,7 @@ fn unread_operators_and_recursive_scopes_are_removed() {
             let unread = step | arrange;
             set r = (::x + step) | distinct;
         }
-        output "out" = used;
+        output out = used;
     "#);
     let mut optimized = original.clone();
     interactive::passes::optimize(&mut optimized);
@@ -37,15 +37,15 @@ fn unread_operators_and_recursive_scopes_are_removed() {
 #[test]
 fn inspect_keeps_its_input_and_enclosing_scopes() {
     let mut p = program(r#"
-        let unused = input 0 : (int, int);
-        let x = input 1 : (int, int);
+        input 0 as unused : (int, int);
+        input 1 as x : (int, int);
         values: {
             let dead = unused | map((k, v) -> (v, k));
             let used = x | map((k, v) -> (v, k));
         }
         let unread = values::dead | arrange;
         observer: {
-            inner: { let seen = values::used | inspect(seen); }
+            inner: { let seen = values::used | inspect("seen"); }
         }
     "#);
     interactive::passes::optimize(&mut p);
@@ -77,16 +77,16 @@ fn inspect_keeps_its_input_and_enclosing_scopes() {
 
 #[test]
 fn dead_code_switch_controls_pruning_before_fusion() {
-    use interactive::passes::{self, Config, Pass};
+    use interactive::passes::{self, Config};
     let mut original = program(r#"
-        let x = input 0 : (int, int);
+        input 0 as x : (int, int);
         let alias = x;
-        let unused = input 1 : (int, int);
-        let absent = input "absent" : (int, int);
+        input 1 as unused : (int, int);
+        input absent : (int, int);
         let prefix = x | map((k, v) -> (k, (v, 1) add));
         let dead = prefix | filter((_, v) -> (v, 0) gt);
         lost: { let dead = ::absent | map((k, v) -> (v, k)); }
-        output "out" = prefix | map((k, v) -> (v, k));
+        output out = prefix | map((k, v) -> (v, k));
     "#);
     original.bind([("absent", "absent")]).unwrap();
     let off = Config::parse("none,structural").unwrap();
@@ -96,17 +96,15 @@ fn dead_code_switch_controls_pruning_before_fusion() {
     assert!(Config::parse("dead-bindings").is_err());
     let run = |config| {
         let mut p = original.clone();
-        let timings = passes::run(&mut p, &|_| Some((corgi::Shape::Int, corgi::Shape::Int)),
+        passes::run(&mut p, &|_| Some(corgi::Shape::Prod(vec![corgi::Shape::Int, corgi::Shape::Int])),
             &config, &interactive::server::host_time(1), &mut |_, _, _| {});
-        (p, timings)
+        p
     };
-    let (kept, off_times) = run(off);
+    let kept = run(off);
     assert_eq!(format!("{kept:?}"), format!("{original:?}"));
-    assert_eq!(off_times.pass(Pass::DeadCode).runs, 0);
-    let (pruned, on_times) = run(on);
+    let pruned = run(on);
     assert_eq!(pruned.root.imports.len(), 2);
     assert!(pruned.root.imports.iter().all(|i| matches!(i.from, Source::Input(_))));
     assert_eq!(pruned.root.items.len(), 1); // Removing the dead reader exposes fusion.
     assert!(!pruned.root.names.iter().any(|(name, _)| name == "alias"));
-    assert!(on_times.pass(Pass::DeadCode).changes > 0);
 }
