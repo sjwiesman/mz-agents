@@ -184,6 +184,17 @@ class Schedule:
             for size in sorted({len(items) // 2, 1}, reverse=True):
                 for i in range(0, len(items), size) if size else ():
                     yield replace(self, **{name: items[:i] + items[i + size :]})
+        if self.workload == "programs":
+            # Keep block indices stable. Removing a call makes its whole subtree unreachable.
+            for i, edit in enumerate(self.edits):
+                if edit.table != "app.programs" or not edit.row:
+                    continue
+                for index, block in enumerate(edit.row["blocks"]):
+                    for position in range(len(block)):
+                        blocks = list(edit.row["blocks"])
+                        blocks[index] = block[:position] + block[position + 1 :]
+                        smaller = replace(edit, row=dict(edit.row, blocks=blocks))
+                        yield replace(self, edits=(*self.edits[:i], smaller, *self.edits[i + 1 :]))
         for i in range(len(self.workers) if len(self.workers) > 1 else 0):
             # The faults of the workers after this one move along.
             faults = tuple(replace(f, worker=f.worker - (f.worker > i)) for f in self.faults if f.worker != i)

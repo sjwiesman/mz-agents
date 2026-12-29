@@ -194,6 +194,8 @@ def complete(world: "World", blocked: set[str]):
 
         supplies.check(world)
     copies.check(world, blocked)
+    if world.schedule.workload == "programs":
+        world.programs.complete()
     if world.schedule.workload == "needs":
         from . import needs
 

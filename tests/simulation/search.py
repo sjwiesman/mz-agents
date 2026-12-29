@@ -4,6 +4,7 @@
     python -m tests.simulation.search switches         activate and roll back at every moment of every path
     python -m tests.simulation.search random -s 600     random schedules for ten minutes
     python -m tests.simulation.search explore -n 100   exercise interacting workflows and faults
+    python -m tests.simulation.search explore --family programs --sweep 3 -n 1
     python -m tests.simulation.search pairs            strike again on the recovery path
     python -m tests.simulation.search replay FILE       run one saved schedule again
     python -m tests.simulation.search shrink FILE       find a smaller one that breaks the same property
@@ -21,12 +22,13 @@ import sys
 import time
 import traceback
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import FIRST_COMPLETED, Executor, ProcessPoolExecutor, wait
 from hashlib import sha256
 from itertools import chain, count, islice
 from pathlib import Path
 
+from . import programs
 from .generate import (
     FAMILIES,
     enumerate_faults,
@@ -140,21 +142,37 @@ def save_minimized(out: Path, schedule: Schedule, name: str, result: Result, ori
     return path
 
 
-def attempts(pool: Executor, schedules: Iterable[Schedule], jobs: int, seconds: float | None):
+def attempts(pool: Executor, schedules: Iterable[Schedule], jobs: int, seconds: float | None, sweep: int | None = None):
     """Run schedules as they are generated. A generator can be endless."""
     end = time.monotonic() + seconds if seconds else None
     source, running = iter(schedules), set()
+    # Only original schedules discover boundaries. Their variants still run through
+    # the normal watchdog, reporting and shrinker, but never spawn further variants.
+    controls = set()
+    variants: Iterator[Schedule] = iter(())
     while True:
         while len(running) < 2 * jobs and not (end and time.monotonic() > end):
-            schedule = next(source, None)
+            variant = next(variants, None)
+            schedule = variant or next(source, None)
             if schedule is None:
                 break
-            running.add(pool.submit(attempt, schedule))
+            future = pool.submit(attempt, schedule)
+            running.add(future)
+            if sweep is not None and variant is None:
+                controls.add(future)
         if not running:
             return
         done, running = wait(running, return_when=FIRST_COMPLETED)
         for future in done:
-            yield future.result()
+            schedule, result = future.result()
+            if sweep is not None:
+                label = "timing control" if future in controls else "timing variant"
+                result.reached[label] += 1
+            yield schedule, result
+            if sweep is not None and future in controls:
+                controls.remove(future)
+                if not result.broken:
+                    variants = chain(variants, programs.sweep(schedule, result.boundaries, sweep))
 
 
 def search(
@@ -165,6 +183,7 @@ def search(
     most: int = 1,
     sometimes: bool = False,
     shrink_seconds: int = SHRINKING,
+    sweep: int | None = None,
 ) -> int:
     """Run them all. Return how many break something, or if sometimes is set how many situations never came up."""
     begun, runs, bad = time.monotonic(), 0, 0
@@ -174,7 +193,7 @@ def search(
     by_workload: dict[str, Counter[str]] = {}
     out.mkdir(parents=True, exist_ok=True)
     with ProcessPoolExecutor(jobs) as pool:
-        for schedule, result in attempts(pool, schedules, jobs, seconds):
+        for schedule, result in attempts(pool, schedules, jobs, seconds, sweep):
             runs += 1
             reached.update(result.reached.keys())
             totals = by_workload.setdefault(schedule.workload, Counter())
@@ -252,8 +271,14 @@ def main() -> int:
         command.add_argument("--shrink-seconds", type=int, default=SHRINKING, help="Set to zero to keep originals only")
         if name == "explore":
             command.add_argument("--family", choices=FAMILIES)
+            command.add_argument(
+                "--sweep",
+                type=int,
+                metavar="MS",
+                help="For programs, withdraw inputs within MS of each observed seal and wakeup",
+            )
         command.add_argument("--start", type=int, default=1, help="The first seed")
-        command.add_argument("-n", "--count", type=int, help="Maximum schedules to run")
+        command.add_argument("-n", "--count", type=int, help="Maximum schedules to run before sweep expansion")
         command.add_argument("--healthy", action="store_true", help="Leave out every fault")
         command.add_argument("--sometimes", action="store_true", help="Fail if a situation never came up")
     for name in ("replay", "shrink"):
@@ -262,6 +287,9 @@ def main() -> int:
         command.add_argument("--property")
         command.add_argument("--journal", type=Path)
     opts = parser.parse_args()
+    sweep = getattr(opts, "sweep", None)
+    if sweep is not None and (opts.family != "programs" or sweep < 0):
+        parser.error("--sweep requires --family programs and a nonnegative radius")
     if opts.command in ("faults", "switches", "pairs", "explore", "random"):
         if opts.command == "faults":
             schedules = chain(enumerate_moods(), enumerate_faults())
@@ -283,7 +311,8 @@ def main() -> int:
         if opts.healthy:
             schedules = map(healthy_control, schedules)
         return int(
-            search(schedules, opts.jobs, opts.out, opts.seconds, opts.most, opts.sometimes, opts.shrink_seconds) > 0
+            search(schedules, opts.jobs, opts.out, opts.seconds, opts.most, opts.sometimes, opts.shrink_seconds, sweep)
+            > 0
         )
     schedule = Schedule.load(opts.file.read_text())
     if opts.command == "shrink":

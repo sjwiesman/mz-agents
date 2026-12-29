@@ -18,6 +18,7 @@ always
   connected      a process that reads keeps its connection, however slow that is
   admitted       a worker gets a slot exactly if its build is deployed, its digest fits and there is room
   waits          a request that waits names what it lacks, and passes only once that is there
+  program        each generated execution follows its live path and its validated freezes and holds
   needs          whoever needs a missing row waits, lets go of nothing, freezes nothing and names it
   explained      the balances, grants and refusals follow from the proposals that the runtime accepted
   published      each commit has exactly the keys, amounts and operations of the ledger at its epoch
@@ -52,7 +53,7 @@ from mz_workflows_runtime.inputs import ANSWERED, Completion, Greeting, Lost, Se
 from mz_workflows_runtime.registry import load
 from mz_workflows_runtime.replay import Fingerprint
 
-from . import checks, copies, needs, supplies
+from . import checks, copies, needs, programs, supplies
 from .builds import Builds, Refusal
 from .clock import START, Jitter, direct, execute, now, sleep
 from .line import PROBES, Line
@@ -153,6 +154,8 @@ class Result:
     # How often each kind of event happened at each worker. Every one is a place for a fault.
     events: list[dict[str, int]] = field(default_factory=list)
     points: list[tuple[int, str, int]] = field(default_factory=list)
+    # Observed logical times and input keys for systematic timing sweeps.
+    boundaries: set[tuple[int, str]] = field(default_factory=set)
     fingerprint: str = ""
     # How far each changed message got, by the name of the change.
     changes: Counter[tuple[str, str]] = field(default_factory=Counter)
@@ -217,6 +220,7 @@ class World:
         self.publication = Publication(self)
         self.proposals = Proposals(self)
         self.frozen = needs.Watch(self)
+        self.programs = programs.Watch(self)
         self.builds = Builds(self)
 
     def reach(self, what: str):
@@ -311,6 +315,8 @@ class World:
             if self.proposals.bound(row) if kind == "bindings" else self.proposals.changed((workflow, key), epoch):
                 continue
             codes, value = self.builds.codes[active], json.loads(encoded)
+            if kind == "live" and workflow == "compose":
+                self.programs.judge(key, epoch, value, tables)
             if kind == "live" and workflow == "need":
                 needs.judge(self, key, epoch, value, tables)
             if kind == "live" and workflow == "wake":
@@ -581,17 +587,20 @@ class World:
 
         @asynccontextmanager
         async def followed(program: str, *args):
-            async with direct(program + PROBES + PROPOSALS + needs.PROBE, *args) as db:
+            generated = self.schedule.workload == "programs"
+            watch = self.programs if generated else self.frozen
+            probes = PROBES + PROPOSALS + needs.PROBE + (programs.PROBE if generated else "")
+            async with direct(program + probes, *args) as db:
                 await self.line.follow(db)
                 await self.proposals.follow(db)
-                await self.frozen.follow(db)
+                await watch.follow(db)
                 advance = db.advance
 
                 async def advanced(*args) -> int:
                     epoch = await advance(*args)
                     self.line.check(epoch)
                     self.proposals.check(epoch)
-                    self.frozen.check(epoch)
+                    watch.check(epoch)
                     return epoch
 
                 with patch.object(db, "advance", advanced):

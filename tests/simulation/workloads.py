@@ -71,6 +71,10 @@ def extend(app: App, provider: Provider, build: int):
             from . import copies
 
             copies.register(app)
+        case "programs":
+            from . import programs
+
+            programs.register(app)
         case "needs":
             from . import needs
 
