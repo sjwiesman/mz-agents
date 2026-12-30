@@ -178,7 +178,6 @@ class Desk:
 
     def settle(self, name: str, success: int = 1, usage: int = -1):
         slot = self.running.pop(name)
-        assert not any(event[:2] == ("authorize", slot) for event in self.pulses), "a call settles after it is sent"
         self.pulse("done", slot, ())
         self.pulse("settlements", slot, ProviderReply(success, "null", usage))
 
@@ -222,8 +221,8 @@ class Desk:
                 self.rerun.append(name)
                 continue
             self.running[name] = row.key
-            self.pulse("authorize", row.key, f"{name}@{t}")
-            self.operations.setdefault(name, f"{name}@{t}")
+            slot, start = row.key
+            self.operations.setdefault(name, f"run-{slot}-{start}")
             ahead.append(name)
         return sorted(ahead)
 

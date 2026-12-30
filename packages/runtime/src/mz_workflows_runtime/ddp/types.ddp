@@ -328,8 +328,8 @@ struct AssignmentId = { slot: int, epoch: Epoch };
 -- nodes, then compare completed, standing and live in graph.
 --
 -- For a payment, follow the declaration in receipts through requested and
--- options in providers to offers in allocations. After assignment, delivery
--- checks the offer again at the source fence. Follow the result back through
+-- options in providers to offers in allocations. Delivery grants
+-- permission to the offer that is assigned. Follow the result back through
 -- external to the receipt that wakes the caller.
 --
 -- For a permanent booking, follow changes to the driver through guards
@@ -339,8 +339,8 @@ struct AssignmentId = { slot: int, epoch: Epoch };
 -- Finding an output in engine.py
 --
 --   TAILS
---   evaluate, service          start work on a slot
---   send, skip, transfer       tell a worker how to proceed with an offer
+--   evaluate                   start a run on a slot
+--   send, transfer             start an operation on a slot
 --   live, standing             usable answer and last completed answer
 --   bindings, releases         permanent decisions and review alternatives
 --   balances, history          limits, use and operation records

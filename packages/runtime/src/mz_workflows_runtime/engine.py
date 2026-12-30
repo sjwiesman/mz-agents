@@ -39,14 +39,13 @@ from mz_workflows_contracts.protocol.session import LEAVE, VERSION, ProtocolErro
 from mz_workflows_contracts.values import digest
 
 from .bridge import Cut, mirror_rows
-from .codec import Change, Update, checked
+from .codec import Change, Term, Update, checked
 from .inputs import (
     ANSWERED,
     DIED,
     NOTHING,
     SILENT,
     AssignmentId,
-    Authorize,
     Command,
     Evaluation,
     Greeting,
@@ -73,7 +72,6 @@ log = logging.getLogger(__name__)
 # this epoch.
 INPUTS = (
     "active",
-    "authorize",
     "bindings",
     "blocked_sources",
     "branch",
@@ -127,9 +125,7 @@ PROGRAM = source(*DEFINITIONS, *(f"program/{part}" for part in PARTS))
 # output must retain.
 TAILS = (
     "evaluate",
-    "service",
     "send",
-    "skip",
     "transfer",
     "overdue",
     "live",
@@ -200,11 +196,11 @@ type Effect = Claim | Send | Close | Fence | Publish | Settled
 
 @dataclass
 class Call:
-    """A provider call. frame is empty until the dataflow authorizes it."""
+    """A provider call."""
 
     id: AssignmentId
-    command: Command | None = None
-    frame: pb.Frame | None = None
+    command: Command
+    frame: pb.Frame
 
 
 @dataclass
@@ -238,7 +234,7 @@ class Worker:
         match self.exchange:
             case Stream() as stream:
                 return ":".join(stream.job.owner)
-            case Call(_, Command() as command):
+            case Call(_, command):
                 return f"{command.name} for {':'.join(command.owner)}"
             case _:
                 return ""
@@ -362,10 +358,6 @@ class Engine:
         # What was published when each token was last fenced.
         self.seen: dict[int, int] = {}
 
-    def name(self, purpose: str, *parts: int) -> str:
-        """An ID that no other session and no other purpose can have."""
-        return digest(purpose, [self.session, *parts])[:32]
-
     async def start(self):
         self.tails = {name: await self.db.tail(name) for name in TAILS}
 
@@ -444,7 +436,7 @@ class Engine:
                     await self.emit(Send(worker.peer, reply(stream.pin, values=answer)))
                 elif isinstance(answer, pb.Found):
                     await self.emit(Send(worker.peer, reply(stream.pin, found=answer)))
-            case Call(id, Command() as command, pb.Frame() as frame):
+            case Call(id, command, frame):
                 outcome = decode(data, "outcome", pin=frame).outcome
                 worker.exchange = None
                 result = settle(worker.deployed, command, outcome)
@@ -556,12 +548,9 @@ class Engine:
                 await stream.flush()
                 worker.exchange = None
                 await self.queue(Lost(stream.job.id, fate, reason, timed_out))
-            case Call(id, Command() as command):
+            case Call(id, command):
                 worker.exchange = None
                 await self.queue(Settlement(id, silence(command, reason), fate))
-            case _:
-                # Without permission nothing was sent. dispatch gives the job back once the dataflow has decided.
-                pass
 
     # Cuts
 
@@ -606,8 +595,7 @@ class Engine:
                 worker = self.slots[event.id.slot]
                 if worker.epoch != event.id.epoch or event.id.epoch >= epoch:
                     raise ProtocolError("wrong assignment pin")
-                if not isinstance(event, Authorize):
-                    worker.epoch = None
+                worker.epoch = None
             events.append(event)
             pending.extend(changes(event, ticket, epoch))
         await self.db.advance(pending, epoch)
@@ -663,7 +651,7 @@ class Engine:
                 await self.queue(idle)
 
     async def dispatch(self, stamp: int, delta: dict[str, list[Update]]):
-        for channel in ("send", "skip", "transfer", "evaluate", "service", "overdue"):
+        for channel in ("send", "transfer", "evaluate", "overdue"):
             for row in delta.pop(channel, ()):
                 if row.diff < 0:
                     continue
@@ -676,41 +664,34 @@ class Engine:
                     if worker.epoch == key.epoch and worker.exchange:
                         await self.expel(worker, "no answer in time", Cause.CAUSE_EXPIRED)
                     continue
-                if channel in ("evaluate", "service"):
-                    if key.epoch != stamp or worker.epoch is not None:
-                        raise ProtocolError("invalid assignment")
-                    await self.assign(worker, key, None if channel == "service" else row)
-                    continue
-                call = worker.exchange
-                if not isinstance(call, Call) or call.id != key or call.command:
-                    raise ProtocolError("delivery for inactive slot")
-                if channel == "send" and not worker.closed:
-                    command = Command(*checked(COMMAND, row.value))
-                    if reason := unable(worker.deployed, command):
-                        worker.exchange = None
-                        # The worker was not asked, so this says nothing about its process.
-                        await self.queue(Settlement(key, reason, SILENT, "unsent"))
-                        continue
-                    call.command, call.frame = command, request(worker.deployed, key, command)
-                    await self.emit(Send(worker.peer, call.frame.SerializeToString()))
+                if key.epoch != stamp or worker.epoch is not None:
+                    raise ProtocolError("invalid assignment")
+                worker.epoch = key.epoch
+                if channel == "transfer":
+                    # It needs no worker, only a fresh fence.
+                    await self.queue(Settlement(key, disposition="transferred"))
+                elif channel == "send":
+                    await self.call(worker, key, Command(*checked(COMMAND, row.value)))
                 else:
-                    # Nothing leaves for a skip, a transfer or a worker that is gone. All need a fresh fence.
-                    worker.exchange = None
-                    disposition = {"skip": "skipped", "transfer": "transferred"}.get(channel, "unsent")
-                    await self.queue(Settlement(key, disposition=disposition))
+                    await self.evaluate(worker, key, row.value)
 
-    async def assign(self, worker: Worker, id: AssignmentId, row: Update | None):
-        worker.epoch = id.epoch
+    async def call(self, worker: Worker, id: AssignmentId, command: Command):
         if worker.closed:
-            # The dataflow did not know yet. The job goes back as it came.
-            gone = "the worker left before it started"
-            await self.queue(Settlement(id) if row is None else Lost(id, None, gone))
+            # The dataflow did not know yet. Nothing was sent, so the job goes back as it came.
+            await self.queue(Settlement(id))
+        elif reason := unable(worker.deployed, command):
+            # The worker was not asked, so this says nothing about its process.
+            await self.queue(Settlement(id, reason, SILENT, "unsent"))
+        else:
+            worker.exchange = Call(id, command, request(worker.deployed, id, command))
+            await self.emit(Send(worker.peer, worker.exchange.frame.SerializeToString()))
+
+    async def evaluate(self, worker: Worker, id: AssignmentId, job: Term):
+        if worker.closed:
+            await self.queue(Lost(id, None, "the worker left before it started"))
             return
-        if row is None:
-            worker.exchange = Call(id)
-            await self.queue(Authorize(id, self.name("operation", *id)))
-            return
-        owner, (fn, args) = checked(EVALUATION, row.value)
-        stream = Stream(self.db, worker.deployed, Evaluation(id, owner, fn, args), self.name("proposal", *id))
-        worker.exchange = stream
+        owner, (fn, args) = checked(EVALUATION, job)
+        # No other session and no other purpose can have this ID.
+        proposal = digest("proposal", [self.session, *id])[:32]
+        worker.exchange = stream = Stream(self.db, worker.deployed, Evaluation(id, owner, fn, args), proposal)
         await self.emit(Send(worker.peer, stream.pin.SerializeToString()))

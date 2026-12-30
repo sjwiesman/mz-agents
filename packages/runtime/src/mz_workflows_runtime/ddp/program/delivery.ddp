@@ -6,46 +6,39 @@
 -- a previous operation. An offer combines the proposed operation with its
 -- owner, target and prior state.
 --
--- Assigning the offer reserves a worker connection, or slot. Before it
--- can send the payment the runtime waits for Materialize to finish reporting
--- changes through a fresh timestamp. This wait is the source fence. At that
--- cut, with all the changes included, DDIR can grant permission to send.
--- Recording the definitive outcome when the worker returns is settlement.
+-- Assigning the offer reserves a worker connection, or slot, and grants
+-- permission to send at the same cut. The offer that wins the slot is the
+-- current one, so there is nothing more to check. Whoever cancels the order
+-- later than that is too late. The payment goes out, and is undone if it can
+-- be. Recording the definitive outcome when the worker returns is settlement.
 --
--- At 7 slot 2 gets a payment for A17. At 9 a fresh source fence covers the
--- request to send. At 12 the slot returns. Keep those three times separate.
+-- At 7 slot 2 gets the payment for A17, with permission to send it. At 12
+-- the slot returns. Keep the two times separate.
 
--- 1. Remember exactly what the slot was offered.
+-- 1. What did the slot get permission for?
 --
---   reserved    (2, 7) -> (payment, offer for $12)
---   checking    same key and value while a check is outstanding
---   authorize   (2, 7) -> new operation ID
+--   granted     (2, 7) -> (operation, (payment, offer for $12))
 --
--- A return or a check consumes the outstanding request. Only assignments
--- from the current cut enter the next checking state as fresh reservations.
+-- The operation ID is made of the deployment prefix, the slot and the start,
+-- as in run-2-7. No other assignment has this pair. An ID of a local
+-- allocation has a digit after the prefix.
 struct Reservation = { resource: Text, offer: Offer };
-var checking : (AssignmentId, Reservation);
 let reserved = starting_calls | join(offers, (k : Applicant, (id, offer)) -> (id, (k.resource, offer)));
-input authorize : (AssignmentId, Text);
+let granted = nonce | join(reserved | map((id, v) -> ((), (id, v))),
+    (_, ((prefix, _), (id : AssignmentId, v))) ->
+        let name = (id.slot enlist, id.epoch enlist) append map (n ->
+            let scales = [1000000000000000000, 100000000000000000, 10000000000000000, 1000000000000000, 100000000000000,
+                10000000000000, 1000000000000, 100000000000, 10000000000, 1000000000, 100000000, 10000000, 1000000,
+                100000, 10000, 1000, 100, 10, 1] in
+            ("-", (n, scales) cap_list map ((n, d) -> ((n, d) ge, (((n, d) div, 10) rem, 48) add)) filter) append) in
+        (id, ((prefix, name) fold ((text, part) -> (text, part) append), v)));
 
--- unchecked carries only earlier reservations still waiting for a check.
--- An already checked offer never returns for a second authorization.
-let unchecked = checking(id, v) * !authorize(id, _) * !done(id, _) |- (id, v);
-set checking = unchecked + reserved;
-
--- 2. Compare the entire offer at 9.
+-- 2. Which permissions are still out?
 --
--- A change from $12 to $15 removes matching even though the resource key
--- stays the same. A new owner or prior receipt also changes the match.
+--   open_orders earlier grants whose workers have yet to return
 --
---   granted     (2, 7) -> (operation, original reservation)
---   open_orders earlier authorizations whose workers have yet to return
---
--- After grant the provider may have acted. Retain the exact authorized
+-- After the grant the provider may have acted. Retain the exact authorized
 -- terms until completion, even if demand changes a second time.
-let current_offers = offers | map((k : Applicant, offer) -> (k.resource, offer));
-let matching = checking(id, (r, expected)) * current_offers(r, expected) |- (id, (r, expected));
-let granted = authorize(id, op) * matching(id, v) |- (id, (op, v));
 var authorized : (AssignmentId, (Text, Reservation));
 let open_orders = authorized(id, v) * !done(id, _) |- (id, v);
 set authorized = open_orders + granted;
@@ -70,7 +63,7 @@ let copies = transfers_due | filter((_, (_, _, a : Offer)) -> (a.request.kind, (
 -- A send without an estimate has limit -1. One command per assignment depends
 -- on a single bound. Python requires all estimates of a call to be equal.
 let sends = granted | filter((_, (_, v : Reservation)) -> (v.offer.request.kind, () inject Promote) ne);
-let bounds = later(Running(id), rule) |- (id, rule) | filter((_, rule : Rule) -> (rule.rate, "@usage") eq)
+let bounds = call_endings(Running(id), rule) |- (id, rule) | filter((_, rule : Rule) -> (rule.rate, "@usage") eq)
     | map((id, rule : Rule) -> (id, rule.units)) | distinct;
 
 --   unbounded   assignment -> (authorized operation and terms, -1)
@@ -183,7 +176,7 @@ output history = completed_orders + local_log | map((r, (record : Record, old, o
 -- Place in the program
 --   assignment  selects a resource and gives it a slot
 --   providers   supplies its current offer, including earlier applied state
---   dispatch    routes a send, skip or transfer after the fresh check
+--   dispatch    routes a send or a transfer
 --   receipts, ledger and samples consume the eventual settlement
 --   doubts      keeps the outcomes nobody knows and returns them once settled
 --   history     publishes external and local operations for the mirror

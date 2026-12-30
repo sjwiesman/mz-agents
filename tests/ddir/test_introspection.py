@@ -142,7 +142,7 @@ def test_service_queue_and_authorization(mz):
                 JOIN mw_introspection.authorizations u USING (session,slot,assigned_at)
                 JOIN mw_introspection.finishes f USING (session,slot,assigned_at)
                 JOIN mw.delivery_log d ON d.operation = u.operation
-                WHERE a.assigned_at < u.checked_at AND u.checked_at < f.ended_at
+                WHERE a.assigned_at = u.checked_at AND u.checked_at < f.ended_at
                   AND f.outcome = 'result' AND d.settled_at = f.ended_at
             """).fetchone() == (2, 2)
             assert db.execute("SELECT count(*) FROM mw_introspection.service_queue").fetchone() == (0,)
