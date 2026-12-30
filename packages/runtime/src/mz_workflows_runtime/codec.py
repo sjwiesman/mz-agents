@@ -15,12 +15,16 @@ class Items(tuple):
     """A list of terms with one shape. A plain tuple is a fixed set of fields."""
 
 
+# Most of what an engine sends is text, one number for each byte.
+BYTES = [str(byte) for byte in range(256)]
+
+
 def term(value: Term) -> str:
     match value:
         case int() if type(value) is int and -(2**63) <= value < 2**63:
             return str(value)
         case str():
-            return "list(" + ",".join(map(str, value.encode())) + ")"
+            return "list(" + ",".join([BYTES[byte] for byte in value.encode()]) + ")"
         case Items():
             return "list(" + ",".join(map(term, value)) + ")"
         case tuple():
