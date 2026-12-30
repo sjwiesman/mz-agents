@@ -127,9 +127,13 @@ class Schedule:
     progress_ms: int = 0
     fence_ms: int = 0
     publish_ms: int = 0
+    # Workers answer within the millisecond. Only the fence query takes a tick.
+    fast: bool = False
 
     def dump(self) -> str:
         raw = asdict(self)
+        if not self.fast:
+            del raw["fast"]
         # An unused field would give an old schedule another digest, and so another issue.
         for fault in raw["faults"]:
             if not fault["field"]:

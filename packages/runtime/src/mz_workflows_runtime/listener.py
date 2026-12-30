@@ -57,8 +57,10 @@ class Drain:
         self.waiting: dict[int, asyncio.Future[None]] = {}
 
     async def witnesses(self, source: str):
-        rows = await self.server.peek("witnesses", self.server.epoch, source)
-        return {v[0]: (v[1], v[2]) for r in rows if isinstance(v := r.value, tuple)}
+        # Capture one epoch across the buckets of this diagnostic index.
+        epoch = self.server.epoch
+        groups = await asyncio.gather(*(self.server.peek("witnesses", epoch, (source, b)) for b in range(256)))
+        return {v[0]: (v[1], v[2]) for rows in groups for r in rows if isinstance(v := r.value, tuple)}
 
     async def wait(self):
         token = next(self.tokens)

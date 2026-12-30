@@ -42,7 +42,15 @@ type Demand = dict[str, int]
 type Question = tuple[str, str]
 
 PROBES = """
-output line_owners = owners;
+-- Include the assignment so equal (ticket, owner) pairs in adjacent
+-- cuts remain separate in the tail, independently of the engine clock.
+output line_owners = closing(id, (t, _, _, _)) * owners(t, o) |- (t, (id, o));
+-- Every accepted write has one version, every complete proposal one
+-- bid. Include even the writes pruned from the graph at this cut.
+output line_undated = (touched(n, _) * !fresh_versions(n, _) |- (n, ()));
+output line_unbid = whole(t, _) * !new_bids(t, _) |- (t, ());
+output line_dates = fresh_versions | map((n, e) -> (e, n));
+output line_bids = new_bids | map((t, b : Bid) -> (b.at, t));
 """
 SEATS = 2
 
@@ -134,6 +142,8 @@ class Proposals:
     def __init__(self, world: "World"):
         self.world = world
         self.tail: Tail
+        self.stamps: dict[str, Tail]
+        self.previous: dict[int, tuple[int, Owner]] = {}
         # What each job has said so far, and the jobs that have ended.
         self.staged: dict[Id, Proposal] = {}
         self.ended: dict[Id, Proposal] = {}
@@ -152,6 +162,7 @@ class Proposals:
 
     async def follow(self, db: Server):
         self.tail = await db.tail("line_owners")
+        self.stamps = {name: await db.tail("line_" + name) for name in ("undated", "unbid", "dates", "bids")}
 
     # From the socket to the dataflow
 
@@ -189,16 +200,25 @@ class Proposals:
     def close(self, epoch: int, replies: list):
         for ticket, event in enumerate(replies, 1):
             if isinstance(event, Completion):
-                self.tickets[epoch, ticket] = self.ended.pop((event.id.slot, event.id.epoch))
+                proposal = self.ended.pop((event.id.slot, event.id.epoch))
+                self.tickets[epoch, ticket] = proposal
+                if self.previous.get(ticket) == (epoch - 1, proposal.owner):
+                    kind = "decision" if proposal.final else "evaluation"
+                    self.world.reach(f"adjacent {kind} replies reused a ticket and owner")
+                self.previous[ticket] = epoch, proposal.owner
 
     def check(self, epoch: int):
         """See which replies were still current when the dataflow took them."""
+        for name, tail in self.stamps.items():
+            for stamp in tail.drain(epoch):
+                if stamp.diff > 0 and (name in ("undated", "unbid") or stamp.key != stamp.time or stamp.diff != 1):
+                    self.world.result.broke("reply time", f"{name} at {stamp.time} has {stamp}")
         for row in self.tail.drain(epoch):
             if row.diff <= 0:
                 continue
             assert isinstance(row.key, int)
             proposal = self.tickets.pop((row.time, row.key))
-            if proposal.owner != row.value:
+            if (proposal.id, proposal.owner) != row.value:
                 self.world.result.broke("explained", f"{proposal.owner} answered for {row.value}")
             earlier = self.accepted[proposal.owner]
             if proposal.changes:

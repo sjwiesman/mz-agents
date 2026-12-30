@@ -49,8 +49,22 @@ set revisions = latest;
 -- has to decide whether the survivor can claim those booking keys.
 -- Ordinary calls lack these permanent checks. Their evidence can replace an
 -- older graph even when graph.ddp immediately marks the answer stale.
-let stale_replies = checks(k, (t, pin)) * latest(k, stamp) * @lt(pin, stamp)
-    |- (t, ()) | distinct;
+-- All tickets for a function can check the same code and readiness.
+-- Keep a single durable revision and copy these small sets of stamps
+-- for the join. Every other guard has just bucket zero.
+func guard_matches<I> {
+    input readers : (Guard, I);
+    input stamps : (Guard, Epoch);
+    let probes = readers | map((g, who) ->
+        let shared = g match (Readiness (_ -> 1), RowRevision ((s, _) -> (s, "@code") eq)) in
+        ((g, (shared, (who hash, 255) and, 0) select), who));
+    let index = stamps | flatmap((g, e) ->
+        let shared = g match (Readiness (_ -> 1), RowRevision ((s, _) -> (s, "@code") eq)) in
+        ((g, e), (0, (shared, 256, 1) select) range) cap_list map (((g, e), b) -> ((g, b), e)));
+    output hits = probes | join(index, (_, (who, e)) -> (who, e));
+}
+let revisions_read = call guard_matches { readers = checks, stamps = latest };
+let stale_replies = revisions_read::hits((t, pin), stamp) * @lt(pin, stamp) |- (t, ()) | distinct;
 let owners = replies(t, owner) * !stale_replies(t, _) |- (t, owner);
 
 -- Place in the program

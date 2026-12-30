@@ -156,7 +156,7 @@ let absent_rows = current_reads | map((n, read : Read) -> ((n, read.position), (
 let unmet = absent_rows(((o, q), p), row) * needs_row(((o, q), p), _) * actionable((o, q), _) * ?eligible(o, _)
     |- (row, (o, q));
 let decided_now = bindings_now | filter((_, d : Decision) -> (d.status, () inject Pending) ne)
-    | map(((fn, k), _) -> (fn, k)) | join(names, (_, (k, name)) -> ((name, k), ()));
+    | map(((fn, k), _) -> ((fn, (k hash, 255) and), k)) | join(output_index::copies, (_, (k, name)) -> ((name, k), ()));
 let still_missing = unmet - (unmet(row, n) * decided_now(row, _) |- (row, n));
 output missing_rows = still_missing | map((row, n) -> (n, row)) | join(recorded, (n, (row, since)) -> (n, (row, since)))
     | map(((o : Owner, q : Question), ((source, key), since)) ->

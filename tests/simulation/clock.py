@@ -47,11 +47,14 @@ class Jitter:
     Seed 0 has the smallest delay everywhere.
     """
 
-    def __init__(self, seed: int):
+    def __init__(self, seed: int, fast: bool = False):
+        self.fast = fast
         self.seed = seed
         self.counts: dict[str, int] = {}
 
     def ms(self, label: str, low: int, high: int) -> int:
+        if self.fast:
+            return int(label == "query")
         n = self.counts[label] = self.counts.get(label, 0) + 1
         if not self.seed:
             return low

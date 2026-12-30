@@ -20,7 +20,9 @@
 -- old value has weight -1 and the new one +1. Keep the payload through lift
 -- and distinct. Projecting to West first would add the two weights to zero.
 input tracked : (Text, ());
-let watched_rows = source_rows((s, k), v) * tracked(s, _) |- ((s, k), v);
+let tracked_index = call replicate { small = tracked };
+let watched_rows = source_rows | map(((s, k), v) -> ((s, (k hash, 255) and), (k, v)))
+    | join(tracked_index::copies, ((s, _), ((k, v), _)) -> ((s, k), v));
 let changes = watched_rows | lift;
 
 -- A copy delayed until 9 cancels each signed change from then on. At 8 each
@@ -62,7 +64,8 @@ let final_reads = wire_final_reads;
 -- the missing bit so we can check that absence again below.
 -- dependencies ignores it. An insertion can invalidate absence just as
 -- a deletion can invalidate a value.
-let dependencies = final_reads(t, ((s, k), _)) * tracked(s, _) |- (t, (s, k)) | distinct;
+let dependencies = final_reads | map((t, ((s, k), _)) -> ((s, (t hash, 255) and), (t, k)))
+    | join(tracked_index::copies, ((s, _), ((t, k), _)) -> (t, (s, k))) | distinct;
 
 -- Reverse the index so one edit meets every interested ticket.
 --
@@ -86,8 +89,10 @@ let checks = (pinned | map((key, v) -> (key inject RowRevision, v)))
 --
 --   by_name    quotes -> quote
 --   example    missing (quotes,A17) becomes the key (quote,A17)
-let by_name = names | map((fn, s) -> (s, fn));
-let negatives = final_reads(t, ((s, k), 1)) * by_name(s, fn) |- (t, (fn, k)) | distinct;
+let by_name = call replicate { small = names | map((fn, s) -> (s, fn)) };
+let negatives = final_reads(t, ((s, k), 1)) |- (t, (s, k))
+    | map((t, (s, k)) -> ((s, (t hash, 255) and), (t, k)))
+    | join(by_name::copies, (_, ((t, k), fn)) -> (t, (fn, k))) | distinct;
 
 -- Place in the program
 --   inputs       rows, blocked_sources and workflow output names

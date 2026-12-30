@@ -9,6 +9,8 @@ from collections import defaultdict
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
+from mz_workflows_contracts.values import digest
+
 from .clock import START
 
 if TYPE_CHECKING:
@@ -40,6 +42,14 @@ class Publication:
                     elif kind != "releases":
                         rows.setdefault((kind, *row.key), None)
             history = [(row.key, *row.value) for row in delta.get("history", ()) if row.diff > 0]
+            for resource, operation, _, kind, *_, start in history:
+                prefix = digest("nonce", self.world.engine.session)[:32]
+                if not operation.startswith(prefix):
+                    self.world.result.broke("operation identity", "an operation lost its session")
+                # A local grant has no worker pin. Promotion keeps the
+                # original acquisition even when its hold starts earlier.
+                if start == stamp and kind != "promote" and operation != prefix + f"{stamp:019d}"[::-1] + resource:
+                    self.world.result.broke("operation identity", f"{resource} has the wrong local ID at {stamp}")
             if rows or history:
                 self.owed[stamp] = rows, history
             yield stamp, delta

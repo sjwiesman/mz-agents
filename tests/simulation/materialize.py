@@ -77,7 +77,10 @@ class Materialize:
             if diff := view[event] - self.seen[event]:
                 self.changes.append((stamp, diff, event))
         self.seen = view
-        self.woken.set()
+        # An empty publication need not advance the subscription between
+        # two fences. This permits two replies just one millisecond apart.
+        if self.changes or not self.schedule.fast:
+            self.woken.set()
         for watch in self.watchers:
             watch()
 

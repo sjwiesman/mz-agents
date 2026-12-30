@@ -24,8 +24,9 @@
 -- allocation has a digit after the prefix.
 struct Reservation = { resource: Text, offer: Offer };
 let reserved = starting_calls | join(offers, (k : Applicant, (id, offer)) -> (id, (k.resource, offer)));
-let granted = nonce | join(reserved | map((id, v) -> ((), (id, v))),
-    (_, ((prefix, _), (id : AssignmentId, v))) ->
+let prefixes = call replicate { small = nonce };
+let granted = reserved | map((id, v) -> (((), (id hash, 255) and), (id, v)))
+    | join(prefixes::copies, (_, ((id : AssignmentId, v), (prefix, _))) ->
         let name = (id.slot enlist, id.epoch enlist) append map (n ->
             let scales = [1000000000000000000, 100000000000000000, 10000000000000000, 1000000000000000, 100000000000000,
                 10000000000000, 1000000000000, 100000000000, 10000000000, 1000000000, 100000000, 10000000, 1000000,
@@ -98,9 +99,8 @@ let answering = returned_answers | filter((_, (_, _, a : Offer, _)) ->
 --
 -- A call with nothing to show for itself is a failure for the balances and
 -- has no other effect. failures.ddp offers it again.
-let settled_calls = answering | map((id, (_, _, _, v : ProviderReply)) ->
-        ((), (id, (((v.success, 0) eq, (v.success, 3) eq) any, "failed", "done") select, v.usage)))
-    | join(reply_time, (_, ((id, event, usage), t)) -> (id, (event, usage, t)));
+let settled_calls = answering | join(return_times, (id, ((_, _, _, v : ProviderReply), t)) ->
+    (id, ((((v.success, 0) eq, (v.success, 3) eq) any, "failed", "done") select, v.usage, t)));
 let delivered = answering | filter((_, (_, _, _, v : ProviderReply)) -> (v.success, 3) ne)
     | map((id, (op, r, a, v : ProviderReply)) ->
     let definitive = ((v.success, 1) eq, v.value inject Success, v.value inject Refusal) select in
@@ -117,11 +117,10 @@ let delivered = answering | filter((_, (_, _, _, v : ProviderReply)) -> (v.succe
 -- external drops the logging fields before updating the receipt index. It
 -- leaves out unknown outcomes. Once somebody settles one, settled_doubts brings
 -- the same operation back with its answer.
-let returned_orders = delivered + copies | map((id, v) -> ((), (id, v)))
-    | join(reply_time, (_, ((id, v), now)) -> (id, (v, now)));
-let explained_orders = settled_doubts | map((id, v) -> ((), (id, v)))
-    | join(clear_time, (_, ((id, v), now)) -> (id, (v, now)));
-let completed_orders = returned_orders + explained_orders
+let returned_orders = delivered + copies | join(return_times);
+let explained_orders = settled_doubts | join(clear_time);
+let dated_orders = returned_orders + explained_orders;
+let completed_orders = dated_orders
     | map(((_, start), ((op, r, a : Offer, outcome, operation), now)) ->
         let begin = ((a.request.kind, () inject Maintain) eq, (a.since, 0) eq) all in
         let expires = ((a.request.kind, () inject Observe) eq, (a.request.delay, 0) gt,
@@ -148,8 +147,8 @@ input reports as counts_in : (AssignmentId, int);
 let returned_counts = counts_in(id, n) * authorized(id, (_, (r, offer))) * done(id, _)
     |- (id, (r, offer, n));
 let reports = returned_counts | filter((_, (_, a : Offer, _)) -> (a.request.kind, () inject Sample) eq)
-    | map((id, (r, a : Offer, n)) -> ((), (id, r, (a.request.key, a.request.target), n, a.request.delay)))
-    | join(reply_time, (_, ((id, r, k, n, ttl), t)) -> (id, (r, k, n, (t, ttl) add)));
+    | join(return_times, (id, ((r, a : Offer, n), t)) ->
+        (id, (r, (a.request.key, a.request.target), n, (t, a.request.delay) add)));
 
 -- 6. What will a reader of history see?
 --
@@ -162,8 +161,8 @@ struct History = {
     operation: Text, owner: Owner, kind: Text, name: Text, key: Text,
     target: Text, old: Text, answer: Text, status: Text, start: Millis
 };
-let local_log = results_local | map((r, (record : Record, old)) -> ((), (r, record, old, record.operation)))
-    | join(selection_time, (_, ((r, record, old, op), t)) -> (r, (record, old, op, t)));
+let local_log = results_local | map((r, (record : Record, old)) -> ((r hash, 255) and, (r, record, old, record.operation)))
+    | join(selection_time::times, (_, ((r, record, old, op), t)) -> (r, (record, old, op, t)));
 output history = completed_orders + local_log | map((r, (record : Record, old, operation, start)) ->
     let kind = record.request.kind match (Observe (_ -> "observe"), Maintain (_ -> "maintain"),
         Commit (_ -> "commit"), Promote (_ -> "promote"), Undo (_ -> "maintain"), Sample (_ -> "sample"),

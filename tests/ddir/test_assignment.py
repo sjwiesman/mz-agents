@@ -267,7 +267,8 @@ def test_oldest_first(crowded):
                         slots.remove(slot)
                         changes.append(("slots", Update(slot, homes[slot], -1)))
                 for _ in range(rng.choice([0, 0, 0, 1, 6])):
-                    connected += 1
+                    # Connection counters can outlive any one pool of workers.
+                    connected += (1 << 32) + 1 if connected == 10 else 1
                     slots.add(connected)
                     homes[connected] = rng.randint(1, 3) if rng.random() < 0.7 else 100 + connected
                     changes.append(("slots", Update(connected, homes[connected])))
@@ -288,13 +289,16 @@ def test_oldest_first(crowded):
                 started: list[Any] = sorted((u.key, u.value) for u in assignments.drain(epoch) if u.diff > 0)
                 log.append(started)
                 lines = [
-                    sorted((since, key in alone) for key, since in waiting.items() if (key in alone) == lone)
+                    sorted(
+                        (since, lone, key if lone else "") for key, since in waiting.items() if (key in alone) == lone
+                    )
                     for lone in (True, False)
                 ]
                 pairs = places(slots, {slot: key in alone for slot, (_, key) in held.items()}, homes, *lines)
-                assert [(id, (waiting[owner[1]], owner[1] in alone)) for id, (owner, _) in started] == [
-                    ((slot, epoch), turn) for slot, turn in sorted(pairs)
-                ]
+                assert [
+                    (id, (waiting[owner[1]], owner[1] in alone, owner[1] if owner[1] in alone else ""))
+                    for id, (owner, _) in started
+                ] == [((slot, epoch), turn) for slot, turn in sorted(pairs)]
                 for (slot, _), ((_, key), _) in started:
                     del waiting[key]
                     held[slot] = (epoch, key)
@@ -307,7 +311,7 @@ def test_oldest_first(crowded):
                 # Every level of the index has to tell some of the arrivals apart.
                 epoch += rng.choice([1, 1, 2, 300, 70_000, 20_000_000, 5_000_000_000])
                 changes = []
-        assert connected > 20 and sum(map(len, log)) > 100
+        assert len(homes) > 20 and sum(map(len, log)) > 100
         assert not solitary or min(reached["alone"], reached["waits"]) > 5
         return log
 
