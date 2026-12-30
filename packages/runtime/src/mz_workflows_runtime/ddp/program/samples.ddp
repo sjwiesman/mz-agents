@@ -34,10 +34,11 @@ let provider_slots = busy(id, Service(resource)) |- (id, resource);
 -- a different target cannot retire this purchase. An unknown outcome is no
 -- reply. The purchase keeps its debit until somebody settles it.
 var acquisitions : ((Text, Json), SampleRequest);
-let returned = external | filter((_, record : Record) -> (record.request.kind, () inject Commit) eq)
-    | map((r, record : Record) -> ((r, record.request.target), ()));
-let applied_stock = acquisitions | join(returned, (key, (v, _)) -> (key, v));
-let unfinished_stock = acquisitions - applied_stock;
+let settled_commits = settled_orders | filter((_, ((_, _, a : Offer, outcome, _), _)) -> ((a.request.kind, () inject Commit) eq,
+        outcome match (Success (_ -> 1), Refusal (_ -> 1), Unfit (_ -> 1), Unknown (_ -> 0))) all)
+    | map((_, ((_, r, a : Offer, _, _), now)) -> ((r, a.request.target), now));
+let applied_stock = acquisitions | join(settled_commits);
+let unfinished_stock = acquisitions - (applied_stock | map((key, (v, _)) -> (key, v)));
 
 -- busy_resources forgets the slot after identifying a service. A count
 -- returning alongside a commit still sees that commit in busy.
@@ -58,8 +59,7 @@ let in_flight = acquisitions | map(((r, _), (k, _, _, _, _)) -> (r, k))
 --
 -- The time that matters is settlement, even if the purchase began long ago.
 var unsettled : (Partition, (int, int, Text, Text, int));
-let newly_due = applied_stock | map((_, v) -> ((), v))
-    | join(settle_time, (_, ((k, n, name, args, ttl), e)) -> (k, (n, e, name, args, ttl)));
+let newly_due = applied_stock | map((_, ((k, n, name, args, ttl), now)) -> (k, (n, now, name, args, ttl)));
 let awaiting = unsettled + newly_due;
 
 -- 3. Does the measurement cover every debit?

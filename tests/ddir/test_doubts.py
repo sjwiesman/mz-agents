@@ -44,7 +44,7 @@ def test_an_unknown_outcome_counts_until_it_is_settled(commit, happened):
         desk.ask("Y", carrier(), commit=True)
         assert await desk.cut() == []
         assert await desk.cut() == []
-        assert await desk.answer("Y") == (REFUSED, "short: booked/L is 1 over")
+        assert await desk.answer("Y") == (REFUSED, "a rule failed: booked/L is 1 over")
         assert (await desk.balance("booked/L"), await desk.balance("failed/L")) == (1, 0)
         assert await desk.balance("tokens/t") == 4
         # Nothing is sent again, however long it takes.

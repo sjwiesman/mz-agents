@@ -29,8 +29,8 @@ async def rejected(relay):
     async with server(PROBE, INPUTS) as db:
         await db.advance(
             [
-                *registration(relay.deployed, "test", 30),
-                ("workers", Update(1, (relay.deployed.fingerprint, 1))),
+                *registration(relay.deployed, 30),
+                ("workers", Update(1, (relay.deployed.fingerprint, 1, "run"))),
                 ("rows", Update((driver.name, job.owner[1]), job.args)),
             ]
         )
@@ -302,8 +302,8 @@ def test_a_pause_needs_an_unknown_outcome(outcome):
         async with server(PROBE, INPUTS) as db:
             await db.advance(
                 [
-                    *registration(relay.deployed, "test", 30),
-                    ("workers", Update(1, (relay.deployed.fingerprint, 1))),
+                    *registration(relay.deployed, 30),
+                    ("workers", Update(1, (relay.deployed.fingerprint, 1, "run"))),
                     ("rows", Update(("app.orders", "a"), '{"qty":1}')),
                 ]
             )
@@ -351,8 +351,8 @@ def test_a_missing_row_needs_a_last_read_that_found_nothing(fault):
         async with server(PROBE, INPUTS) as db:
             await db.advance(
                 [
-                    *registration(relay.deployed, "test", 30),
-                    ("workers", Update(1, (relay.deployed.fingerprint, 1))),
+                    *registration(relay.deployed, 30),
+                    ("workers", Update(1, (relay.deployed.fingerprint, 1, "run"))),
                     ("rows", Update(("app.orders", "a"), '{"qty":1}')),
                 ]
             )
@@ -397,8 +397,8 @@ def test_step_deadline_survives_staging():
             relay = Relay(app, job, db=db)
             await db.advance(
                 [
-                    *registration(relay.deployed, "test", 30),
-                    ("workers", Update(1, (relay.deployed.fingerprint, 1))),
+                    *registration(relay.deployed, 30),
+                    ("workers", Update(1, (relay.deployed.fingerprint, 1, "run"))),
                     ("rows", Update(("app.orders", "a"), job.args)),
                 ]
             )
@@ -423,7 +423,6 @@ def test_authorization_stream(withdraw):
             owner = ("quote", "A")
             await db.advance(
                 [
-                    ("nonce", Update((), ("run", ""))),
                     ("bindings", Update("orders", ("quote", "@quote"))),
                     ("rows", Update(driver, "4")),
                     *serving("quote"),

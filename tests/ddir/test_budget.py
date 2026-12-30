@@ -19,8 +19,8 @@ def test_the_benchmark_follows_the_engine():
             driver = Update(("app.rows", OWNER[1]), '{"count":5}')
             await db.advance(
                 [
-                    *registration(DEPLOYED, "test", 30),
-                    ("workers", Update(1, (DEPLOYED.fingerprint, 1))),
+                    *registration(DEPLOYED, 30),
+                    ("workers", Update(1, (DEPLOYED.fingerprint, 1, "run"))),
                     ("rows", driver),
                 ]
             )

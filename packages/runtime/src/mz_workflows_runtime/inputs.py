@@ -152,10 +152,13 @@ def source_change(
     return channel, Update((source, key), value, diff)
 
 
-def changes(event: Slot | Completion | Lost | Settlement, ticket: int, epoch: int):
+def worker(slot: Slot, prefix: str) -> Change:
+    """The ID of each operation that this worker carries out begins with the prefix."""
+    return "workers", Update(slot.number, (slot.build, slot.process, prefix), 1 if slot.open else -1)
+
+
+def changes(event: Completion | Lost | Settlement, ticket: int, epoch: int):
     match event:
-        case Slot(number, build, process, is_open):
-            yield "workers", Update(number, (build, process), 1 if is_open else -1)
         case Lost(key, fate, reason):
             yield from pulse("lost", key, (int(fate is not None), reason), epoch)
             if fate is not None:
