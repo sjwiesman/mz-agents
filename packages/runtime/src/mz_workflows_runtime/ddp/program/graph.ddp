@@ -38,19 +38,19 @@ let completed = completed_nodes | join(publishable, ((o, _), (v, _)) -> (o, v));
 -- Translate both completed and terminal answers into the source names
 -- used by readers.
 --
---   driver_names   quote -> A17
---   reactive       quote -> A17 if quote is a reactive workflow
+--   driver_names   (quote, bucket of A17) -> A17
+--   reactive       same key -> A17 if quote is a reactive workflow
 --   output_keys    (quotes,A17) -> (quote,A17)
 --   outputs        (quotes,A17) -> $12
 --
 -- The first use of names promises a key. The second supplies a value.
 -- A promise can precede its first value.
-let driver_names = present | map(((fn, k), _) -> (fn, k));
-let reactive = driver_names - (driver_names(fn, k) * final_names(fn, _) |- (fn, k));
+let driver_names = present | map(((fn, k), _) -> ((fn, (k hash, 255) and), k));
+let reactive = driver_names(key, k) * !final_index::copies(key, _) |- (key, k);
 let output_keys = reactive
-    | join(names, (fn, (k, name)) -> ((name, k), (fn, k)));
-let outputs = completed + terminal | map(((fn, k), v) -> (fn, (k, v)))
-    | join(names, (_, ((k, v), name)) -> ((name, k), v));
+    | join(output_index::copies, ((fn, _), (k, name)) -> ((name, k), (fn, k)));
+let outputs = completed + terminal | map(((fn, k), v) -> ((fn, (k hash, 255) and), (k, v)))
+    | join(output_index::copies, (_, ((k, v), name)) -> ((name, k), v));
 
 --   producers    (quotes,A17) -> root node of quote(A17)
 --   announced    keys promised by reactive drivers
@@ -68,6 +68,7 @@ let unfinished = announced - (announced(k, ()) * outputs(k, _) |- (k, ()));
 -- or unfinished key is unusable but still occupied. Otherwise a saved read
 -- of absence could pass just because there was no unique answer.
 let blocked_views = blocked_sources + (blocked_workflows | join(names, (_, (_, name)) -> (name, ())));
+let blocked_index_views = call replicate { small = blocked_views };
 let all_rows = unique_rows + outputs;
 let unusable = duplicates + unfinished;
 
@@ -77,24 +78,35 @@ let occupied_keys = (counts | map((k, _) -> (k, ()))) + announced + (outputs | m
 
 -- 2. Check individual reads before propagating anything.
 --
---   questions     (prices,West) -> (price node, site 0)
+--   questions     ((prices,West), 0) -> (price node, site 0)
 --   unavailable   (node, site) -> () for a blocked key or source
 --
+-- Every invocation reads its code. Split readers of a code row by
+-- node and copy just these few rows. An application row stays in one
+-- bucket, even when a table has millions of keys.
+func read_index<V> {
+    input rows : (RowKey, V);
+    output indexed = rows | flatmap(((s, k), v) ->
+        (((s, k), v), (0, ((s, "@code") eq, 256, 1) select) range) cap_list
+            map (((k, v), b) -> ((k, b), v)));
+}
+
 -- Preserve the position. A worker blocked on its second read might be able
 -- to run again if its first read changed and takes a different branch.
-let questions = current_reads(node, Read { position, source, key, .. })
-    |- ((source, key), (node, position));
-let unavailable = (questions(row, slot) * unusable(row, _) |- (slot, ()))
-    + (questions((source, _), slot) * blocked_views(source, _) |- (slot, ())) | distinct;
+let sites = current_reads | map((node, r : Read) ->
+    (((r.source, r.key), ((r.source, "@code") eq, (node hash, 255) and, 0) select), ((node, r.position), r.result)));
+let questions = sites | map((row, (slot, _)) -> (row, slot));
+let bad_index = call read_index { rows = unusable };
+let unavailable = (questions(row, slot) * bad_index::indexed(row, _) |- (slot, ()))
+    + (questions | map((((s, _), _), slot) -> ((s, (slot hash, 255) and), slot))
+        | join(blocked_index_views::copies, (_, (slot, _)) -> (slot, ()))) | distinct;
 
 -- A saved present value needs exactly the same bytes. A saved absence
 -- needs no occupied key. A previously blocked read has neither witness.
--- Subtract both successful cases from all read positions. West at $5 leaves
--- the helper's site 0 in mismatches.
-let same_value = current_reads(node, Read { position, source, key, result = Present(value) })
-    * all_rows((source, key), value) |- ((node, position), ());
-let same_absence = current_reads(node, Read { position, source, key, result = Missing() })
-    * !occupied_keys((source, key), _) |- ((node, position), ());
+let values_index = call read_index { rows = all_rows };
+let occupied_index = call read_index { rows = occupied_keys };
+let same_value = sites(row, (slot, Present(value))) * values_index::indexed(row, value) |- (slot, ());
+let same_absence = sites(row, (slot, Missing())) * !occupied_index::indexed(row, _) |- (slot, ());
 
 --   saved read      current row        same_value     same_absence
 --   $4              $5                     .               .
@@ -156,7 +168,8 @@ let different_child = call_slots - equal_child;
 -- which an invalid answer would have been used.
 let local = receipt_issues + mismatches + unavailable + different_child | distinct;
 let callers = by_child | map((child, (np, _)) -> (child, np));
-let consumers = questions(row, slot) * producers(row, producer) |- (producer, slot);
+let producer_index = call read_index { rows = producers };
+let consumers = questions(row, slot) * producer_index::indexed(row, producer) |- (producer, slot);
 
 -- A timer becomes a reason to run at its deadline, including equality.
 -- Replacing the node early retracts its future wake. A gap marks work the
@@ -216,7 +229,9 @@ let stale_outputs = producers | map((k, n) -> (n, k)) | join(invalid_calls, (_, 
 -- still be compared inside the graph.
 let blocked_keys = unusable + stale_outputs | distinct;
 struct RowAnswer = { blocked: int, value: Text };
-let readable = all_rows((s, k), v) * !blocked_keys((s, k), _) * !blocked_views(s, _) |- ((s, k), (0, v));
+let unblocked = all_rows(k, v) * !blocked_keys(k, _) |- (k, v)
+    | map(((s, k), v) -> ((s, (k hash, 255) and), (k, v)));
+let readable = unblocked((s, b), (k, v)) * !blocked_index_views::copies((s, b), _) |- ((s, k), (0, v));
 output rows = readable + (blocked_keys | map((k, _) -> (k, RowAnswer { blocked = 1, value = "" })));
 output blocked = blocked_views | distinct;
 

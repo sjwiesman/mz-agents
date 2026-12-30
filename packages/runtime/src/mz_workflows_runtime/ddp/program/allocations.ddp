@@ -154,10 +154,12 @@ let refused_owners = refused_records | map((r, record : Record) -> (Applicant { 
 let in_line = (allocation_rules | map((k, _) -> (k, ()))) + (allocation_since(k, _) * ?refused_owners(k, _) |- (k, ())) | distinct;
 let new_allocations = in_line - (in_line(r, ()) * allocation_since(r, _) |- (r, ()));
 let allocations_entering = allocation_offers(k, offer) * new_allocations(k, _) |- (k, offer) | lift;
-let allocation_time = allocations_entering - (allocations_entering | delay((_, (_, (t))) -> ((t, 1) add)))
-    | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
+let allocation_time = call cut_clock {
+    witnesses = allocations_entering - (allocations_entering | delay((_, (_, (t))) -> ((t, 1) add)))
+        | distinct | map((k, (_, (t))) -> ((k hash, 255) and, t))
+};
 let allocation_times = (allocation_since(r, t) * in_line(r, _) |- (r, t))
-    + (new_allocations | map((r, _) -> ((), r)) | join(allocation_time, (_, (r, t)) -> (r, t)));
+    + (new_allocations | map((r, _) -> ((r hash, 255) and, r)) | join(allocation_time::times, (_, (r, t)) -> (r, t)));
 let allocation_line = allocation_rules | join(allocation_times, (r, (p : Policy, t)) -> (r, (t, p.defer_ms, p.reserve_ms)));
 let allocation_places = allocation_line | map((r, (t, defer, _)) -> (r inject Allocating, (t, defer) add));
 let allocations_due = allocation_line | filter((_, (_, _, after)) -> (after, 0) ge)
@@ -217,15 +219,17 @@ input nonce : ((), (Text, Text));
 
 --   selected_keys      resource -> empty bytes
 --   prior_operations   resource -> preceding local operation
---   selection_time     () -> timestamp of a witnessed change
+--   selection_time     bucket -> timestamp of a witnessed change
 --
 -- Subtract the delayed copy before projecting away the row. distinct
 -- coalesces all witnesses at one time, including a retraction.
 let selected_keys = selected_local | map((r, _) -> (r, (0, 0) range));
 let prior_operations = local_records | map((r, record : Record) -> (r, record.operation));
 let selections = selected_keys + prior_operations | lift;
-let selection_time = selections - (selections | delay((_, (_, (t))) -> ((t, 1) add)))
-    | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
+let selection_time = call cut_clock {
+    witnesses = selections - (selections | delay((_, (_, (t))) -> ((t, 1) add)))
+        | distinct | map((r, (_, (t))) -> ((r hash, 255) and, t))
+};
 
 -- Generate a fixed sequence of decimal digits from powers of ten, least
 -- significant first. Append it to the deployment prefix. verdicts adds the
@@ -234,24 +238,25 @@ let selection_time = selections - (selections | delay((_, (_, (t))) -> ((t, 1) a
 -- scales ranges from 1 to 10^18. For timestamp 12 the first two bytes are
 -- the digits 2 and 1, followed by zeros. local_time pairs that prefix and
 -- the deployment refusal text with the same numeric time.
-let local_time = nonce | join(selection_time, (_, ((id, refusal), t)) ->
-    let scales = (1 enlist, (0, 18) range map (_ -> 10) scan_mul) append in
-    let digits = (t, scales) cap_list map ((n, d) -> (((n, d) div, 10) rem, 48) add) in
-    ((), (((id, digits) append, refusal), t)));
+let local_time = selection_time::times | map((b, t) -> (((), b), t))
+    | join(prefixes::copies, ((_, b), (t, (id, refusal))) ->
+        let scales = (1 enlist, (0, 18) range map (_ -> 10) scan_mul) append in
+        let digits = (t, scales) cap_list map ((n, d) -> (((n, d) div, 10) rem, 48) add) in
+        (b, (((id, digits) append, refusal), t)));
 
 -- Both verdicts carry the previous target for history. Success normally
 -- returns the requested target. Promotion keeps the identity of the hold
 -- that actually acquired the units. A replacement preserves its start.
-let ok_local = local_wins | map((r, v) -> ((), (r, v, 1, (0, 0) range)));
+let ok_local = local_wins | map((r, v) -> ((r hash, 255) and, (r, v, 1, (0, 0) range)));
 let loss_parties = local_losses | map((r, offer : Offer) -> (offer.request.name, (r, offer)));
 let no_local = (loss_parties(name, v) * local_names(name, _) |- (name, v)
         | map((_, (r, offer : Offer)) -> (Applicant { resource = r, owner = offer.owner } inject Allocating, (r, offer))))
     + (loss_parties(name, v) * !local_names(name, _) |- (name, v)
         | map((_, (r, offer : Offer)) -> (Applicant { resource = r, owner = offer.owner } inject Calling, (r, offer))))
-    | join(refusal_text, (_, ((r, offer), why)) -> ((), (r, offer, 0, why)));
+    | join(refusal_text, (_, ((r, offer), why)) -> ((r hash, 255) and, (r, offer, 0, why)));
 
---   ok_local   () -> (resource, offer, 1, no text)
---   no_local   () -> (resource, offer, 0, the rules that failed)
+--   ok_local   bucket -> (resource, offer, 1, no text)
+--   no_local   bucket -> (resource, offer, 0, the rules that failed)
 --
 -- A single time witness stamps every local winner and loser together.
 -- The ok bit selects the receipt or the refusal text.

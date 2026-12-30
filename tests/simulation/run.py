@@ -183,7 +183,7 @@ class World:
     def __init__(self, schedule: Schedule, journal: Path | None):
         self.schedule, self.journal = schedule, journal
         self.result = Result()
-        self.jitter = Jitter(schedule.jitter)
+        self.jitter = Jitter(schedule.jitter, schedule.fast)
         self.provider = Provider(schedule.moods, self.jitter, self.reach, schedule.workload)
         artifact = shop(self.provider).build_artifact()
         live = [(view.name, name) for view in load(artifact).specification.views for name in view.live_fields]

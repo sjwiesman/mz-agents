@@ -226,8 +226,11 @@ let outdated = (retried(o, v) * !present(o, _) |- (o, v) | map((_, row) -> row))
     + (retried | map((o, (r, v)) -> ((r, o), v)) | join(asked_anew, ((r, _), (v, _)) -> (r, v))) | distinct;
 let once_more = refused | filter((_, r : Record) -> (r.request.kind, () inject Undo) eq)
     | map((r, v : Record) -> (v.owner, (r, v)));
+-- Only the activation cut retries an undo. An older activation does
+-- not clear a refusal that first arrives after it.
+let switches = call replicate { small = activated };
 let tried_again = (once_more | join(retries_new, (_, (row, _)) -> row))
-    + (once_more | map((_, row) -> ((), row)) | join(activated, (_, (row, _)) -> row)) | distinct;
+    + (once_more | map((o, row) -> (((), (o hash, 255) and), row)) | join(switches::copies, (_, (row, _)) -> row)) | distinct;
 let refused_now = refused - outdated - tried_again + rejected;
 let refused_records = refused_now(r, v) * !applied(r, _) |- (r, v);
 set refused = refused_records;

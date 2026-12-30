@@ -58,8 +58,8 @@ let in_flight = acquisitions | map(((r, _), (k, _, _, _, _)) -> (r, k))
 --
 -- The time that matters is settlement, even if the purchase began long ago.
 var unsettled : (Partition, (int, int, Text, Text, int));
-let newly_due = applied_stock | map((_, v) -> ((), v))
-    | join(settle_time, (_, ((k, n, name, args, ttl), e)) -> (k, (n, e, name, args, ttl)));
+let purchase_times = dated_orders | map((_, ((_, r, a : Offer, _, _), t)) -> ((r, a.request.target), t));
+let newly_due = applied_stock | join(purchase_times, (_, ((k, n, name, args, ttl), e)) -> (k, (n, e, name, args, ttl)));
 let awaiting = unsettled + newly_due;
 
 -- 3. Does the measurement cover every debit?

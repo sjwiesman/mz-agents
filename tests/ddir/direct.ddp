@@ -83,6 +83,12 @@ input retries_new : (Owner, Epoch);
 -- evaluation, assigned_now carries the owner and question. For a service, the
 -- empty workflow field lets tests recognize the resource in the same shape.
 input done as wire_done : (AssignmentId, ());
+
+-- This adapter has no link from ticket to assignment. All validated
+-- replies in the cut share the completion time, even on ticket reuse.
+let test_clock = call cut_clock { witnesses = return_times | map((id, t) -> ((id hash, 255) and, t)) };
+let ticket_times = wire_replies | map((t, _) -> ((t hash, 255) and, t))
+    | join(test_clock::times, (_, (t, now)) -> (t, now));
 output assigned_now = assigned | map((id, (job, call)) ->
     (id, (job match (Service (r -> ("", r)), Evaluate (owner -> owner)), call)));
 

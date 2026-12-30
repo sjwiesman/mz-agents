@@ -172,13 +172,13 @@ set links = current_links;
 -- 7. When was the read recorded?
 --
 --   recorded    NodeKey -> epoch of the accepted replacement
---   witnesses   source -> (key, reader, epoch)
+--   witnesses   (source, bucket of reader) -> (key, reader, epoch)
 --
 -- A reply at 10 for a worker pinned at 7 stamps touched nodes with 10.
 -- Unchanged readers retain their earlier versions. Detaching a node also
 -- removes its version and every corresponding witness.
 var versions : (NodeKey, Epoch);
-let fresh_versions = touched | map((n, _) -> ((), n)) | join(reply_time, (_, (n, e)) -> (n, e));
+let fresh_versions = owners(t, owner) * ticket_times(t, e) * returns(t, (q, _)) |- ((owner, q), e);
 
 -- fresh_versions dates replacements. all_versions is the matching
 -- candidate set before pruning. Reading the helper twice at 10 does not
@@ -189,7 +189,7 @@ let updated_versions = call replace_rows {
 let all_versions = updated_versions::rows;
 let recorded = all_versions | join(reachable, (n, (v, _)) -> (n, v));
 set versions = recorded;
-output witnesses = current_reads | join(recorded, (n, (read : Read, e)) -> (read.source, (read.key, n, e)));
+output witnesses = current_reads | join(recorded, (n, (read : Read, e)) -> ((read.source, (n hash, 255) and), (read.key, n, e)));
 
 -- Place in the program
 --   intake and resolver   selected facts and the owners allowed to write

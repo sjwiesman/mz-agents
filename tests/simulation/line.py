@@ -22,6 +22,11 @@ NAME = 'job match (Service (r -> ("", r)), Evaluate (o -> o))'
 PROBES = f"""
 output line_ready = ready_jobs | map((job, _) -> ({NAME}, ()));
 output line_slots = slots;
+let active_names = current_build | map((_, build) -> (build, ()));
+let eligible_workers = connected | map((slot, (build, _)) -> (build, slot))
+    | join(active_names, (_, (slot, _)) -> (slot, ()));
+let assigned_slots = assigned | map((id : AssignmentId, _) -> (id.slot, id));
+output line_wrong_build = assigned_slots(s, id) * !eligible_workers(s, _) |- (s, id);
 output line_busy = hosted(id, _) * held(id, job) |- (id, job)
     | map((id : AssignmentId, job) -> (id.slot, {NAME}));
 output line_started = assigned | map((id : AssignmentId, (job, _)) -> (id, {NAME}));
@@ -169,6 +174,7 @@ class Line:
             "slots",
             "busy",
             "started",
+            "wrong_build",
             "alone",
             "needed",
             "strikes",
@@ -259,6 +265,9 @@ class Line:
         if self.waiting.keys() - self.ready:
             self.reach("a job left the line before a worker took it")
         self.waiting = {job: self.waiting.get(job, at) for job in self.ready}
+        for row in changes.get("wrong_build", ()):
+            if row.diff > 0:
+                self.broke("active build", f"slot {row.key} starts work at {at} without the active build")
         self.match(at, [row for row in changes.get("started", ()) if row.diff > 0])
         for row in changes.get("parked", ()):
             losses = self.losses.get(row.key, Losses())
@@ -305,8 +314,11 @@ class Line:
             self.broke("alone", f"at {at} isolated {self.alone}, expected {self.expected}")
 
     def match(self, at: int, started: list):
-        # Jobs that arrive together can go in any order, except that a service goes first.
-        turns = {job: (since, bool(job[0])) for job, since in self.waiting.items()}
+        # Isolated jobs of one age go in Job order. The empty workflow
+        # of a service sorts before every evaluation, like its variant.
+        turns = {
+            job: (since, bool(job[0]), job if job in self.expected else None) for job, since in self.waiting.items()
+        }
         lines = [sorted(turns[job] for job in turns if (job in self.expected) == lone) for lone in (True, False)]
         lone = {slot: job in self.expected for slot, job in self.busy.items()}
         right = sorted(places(self.slots, lone, self.homes, *lines))
@@ -324,7 +336,7 @@ class Line:
                 self.reach("a job went past a busier process")
         elif lines[0] and lines[1] and any(self.homes[slot] == self.homes[other] for slot in free for other in lone):
             self.reach("a process was kept free for a job that runs alone")
-        if pairs and len({since for since, _ in turns.values()}) > 1 and len(turns) > len(pairs):
+        if pairs and len(set(self.waiting.values())) > 1 and len(turns) > len(pairs):
             self.reach("a job started while younger ones waited")
         for job in jobs & self.waiting.keys():
             del self.waiting[job]

@@ -31,8 +31,8 @@ struct Doubt = { id: AssignmentId, operation: Text, offer: Offer, why: Text, ask
 var doubts : (Text, Doubt);
 let unclear_orders = delivered(id, (op, r, a, Unknown(why), _)) |- (id, (op, r, a, why));
 let unclear = unclear_orders | map((id, _) -> (id, ()));
-let new_doubts = unclear_orders | map((id, v) -> ((), (id, v)))
-    | join(reply_time, (_, ((id, (operation, r, offer, why)), t)) -> (r, Doubt { id, operation, offer, why, asked = t }));
+let new_doubts = unclear_orders | join(return_times, (id, ((operation, r, offer, why), t)) ->
+    (r, Doubt { id, operation, offer, why, asked = t }));
 
 -- 2. Who can say what happened?
 --
@@ -73,8 +73,9 @@ let under_way = authorized
 let hand_answers = (by_hand(op, v) * !repeatable(op, _) |- (op, v))
     + (by_hand(op, (1, v)) * repeatable(op, _) |- (op, (1, v)))
     + (by_hand_new(op, ((0, v), _)) * repeatable(op, _) * !under_way(op, _) |- (op, (0, v)));
-let looked_up = returned_answers | filter((_, (_, _, a : Offer, _)) -> (a.request.kind, () inject Lookup) eq)
-    | map((_, (_, _, a : Offer, v : ProviderReply)) -> (a.prior, (v.success, v.value)));
+let lookup_replies = returned_answers | filter((_, (_, _, a : Offer, _)) -> (a.request.kind, () inject Lookup) eq)
+    | map((id, (_, _, a : Offer, v : ProviderReply)) -> (id, (a.prior, (v.success, v.value))));
+let looked_up = lookup_replies | map((_, row) -> row);
 let told = (hand_answers | map((op, (ok, v)) -> (op, (0, ok, v))))
     + (looked_up | filter((_, (ok, _)) -> (ok, 2) ne) | map((op, (ok, v)) -> (op, (1, ok, v))));
 let by_operation = doubts | map((r, d : Doubt) -> (d.operation, (r, d)));
@@ -83,9 +84,8 @@ let findings = by_operation | join(told, (_, ((r, d), answer)) -> (r, (answer, d
 -- 3. How does it end?
 --
 --   settled_doubts   assignment -> (operation, resource, offer, outcome, operation)
---   clear_time       () -> the time of this cut if it settles a doubt
---   settle_time      () -> the same, or the time of a reply
---
+--   clear_time       original assignment -> the time it settles
+
 -- settled_doubts has the shape of a reply in delivery.ddp and takes its path
 -- from there. The receipt, the history, an undo and a recount then need no
 -- rules of their own. The operation keeps its ID, so a saga that owns the
@@ -94,16 +94,15 @@ let findings = by_operation | join(told, (_, ((r, d), answer)) -> (r, (answer, d
 -- No worker returns when a person answers, so the time comes from the answer.
 let settled_doubts = findings | map((r, ((_, ok, v), d : Doubt)) ->
     (d.id, (d.operation, r, d.offer, (ok, v inject Success, v inject Refusal) select, d.operation)));
-let cleared_at = settled_doubts | lift;
-let clear_time = cleared_at - (cleared_at | delay((_, (_, (t))) -> ((t, 1) add)))
-    | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
-let settle_time = reply_time + clear_time | distinct;
+let cleared_at = settled_doubts | map((id, _) -> (id, ())) | lift;
+let clear_changes = cleared_at - (cleared_at | delay((_, (_, (t))) -> ((t, 1) add)));
+let clear_time = clear_changes
+    | reduce((_, rows) -> rows map (((_, (t)), n) -> ((n, 0) gt, (t, 1))) filter);
 
 --   postponed     resource -> (Doubt, time) after a lookup that could not tell
 --   open_doubts   resource -> Doubt at the end of this cut
 let unsettled_doubts = doubts - (doubts(r, d) * findings(r, _) |- (r, d));
-let no_answer = looked_up | filter((_, (ok, _)) -> (ok, 2) eq) | map((op, _) -> ((), op))
-    | join(reply_time, (_, (op, t)) -> (op, t));
+let no_answer = lookup_replies(id, (op, (2, _))) * return_times(id, t) |- (op, t);
 let postponed = by_operation | join(no_answer, (_, ((r, d), t)) -> (r, (d, t)))
     | join(unsettled_doubts, (r, ((d, t), _)) -> (r, (d, t)));
 let open_doubts = unsettled_doubts - (postponed | map((r, (d, _)) -> (r, d)))

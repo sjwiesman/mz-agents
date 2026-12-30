@@ -9,6 +9,7 @@ from mz_workflows import App, Ctx, Stop
 from mz_workflows_runtime.codec import Update
 from mz_workflows_runtime.engine import INPUTS, PROGRAM
 from mz_workflows_runtime.inputs import NodeInput
+from mz_workflows_runtime.listener import Drain
 from mz_workflows_runtime.registration import registration
 from mz_workflows_runtime.server import pulse, server
 from tests.ddir.programs import serving
@@ -103,6 +104,9 @@ def test_atomic_finish(split, edit):
             assert not await db.peek("invalid", 13)
             assert await db.peek("live", 13) == ([] if edit else [Update(("quote", "A"), "8")])
             assert {r.value for r in await db.peek("edges_at", 13)} == {0, 1}
+            drain = Drain()
+            drain.server = db
+            assert await drain.witnesses("prices") == {"West": ((("quote", "A"), ("price", '["West"]')), 13)}
             await db.advance(pulse("finish", (1, 10), (4, 5), 14), 14)
             assert not await db.peek("pending_rows", 14)
             assert not await db.peek("invalid", 14)

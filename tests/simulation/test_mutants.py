@@ -36,7 +36,7 @@ from mz_workflows_runtime.registration import registration
 
 from .clock import execute
 from .copies import COPIES
-from .generate import FAMILIES, PATHS, explore, healthy_control, order, price, request as ask, stock
+from .generate import FAMILIES, PATHS, explore, healthy_control, order, price, rapid_replies, request as ask, stock
 from .keys import MARK
 from .programs import sharing, sweep
 from .run import Result, World, run
@@ -664,8 +664,8 @@ MUTANTS = {
     "blame a source that is still loading": Mutant(
         program(
             (
-                "let ambiguous = duplicates((s, k), _) * !blocked_sources(s, _) |-",
-                "let ambiguous = duplicates((s, k), _) |-",
+                "let ambiguous = repeated((s, b), k) * !loading_index::copies((s, b), _) |-",
+                "let ambiguous = repeated((s, b), k) |-",
             )
         ),
         doubled(
@@ -733,7 +733,7 @@ MUTANTS = {
             )
         ),
         upgrade("price", 200),
-        "right then",
+        "active build",
     ),
     "believe the name of a build": Mutant(
         patch.object(engine.Engine, "admit", believe),
@@ -771,8 +771,8 @@ MUTANTS = {
     "sleep through the arrival of a row": Mutant(
         program(
             (
-                "result = Missing() })\n    * !occupied_keys((source, key), _) |-",
-                "result = Missing() }) |-",
+                "Missing())) * !occupied_index::indexed(row, _) |-",
+                "Missing())) |-",
             )
         ),
         LACKING,
@@ -866,6 +866,9 @@ MUTANTS = {
         upgrade("price", 15_000, moods=(Mood("fulfil", "x", "crash", code=1),), clerk=0, calm=16_000),
         "progress",
     ),
+    "change the prefix of a local operation": Mutant(
+        program(("(id, digits) append", '("local-", digits) append')), once("hold"), "operation identity"
+    ),
     "serve the newest job first": Mutant(
         program(
             ("let turn = ((age, 2) mul, kind) add in", "let turn = (((1099511627776, age) sub, 2) mul, kind) add in")
@@ -874,7 +877,7 @@ MUTANTS = {
         "in order",
     ),
     "fill one process before the next": Mutant(
-        program(("((), (place, slot)))", "((), (0, slot)))")), PAIRS, "in order"
+        program(("((place, (slot, 32) div), slot)", "((0, (slot, 32) div), slot)")), PAIRS, "in order"
     ),
     "forget who is busy in a process": Mutant(
         program(("(process, (0, id.slot))", "(0, (0, id.slot))")), PAIRS, "in order"
@@ -886,11 +889,13 @@ MUTANTS = {
         PAIRS,
         "in order",
     ),
-    "keep skipping jobs that were passed": Mutant(
-        program(("((skip, before) sub, slot)", "(skip, slot)")), CROWD, "in order"
+    "forget the ranks of earlier blocks": Mutant(
+        program(("let after = (base, end) add in", "let after = end in")), CROWD, "in order"
     ),
     "send two workers to one job": Mutant(
-        program(("map((rank, slot) -> ((6, 0), (rank, slot)))", "map((rank, slot) -> ((6, 0), (0, slot)))")),
+        program(
+            ("let ranks = ranked_workers::ranked;", "let ranks = ranked_workers::ranked | map((_, slot) -> (0, slot));")
+        ),
         CROWD,
         "in order",
     ),
@@ -902,7 +907,7 @@ MUTANTS = {
     "lose the second job of a spot": Mutant(
         program(
             ("(job hash, 32767) and", "(job hash, 0) and"),
-            ("((n, job), 1)));\nlet matched", "((0, job), 1)));\nlet matched"),
+            ("let job_blocks = spots |", "let job_blocks = spots | min |"),
         ),
         CROWD,
         "in order",
@@ -1000,6 +1005,30 @@ MUTANTS = {
         queued(lambda event: not (isinstance(event, Slot) and not event.open)), SWAP, "clean leave", 3_000
     ),
 }
+
+
+@pytest.mark.parametrize("schedule", list(rapid_replies()), ids=["driver", "dependency", "page"])
+def test_adjacent_replies(schedule):
+    """A ticket number and owner can be identical across two different completions."""
+    control = run(schedule)
+    assert not control.broken, control.broken
+    kind = "decision" if schedule.workload == "decisions" else "evaluation"
+    assert control.reached[f"adjacent {kind} replies reused a ticket and owner"]
+    # Deriving time from a change to the reply loses the second write.
+    with (
+        program(
+            (
+                "let ticket_times = closing(id, (t, _, _, _)) * return_times(id, now) |- (t, now);",
+                """
+        let dated = wire_replies | lift;
+        let ticket_times = dated - (dated | delay((_, (_, (t))) -> ((t, 1) add)))
+            | reduce((_, rows) -> rows map (((_, (t)), n) -> ((n, 0) gt, (t, 1))) filter);
+        """,
+            )
+        ),
+        patch("tests.simulation.run.PATIENCE", 100),
+    ):
+        assert "reply time" in run(schedule).properties
 
 
 def test_sweeping_a_generated_seal_exposes_lost_evidence():

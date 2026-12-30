@@ -21,20 +21,43 @@
 let done = wire_done | distinct;
 
 -- At 10 lift carries the change time alongside the assignment. Subtract
--- the same change at 11 before projecting away the ID. Several completions
--- at 10 give just one ((), 10) for stamping replies in this cut.
+-- the same change at 11. Keep only positive changes, since the removal of
+-- the pulse at 11 also carries a time. Each assignment returns once.
 --
---   returned_slots   (2,7) -> ((), (10)) for the positive change
+--   return_times   (2,7) -> 10
 --
--- When a worker finishes an operation for an external service, recording
--- the definitive outcome is called settlement.
---
--- The pin and change time occur in the same lifted row. Using 7 to stamp
--- a settlement here would backdate it to assignment.
 let returned_slots = done | lift;
-let reply_time = returned_slots - (returned_slots | delay((_, (_, (t))) -> ((t, 1) add)))
-    | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
+let return_changes = returned_slots - (returned_slots | delay((_, (_, (t))) -> ((t, 1) add)));
+let return_times = return_changes
+    | reduce((_, rows) -> rows map (((_, (t)), n) -> ((n, 0) gt, (t, 1))) filter);
 
+-- A return leaving the cut also witnesses a change for dispatch.
+let return_events = return_changes | distinct | map((id, (_, (t))) -> ((id hash, 255) and, t));
+
+-- 2. How does a small table meet many independent rows?
+--
+-- Keep 256 copies of each configuration row. A probe chooses one copy
+-- with the low byte of its identity hash. Keys that collide still carry
+-- their full identities. An edit adds or removes all copies in one cut.
+--
+--   copies   (source, bucket) -> workflow, for example (orders, 37) -> quote
+func replicate<K, V> {
+    input small : (K, V);
+    output copies = small | flatmap((k, v) ->
+        ((k, v), (0, 256) range) cap_list map (((k, v), b) -> ((k, b), v)));
+}
+
+-- A repeated event can have no change of its own. Give it the time of
+-- the cut if any witness changes. First combine witnesses in each bucket.
+-- Only those summaries reach the distinct on time, at most 256 per cut.
+-- Callers turn signed edits into positive witnesses before this step.
+func cut_clock {
+    input witnesses : (int, Epoch);
+    let cuts = witnesses | distinct | map((_, t) -> t) | distinct;
+    output times = cuts | flatmap(t -> (t, (0, 256) range) cap_list map ((t, b) -> (b, t)));
+}
+
+-- Recording a definitive result from an external service is settlement.
 -- The external service is a provider. Its job occupies a resource, such
 -- as one reservation. Running workflow code is an evaluation. It occupies
 -- an owner (the workflow name and the key of its input row),
@@ -50,7 +73,7 @@ enum Job = Service Text | Evaluate Owner;
 var busy : (AssignmentId, Job);
 let held = busy(id, job) * !done(id, _) |- (id, job);
 
--- 2. Can a worker read this key?
+-- 3. Can a worker read this key?
 --
 --   source_rows       (source, key) -> Json
 --   blocked_sources   source -> ()
@@ -67,6 +90,9 @@ let blocked_sources = raw_blocked_sources | distinct;
 input bindings as deployed : (Text, (Text, Text));
 let drivers = deployed | map((s, (fn, _)) -> (s, fn));
 let names = deployed | map((_, pair) -> pair);
+let driver_index = call replicate { small = drivers };
+let output_index = call replicate { small = names };
+let loading_index = call replicate { small = blocked_sources };
 
 -- Count copies before choosing a value. Two copies of the same order create
 -- the same ambiguity as two different orders under the same key. When both
@@ -88,9 +114,10 @@ let unique_rows = source_rows - (source_rows(k, v) * duplicates(k, _) |- (k, v))
 -- A source that is still loading can hold two copies for a moment, and it
 -- withholds all of its rows anyway. Once it is ready, a second copy is an
 -- error in the view. failures.ddp shows it to whoever needs the row.
-let ambiguous = duplicates((s, k), _) * !blocked_sources(s, _) |- ((s, k), ());
+let repeated = duplicates | map(((s, k), _) -> ((s, (k hash, 255) and), k));
+let ambiguous = repeated((s, b), k) * !loading_index::copies((s, b), _) |- ((s, k), ());
 
--- 3. Is A17 gone or merely unavailable?
+-- 4. Is A17 gone or merely unavailable?
 --
 --   state of orders     driving(quote,A17)     present     blocked_drivers
 --   one ready row           driver JSON           yes             no
@@ -103,15 +130,15 @@ let ambiguous = duplicates((s, k), _) * !blocked_sources(s, _) |- ((s, k), ());
 -- rows. present deliberately uses all counted keys. blocked_drivers tests
 -- the workflow even when the key has never appeared.
 --
---   by_source   orders -> (A17, driver bytes)
+--   by_source   (orders, bucket of A17) -> (A17, driver bytes)
 --   ready       same pair while orders can answer
 --   driving     (quote,A17) -> driver bytes
-let by_source = unique_rows | map(((s, k), v) -> (s, (k, v)));
-let ready = by_source(s, kv) * !blocked_sources(s, _) |- (s, kv);
-let driving = ready | join(drivers, (_, ((k, v), fn)) -> ((fn, k), v));
+let by_source = unique_rows | map(((s, k), v) -> ((s, (k hash, 255) and), (k, v)));
+let ready = by_source(key, kv) * !loading_index::copies(key, _) |- (key, kv);
+let driving = ready | join(driver_index::copies, (_, ((k, v), fn)) -> ((fn, k), v));
 let present = counts
-    | map(((s, k), _) -> (s, k))
-    | join(drivers, (_, (k, fn)) -> ((fn, k), ()));
+    | map(((s, k), _) -> ((s, (k hash, 255) and), k))
+    | join(driver_index::copies, (_, (k, fn)) -> ((fn, k), ()));
 let blocked_drivers = drivers
     | join(blocked_sources, (_, (fn, ())) -> (fn, ()));
 
@@ -119,6 +146,6 @@ let blocked_drivers = drivers
 --   deployment and the pump   workflow bindings, rows and readiness
 --   intake                    wire_done names the assignment that returned
 --   assignment                reads held and writes the next busy relation
---   samples and delivery      use busy and reply_time for settlement
+--   samples and delivery      use busy and return_times for settlement
 --   guards, admission, graph  use the source indexes and driver status
 --   failures                  reports the ambiguous rows that stop somebody

@@ -49,6 +49,15 @@ PATHS = {
 }
 
 
+def rapid_replies(at: int = 9) -> Iterator[Schedule]:
+    """Edit a driver or a dependency around the first completion, with sub-millisecond workers."""
+    timing = Schedule((), fast=True, tick=5, calm=26, clerk=0)
+    for change in (order("x", "price", 2, at=at), price(-1, at=at)):
+        yield replace(timing, edits=(price(3), order("x", "price"), change))
+    page = tuple(Edit(t, "app.pages", "p", {"items": [{"id": key}]}) for t, key in ((0, "a"), (at, "b")))
+    yield replace(timing, edits=page, workload="decisions")
+
+
 def written(plan: Schedule) -> list[bytes]:
     """Every message of the first worker."""
 
@@ -74,6 +83,8 @@ def enumerate_changes(plain: Schedule, seen: set[str]) -> Iterator[Schedule]:
 
 def enumerate_faults(workers: int = 1) -> Iterator[Schedule]:
     """Strike once, at every event of every path, in every way."""
+    for at in (8, 9, 10):
+        yield from rapid_replies(at)
     seen: set[str] = set()
     for path, edits in PATHS.items():
         plain = Schedule(edits, tuple(Worker() for _ in range(workers)), slots=workers, note=path)

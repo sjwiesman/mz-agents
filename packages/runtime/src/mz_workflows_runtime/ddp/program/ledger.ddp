@@ -23,7 +23,7 @@
 -- drives/West has the name @drives/West.
 input facts as facts_in : (RowKey, (Text, int));
 input constants : (Text, int);
-let authoritative = ready | map((s, (k, _)) -> ((s, k), ()));
+let authoritative = ready | map(((s, _), (k, _)) -> ((s, k), ()));
 let facts = constants + (sampled | map((a, n) -> (("@", a) append, n))) + (facts_in | join(authoritative, (_, (row, _)) -> row));
 
 -- 2. Finish the work that already had permission.
@@ -63,8 +63,7 @@ enum Holder = Review Text | Running AssignmentId;
 var held_amounts : (Holder, (Text, int));
 var later : (Holder, Rule);
 let outcomes_now = (settled_calls | map((id, v) -> (id inject Running, v)))
-    + (resolutions | map((id, (label, _, _)) -> ((), (id, label)))
-        | join(resolution_time, (_, ((id, label), t)) -> (id inject Review, (label, -1, t))));
+    + (resolutions | join(resolution_time, (id, ((label, _, _), t)) -> (id inject Review, (label, -1, t))));
 let released = (done | map((id, _) -> (id inject Running, ()))) + (resolved | map((id, _) -> (id inject Review, ())));
 let open_amounts = held_amounts(h, v) * !released(h, _) |- (h, v);
 let open_later = later(h, v) * !released(h, _) |- (h, v);
@@ -166,7 +165,7 @@ let ruling = call decide {
 --   decision_holds      reviews that began, call_holds calls that got a worker
 --
 -- Postings of a decision carry the time of the decision.
-let stamped_posts = decision_posts | map((k, v) -> ((), (k, v)))
+let stamped_posts = decision_posts
     | join(decision_time, (_, ((k, (n, lasts)), t)) -> (k, (n, ((lasts, 0) gt, (t, lasts) add, 0) select)));
 let booked_close = booked_open + allocation_changes
     + (stamped_posts | filter((_, (_, end)) -> (end, 0) eq) | map((k, (n, _)) -> (k, n))) | scale | count;
@@ -191,8 +190,9 @@ set later = open_later + decision_endings + call_endings;
 --   strikes/A     .       .       2      .     a counter has no limit
 --   euros/B       50     -1       .      .     bridge.sql hides the pool
 input pools : (Text, (Text, Text, Text));
+let pool_index = call replicate { small = pools };
 let from_views = ready
-    | join(pools, (_, ((k, _), (measure, account, field))) -> ((field, k) append, (measure, (account, k) append)))
+    | join(pool_index::copies, (_, ((k, _), (measure, account, field))) -> ((field, k) append, (measure, (account, k) append)))
     | join(facts, (_, (key, n)) -> (key, n));
 let units_close = booked_close + (timed_close | map((k, (n, _)) -> (k, n))) | scale | count
     | map(((a, rate), n) -> (rate, (a, n)));

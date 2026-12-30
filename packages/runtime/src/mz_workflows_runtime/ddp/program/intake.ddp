@@ -50,6 +50,10 @@ input service_done : (AssignmentId, ());
 let settled_slots = service_done(id, ()) * busy(id, Service(_)) |- (id, ());
 let closing = finishes(id, (t, n)) * evaluating(id, (o, q)) |- (id, (t, n, o, q));
 
+-- Ticket 1 for the same owner can close at 10 and again at 11. The
+-- assignment IDs differ even when every byte of the reply is identical.
+let ticket_times = closing(id, (t, _, _, _)) * return_times(id, now) |- (t, now);
+
 -- wire_done releases the slot even if validation rejects the stream. The
 -- next occupant can enter at this same timestamp with a different ID.
 --
@@ -62,7 +66,8 @@ set evaluating = eval_starts + (evaluating(id, v) * !wire_done(id, _) |- (id, v)
 -- Only a worker of the active build gets a job, so this is also the code that it
 -- runs. The active build can be another one before the worker is done.
 var run_by : (AssignmentId, Text);
-let run_starts = eval_starts | map((id, _) -> ((), id)) | join(current_build, (_, (id, build)) -> (id, build));
+let run_starts = eval_starts | map((id : AssignmentId, _) -> (id.slot, id))
+    | join(connected, (_, (id, (build, _))) -> (id, build));
 let ran = closing(id, (t, _, _, _)) * run_by(id, build) |- (t, build);
 set run_by = run_starts + (run_by(id, build) * !wire_done(id, _) |- (id, build));
 
@@ -274,10 +279,12 @@ let wire_replies = accepted_stream | map((t, (o, _)) -> (t, o));
 -- The repeated variable fn restricts this to the workflow itself. Repairing
 -- price(West) does not give that helper a new read of the order.
 --
---   driver_keys    quote -> orders
+--   driver_keys    (quote, bucket of A17) -> orders
 --   driver_reads   3 -> (quote root, (-1, orders, A17, original bytes, 0))
-let driver_keys = drivers | map((s, fn) -> (fn, s));
-let driver_reads = accepted_stream(t, ((fn, k), (fn, args))) * driver_keys(fn, source) |- (t, (fn, source, k, args))
+let driver_keys = call replicate { small = drivers | map((s, fn) -> (fn, s)) };
+let driver_reads = accepted_stream(t, ((fn, k), (fn, args))) |- (fn, (t, k, args))
+    | map((fn, (t, k, args)) -> ((fn, (k hash, 255) and), (t, k, args)))
+    | join(driver_keys::copies, ((fn, _), ((t, k, args), source)) -> (t, (fn, source, k, args)))
     | map((t, (fn, source, k, args)) -> (t, ((fn, (0, 0) range), (-1, source, k, args, 0))));
 
 -- Every call also read its own code. That read is at position -2, before

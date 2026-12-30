@@ -51,8 +51,14 @@ input final_names : (Text, ());
 --   page_keys        same keys after removing empty IDs and duplicates
 --   complete_pages   ((book,P),2) -> 2 only with both keys present
 let singles = final_names(fn, ()) * !pages(fn, _) |- (fn, ());
-let single_members = driving((fn, k), _) * singles(fn, _) |- ((fn, k), (fn, k));
-let candidates_page = page_items((fn, k), (id, pos, size)) * pages(fn, bound)
+-- Partition the probes even when the entire batch uses one workflow.
+let single_index = call replicate { small = singles };
+let page_index = call replicate { small = pages };
+let final_index = call replicate { small = final_names };
+let driver_batches = driving | map(((fn, k), v) -> ((fn, (k hash, 255) and), (k, v)));
+let single_members = driver_batches | join(single_index::copies, ((fn, _), ((k, _), _)) -> ((fn, k), (fn, k)));
+let page_batches = page_items | map(((fn, k), item) -> ((fn, (k hash, 255) and), (k, item)));
+let candidates_page = page_batches((fn, b), (k, (id, _, size))) * page_index::copies((fn, b), bound)
     * @le(size, bound) |- (((fn, k), size), id);
 let page_keys = candidates_page | filter((_, id) -> (id len, 0) gt) | distinct;
 let complete_pages = page_keys | map((page, _) -> page) | count
@@ -147,9 +153,9 @@ let new_entries = matched_results(t, entry) * whole(t, _) |- (t, entry);
 struct Bid = { at: Millis, ticket: Ticket };
 enum Part = Answer Entry | Terms Policy | Branch (Text, Json) | Saw Guard | Missed BusinessKey | Deadline Millis;
 var waiting_parts : (Bid, Part);
-let changed_bids = waiting_parts(b, Saw(g)) * edits(g, _) |- (b, ()) | distinct;
-let new_bids = whole | map((t, _) -> ((), t))
-    | join(reply_time, (_, (t, now)) -> (t, Bid { at = now, ticket = t }));
+let bid_edits = call guard_matches { readers = waiting_parts(b, Saw(g)) |- (g, b), stamps = edits };
+let changed_bids = bid_edits::hits | map((b, _) -> (b, ())) | distinct;
+let new_bids = whole | join(ticket_times, (t, (_, now)) -> (t, Bid { at = now, ticket = t }));
 let new_parts = (new_entries | map((t, v) -> (t, v inject Answer)))
     + (wire_decision_rules | map((t, v) -> (t, v inject Terms)))
     + (wire_branches | map((t, v) -> (t, v inject Branch)))
@@ -179,8 +185,10 @@ let bidding_since = waiting_since + first_bids;
 let bid_since = bidders | join(bidding_since, (_, (b, t)) -> (b, t));
 let bid_line = (bid_since | join(policies_asked, (b, (t, p : Policy)) -> (b, (t, p.defer_ms, p.reserve_ms))))
     + (bid_since(b, t) * !policies_asked(b, _) |- (b, (t, 0, 0)));
+let blocked_index = call replicate { small = blocked_drivers };
 let still_here = (bidding_since(o, _) * ?present(o, _) |- (o, ()))
-    + (bidding_since | map((o : Owner, _) -> (o.workflow, o)) | join(blocked_drivers, (_, (o, _)) -> (o, ()))) | distinct;
+    + (bidding_since | map((o : Owner, _) -> ((o.workflow, (o.key hash, 255) and), o))
+        | join(blocked_index::copies, (_, (o, _)) -> (o, ()))) | distinct;
 set waiting_since = bidding_since(o, t) * ?still_here(o, _) * !bound_drivers(o, _) |- (o, t);
 
 -- 5. Has an earlier pending decision received an answer?
@@ -299,19 +307,19 @@ let unpriced_bids = ruling::unknown(Proposed(b), _) |- (b, ());
 let left_bids = (ruling::waiting(Proposed(b), _) |- (b, ())) + unpriced_bids;
 set waiting_parts = parts(b, v) * left_bids(b, _) |- (b, v);
 
---   decision_time    () -> the time of this cut if it decides anything
+--   decision_time    bid -> the time it wins or loses, once per bid
 --
 -- A decision can follow a deadline or a price change with no reply in the same
 -- cut, so its time comes from the bid itself.
 let decided_at = paying + losses | lift;
 let decision_time = decided_at - (decided_at | delay((_, (_, (t))) -> ((t, 1) add)))
-    | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
+    | reduce((_, rows) -> rows map (((_, (t)), n) -> ((n, 0) gt, (t, 1))) filter);
 
 -- 8. What survives the cut?
 --
 --   paid_entries       winning business keys whose rules pass
 --   pending_ids        request -> admission awaiting review
---   decision_posts     ((account, price), (units, duration)) that count now
+--   decision_posts     bid -> ((account, price), (units, duration)) that count now
 --   decision_holds     admission -> (account, amount) held until the vote
 --   decision_endings   admission -> postings for the ways it can end
 --
@@ -320,13 +328,13 @@ let decision_time = decided_at - (decided_at | delay((_, (_, (t))) -> ((t, 1) ad
 let paid_entries = entries(b, proposal) * paying(b, _) |- (b, proposal);
 let pending_ids = paid_entries | filter((_, p : Entry) -> (p.pending, 1) eq)
     | map((b, p : Entry) -> (b inject Proposed, p.id inject Review));
-let happened = (paying | map((b, _) -> ((b inject Proposed, (0, 0)), ())))
-    + (ruling::failed | map((p, c) -> ((p, (2, c)), ())));
+let happened = (paying | map((b, _) -> ((b inject Proposed, (0, 0)), b)))
+    + (ruling::failed(Proposed(b), c) |- (b, c) | map((b, c) -> ((b inject Proposed, (2, c)), b)));
 let decision_posts = terms::postings
     | filter((_, (rule : Rule, _)) -> ((rule.event, "grant") eq, (rule.event, "refuse") eq) any)
     | map((p, (rule : Rule, _)) -> ((p, ((rule.event, "grant") eq, (0, 0), (2, rule.condition)) select),
         ((rule.name, rule.rate), (rule.units, rule.lasts))))
-    | join(happened, (_, (post, _)) -> post);
+    | join(happened, (_, (post, b)) -> (b, post));
 let decision_holds = terms::postings | filter((_, (rule : Rule, _)) -> (rule.event, "held") eq)
     | join(pending_ids, (_, ((rule : Rule, n), h)) -> (h, (rule.name, n)));
 let decision_endings = terms::postings
@@ -351,17 +359,16 @@ set choices = (remaining_choices | map((id, (s, label, v)) -> ((s, id, label), v
 
 -- A review with a timeout ends that long after the grant.
 let new_ends = pending_entries | filter((_, p : Entry) -> (p.timeout, 0) gt)
-    | map((_, p : Entry) -> ((), (p.id, p.timeout)))
-    | join(decision_time, (_, ((id, timeout), now)) -> (id, (now, timeout) add));
+    | join(decision_time, (_, (p : Entry, now)) -> (p.id, (now, p.timeout) add));
 set review_ends = (review_ends(id, at) * !resolved(id, _) |- (id, at)) + new_ends;
 
 -- losses are proposals that a rule refused or whose deadline came. They bind
 -- the shortage immediately, even when success would have required review. Both
 -- members of a page get the same time.
-let denied_entries = entries | join(losses, (_, (p : Entry, _)) ->
-    ((), (p.key, p.id, (p.body.owner, ("", "", "")), p.shortage, 0)));
-let successful = paid_entries | map((_, p : Entry) ->
-    ((), (p.key, p.id, p.body, p.success, p.pending)));
+let denied_entries = entries | join(losses, (b, (p : Entry, _)) ->
+    (b, (p.key, p.id, (p.body.owner, ("", "", "")), p.shortage, 0)));
+let successful = paid_entries | map((b, p : Entry) ->
+    (b, (p.key, p.id, p.body, p.success, p.pending)));
 
 --   denied_entries   shortage, with no review terms
 --   successful       immediate and pending successes
@@ -379,14 +386,14 @@ let indexed_old = decisions | map((k, d : Decision) -> (d.id, (k, d.start, d.bod
 
 --   indexed_old      X -> (key, admission time, original body)
 --   resolved_at      X -> ((), (resolution time))
---   resolution_time  () -> that time
+--   resolution_time  X -> that time
 --   finished         key -> reviewed Decision with the original start
 let resolved_at = resolved | lift;
 let resolution_time = resolved_at - (resolved_at | delay((_, (_, (t))) -> ((t, 1) add)))
-    | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
+    | reduce((_, rows) -> rows map (((_, (t)), n) -> ((n, 0) gt, (t, 1))) filter);
 let finished = indexed_old | join(resolutions, (id, ((k, start, body), (_, result, proof))) ->
-    ((), (k, id, start, body, result, proof)))
-    | join(resolution_time, (_, ((k, id, start, body, value, proof), now)) ->
+    (id, (k, start, body, result, proof)))
+    | join(resolution_time, (id, ((k, start, body, value, proof), now)) ->
         (k, Decision { id, start, body, value, status = proof inject Resolved, end = now }));
 
 -- Replace just the closing keys, add new admissions and carry everything
@@ -421,8 +428,7 @@ let terminal = decisions | filter((_, d : Decision) -> (d.status, () inject Pend
 let owners_by_key = members | map((o, k) -> (k, o));
 let bound_drivers = owners_by_key | join(bindings_now, (_, (o, _)) -> (o, ())) | distinct;
 let bound_before = owners_by_key | join(taken_keys, (_, (o, _)) -> (o, ())) | distinct;
-let final_drivers = driving | map(((fn, k), v) -> (fn, (k, v)))
-    | join(final_names, (fn, ((k, v), _)) -> ((fn, k), v));
+let final_drivers = driver_batches | join(final_index::copies, ((fn, _), ((k, v), _)) -> ((fn, k), v));
 
 --   bound_drivers  owners with at least one taken key
 --   bound_before   the same as of the cut before, for the graph
