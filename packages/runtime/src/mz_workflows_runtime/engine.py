@@ -264,6 +264,9 @@ class Replies:
     The latest cut stays open if it has nothing to bring and a worker is busy. The reply of that worker can
     often still use it. Materialize reports progress after a commit, and otherwise only once a second, so a
     reply that misses the cut of the last commit would wait for the next second.
+
+    A cut that has nothing to bring is skipped if the next one is complete and does not stay open. Whatever it
+    covers, the next one covers as well, so an engine that has fallen behind catches up in a few steps.
     """
 
     asked: int = 0
@@ -272,10 +275,15 @@ class Replies:
     times: dict[int, int] = field(default_factory=dict)
     waiting: list[Waiting] = field(default_factory=list)
     cuts: list[tuple[int, Cut]] = field(default_factory=list)
+    # The latest cut stays open, and only a new cut, fence or slot can close it. No worker stops being busy without
+    # one of them. Looking at everything that waits after each reply would take time that grows with the square of
+    # the workers.
+    held: bool = False
 
     def add(self, event: WorkerEvent | Idle) -> int | None:
         """Queue one reply. Return the number of the fence that it needs."""
         if isinstance(event, Slot):
+            self.held = False
             self.waiting.append(Waiting(event))
             return None
         self.asked += 1
@@ -285,13 +293,17 @@ class Replies:
     def fence(self, through: int, time: int):
         if not self.covered < through <= self.asked:
             raise ProtocolError("unexpected fence")
+        self.held = False
         self.times.update(dict.fromkeys(range(self.covered + 1, through + 1), time))
         self.covered = through
 
     def cut(self, cut: Cut):
+        self.held = False
         self.cuts.append((self.asked, cut))
 
-    def ready(self, busy: bool) -> tuple[Cut, list[WorkerEvent | Idle]] | None:
+    def ready(self, busy: Callable[[], bool]) -> tuple[Cut, list[WorkerEvent | Idle]] | None:
+        if self.held:
+            return None
         while self.cuts and self.cuts[0][0] <= self.covered:
             _, cut = self.cuts[0]
             if cut.time <= self.closed:
@@ -299,11 +311,18 @@ class Replies:
                     raise ProtocolError("input arrived at a closed timestamp")
                 self.cuts.pop(0)
                 continue
+            if not cut.rows and len(self.cuts) > 1:
+                asked, following = self.cuts[1]
+                # Skipping a cut for one that stays open could starve a timer in the dataflow.
+                if asked <= self.covered and (following.rows or len(self.cuts) > 2):
+                    self.cuts.pop(0)
+                    continue
             taken, left = [], []
             for w in self.waiting:
                 due = not w.number or self.times.get(w.number, cut.time + 1) <= cut.time
                 (taken if due else left).append(w)
-            if busy and not cut.rows and not taken and len(self.cuts) == 1:
+            if not cut.rows and not taken and len(self.cuts) == 1 and busy():
+                self.held = True
                 return None
             self.cuts.pop(0)
             self.closed = cut.time
@@ -396,7 +415,7 @@ class Engine:
                 await self.queue(entry)
             case _:
                 raise ProtocolError("unexpected entry")
-        while (ready := self.replies.ready(self.busy())) is not None:
+        while (ready := self.replies.ready(self.busy)) is not None:
             await self.close(*ready)
 
     def busy(self) -> bool:
