@@ -30,7 +30,7 @@ from .bridge import Cut
 from .codec import Items, Term, Update
 
 log = logging.getLogger(__name__)
-FORMAT = 5
+FORMAT = 6
 
 
 @dataclass(frozen=True)

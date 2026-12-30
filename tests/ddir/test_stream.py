@@ -39,7 +39,7 @@ async def rejected(relay):
         await db.advance(pulse("finish", job.id, (1, len(relay.rows)), 2))
         assert await db.peek("invalid", 2) == [Update(1)]
         assert not await db.peek("live", 2)
-        assert not await db.peek("service", 2)
+        assert not await db.peek("send", 2)
         assert not await db.peek("bindings", 2)
         await db.advance()
         assert not await db.peek("pending_rows", 3)
@@ -94,7 +94,7 @@ def test_atomic_finish(split, edit):
                 changes = [("rows", Update(("prices", "West"), "4", -1)), ("rows", Update(("prices", "West"), "5"))]
                 await db.advance(changes if edit else [], 12)
                 assert len(await db.peek("pending_rows", 12)) == 3
-                for output in ("live", "reuse", "edges_at", "service", "evaluate"):
+                for output in ("live", "reuse", "edges_at", "send", "evaluate"):
                     assert not await db.peek(output, 12)
             else:
                 await db.advance([], 12)
@@ -418,11 +418,12 @@ def test_step_deadline_survives_staging():
 def test_authorization_stream(withdraw):
     async def run():
         async with server(PROBE, INPUTS) as db:
-            tails = {name: await db.tail(name) for name in ("send", "skip", "transfer")}
+            tails = {name: await db.tail(name) for name in ("send", "transfer")}
             driver = ("orders", "A")
             owner = ("quote", "A")
             await db.advance(
                 [
+                    ("nonce", Update((), ("run", ""))),
                     ("bindings", Update("orders", ("quote", "@quote"))),
                     ("rows", Update(driver, "4")),
                     *serving("quote"),
@@ -435,12 +436,10 @@ def test_authorization_stream(withdraw):
                     ("end", Update((1, 1), (2, "", (("quote", ""), NodeInput("4", 0, 0), 1, 0)))),
                 ]
             )
-            await db.advance(pulse("finish", (1, 1), (1, 2), 2))
-            assert await db.peek("service", 2) == [Update((1, 2), "stock")]
-            changes = list(pulse("authorize", (1, 2), "first", 3))
+            changes = list(pulse("finish", (1, 1), (1, 2), 2))
             if withdraw:
                 changes.append(("rows", Update(driver, "4", -1)))
-            await db.advance(changes, 3)
+            await db.advance(changes, 2)
 
             def commands(epoch):
                 return [
@@ -450,21 +449,17 @@ def test_authorization_stream(withdraw):
                     if row.diff > 0
                 ]
 
-            done = list(pulse("service_done", (1, 2), (), 4))
             if withdraw:
-                assert commands(3) == [("skip", (1, 2), ())]
-                await db.advance(done)
-                assert not await db.peek("history", 4)
+                assert not commands(2)
                 return
-            assert commands(3) == [("send", (1, 2), ("first", owner, 1, "hold", "A", "4", "", "", "", -1))]
-            await db.advance([*done, *pulse("settlements", (1, 2), (1, "null", -1), 4)])
-            await db.advance([], 14)
-            assert await db.peek("service", 14) == [Update((1, 14), "stock")]
-            await db.advance(pulse("authorize", (1, 14), "copy", 15))
+            assert commands(2) == [("send", (1, 2), ("run-1-2", owner, 1, "hold", "A", "4", "", "", "", -1))]
+            done = pulse("service_done", (1, 2), (), 4)
+            await db.advance([*done, *pulse("settlements", (1, 2), (1, "null", -1), 4)], 4)
+            await db.advance([], 15)
             assert commands(15) == [("transfer", (1, 14), ())]
             assert not await db.peek("history", 15)
             await db.advance(pulse("service_done", (1, 14), (), 16))
             [row] = await db.peek("history", 16)
-            assert isinstance(row.value, tuple) and row.value[:3] == ("copy", owner, "promote")
+            assert isinstance(row.value, tuple) and row.value[:3] == ("run-1-14", owner, "promote")
 
     asyncio.run(run())

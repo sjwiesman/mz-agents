@@ -88,7 +88,7 @@ output assigned_now = assigned | map((id, (job, call)) ->
 
 --   delivery   assignment -> (operation, resource, original offer, bound)
 --
--- Only commands appear here. Tests of skip and transfer messages need the
+-- Only commands appear here. Tests of transfer messages need the
 -- production dispatch fragment. Expose seals directly to check step history
 -- without conflating it with an ordinary reusable answer.
 output delivery = commands | map((id, ((op, (r, (owner, (kind, name, key, target, update, delay),

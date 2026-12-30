@@ -120,7 +120,7 @@ def test_a_replacement_in_doubt_hides_the_old_receipt():
         assert await desk.answer("X") == (DONE, "null")
         desk.ask("X", lambda: [], target="2")
         assert await desk.cut() == ["X"]
-        desk.operations["X"] = f"X@{desk.db.epoch}"
+        desk.operations["X"] = "run-{}-{}".format(*desk.running["X"])
         await desk.cut()
         desk.settle("X", UNKNOWN)
         await desk.cut()

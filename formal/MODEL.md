@@ -10,14 +10,14 @@ On this branch [DDIR](../packages/runtime/src/mz_workflows_runtime/ddp/program/r
 
 [Waits](spec/Waits.tla) separates the positions selected at the assignment pin from later changes. A complete group selects every answer, including refusals. A partial group selects only missing positions and discloses nothing. The complement consists of withheld positions. They carry no operation, observation, cost or grant and count only toward coverage. [Lean](lean/Model.lean) checks that selected and withheld members account for the original group size.
 
-A service assignment authorizes at a fresh fence. DDIR emits one send, skip or ownership transfer. Only send contacts a provider. Every disposition still occupies the slot until a later fenced settlement.
+A service assignment is also the permission to send. It takes the offer as it stands in the cut that assigns it, and that cut covers the fence of every reply it counts. A withdrawal in that cut or before it prevents the call. A later one does not, and a hold is then undone. DDIR emits one send or ownership transfer. Only send contacts a provider. Both occupy the slot until a later fenced settlement.
 
 ## Native source time
 
 [Runtime](../packages/runtime/src/mz_workflows_runtime/engine.py) · [TLC](spec/Timeline.tla) · [Lean](lean/Model.lean) · [Tests](../tests/ddir/test_timeline.py)
 
 - The bridge relays each complete set of signed source edits at its own time. It also relays the last closed millisecond of a progress message. Duplicate closure cannot reopen a timestamp. A worker slot joins at the next new cut.
-- After a reply, delivery check or drain request arrives, read a strict-serializable Materialize timestamp B. With U the first open time, use the first subsequent cut t ≥ max(U, B). Edits at t participate before guarded replies. A later request does not move an earlier request's bound. For example, with U = 101 and B = 105, a stream closed only through 104 still lacks information needed to validate a proposal. If the next cut closes through 120, the reply settles at 120. Its original read pin stays fixed.
+- After a reply or drain request arrives, read a strict-serializable Materialize timestamp B. With U the first open time, use the first subsequent cut t ≥ max(U, B). Edits at t participate before guarded replies. A later request does not move an earlier request's bound. For example, with U = 101 and B = 105, a stream closed only through 104 still lacks information needed to validate a proposal. If the next cut closes through 120, the reply settles at 120. Its original read pin stays fixed.
 - Delaying both signed changes of a timer active on [a,b) to deadline d gives [max(a,d), max(b,d)). Withdrawal at d cancels the wake. Sleep and promotion start at equality. Observations, sampled counts and rolling charges expire at equality. DDIR preserves each transition time even when one frontier passes several deadlines.
 - Root feedback carries a local settlement at t into t + 1. The balance and history change at t. The graph reads the receipt alongside edits at t + 1. A restock then can immediately invalidate a refusal and permit a new attempt. A drain waits until the last such receipt is visible and there are no active jobs. Future timers can still create work.
 
@@ -112,7 +112,7 @@ The runtime does not check that a loop splits its work correctly, because it tru
 [Requests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/src/mz_workflows/runtime/sql/requests.sql) · [Operations](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/src/mz_workflows/runtime/sql/cycle.sql) · [Lean](lean/Effects.lean) · [Materialize tests](https://github.com/sjwiesman/mz-agents/blob/a63416b7f4b2678349b2f11915764d234c78bd30/tests/engine/test_lifecycle.py)
 
 1. [Admission](spec/Admission.tla) restricts an ordinary waiting proof to explicitly awaited actions. A group resumes once all replies are terminal. [Waits](spec/Waits.tla) checks that a partial group discloses nothing and records only missing dependencies. Settlement or expiry between assignment and finish cannot change that selection. The Lean wait lemmas cover arbitrary group lengths. A return, confirmed withdrawal or future sleep establishes a full decision. A stale or ambiguous proof cannot release an existing hold.
-2. [Cycle](spec/Cycle.tla) separates reservation, dispatch, reply, settlement and publication. Only closed reservations may dispatch. A fresh check can skip delivery. Once sent, an answer stays bound to the operation even if the owner becomes stale. Settlement must preserve that answer without another provider call. The bounded progress property `Drains` is local to this cycle.
+2. [Cycle](spec/Cycle.tla) separates admission, reply, settlement and publication. Admission and permission to send are one step, and it takes only an operation that is still wanted. Once sent, an answer stays bound to the operation even if the owner becomes stale. Settlement must preserve that answer without another provider call. The bounded progress property `Drains` is local to this cycle.
 3. [Freshness](spec/Freshness.tla) checks a successful observation with a finite TTL. It expires at equality. Only a demanded observation with valid earlier guards may refresh. An equal payload can restore the witness. A local seal copies an authorized answer at delivery.
 4. [Life](spec/Life.tla) covers refusal memory, continuous ownership, promotion and compensation. A maintained resource can be released on a current decision omitting it. Promotion requires the same owner and target, elapsed delay and a fresh authorization. It preserves the receipt as permanent. A [saga](../src/mz_workflows/saga.py) compensates only its own successful operations, in reverse order. Reused foreign receipts add nothing to its stack.
 
@@ -226,8 +226,8 @@ The view `mw.waiting_requests` reports these answers and takes no part in them. 
 ### DDIR provider assignments
 
 A resource reservation holds a worker slot and what the call takes from
-each pool until its exact (slot, assignment epoch) completes. A fresh cut
-checks authority before delivery. A skip releases the reservation. Once sent, the actual reply
+each pool until its exact (slot, assignment epoch) completes. The cut that
+assigns the slot grants permission to send. The actual reply
 settles even if the owner has left. The resulting hold can then need undo.
 [Dispatch](spec/Dispatch.tla) checks that delayed duplicates cannot free
 a newer assignment. The transport admits one reply per exchange, and the

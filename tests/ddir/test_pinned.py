@@ -199,7 +199,8 @@ def test_mixed_wait_at_pin(missing):
                 assert await db.peek("costs_at", 13) == [Update(q.fingerprint, 1)]
             # A late observation already expired at finish is still missing.
             if missing == ("obs",):
-                assert await db.peek("service", 13) == [Update((1, 13), q.fingerprint)]
+                [sent] = await db.peek("send", 13)
+                assert sent.key == (1, 13)
                 assert not await db.peek("evaluate", 13)
             else:
                 assert await db.peek("evaluate", 13)

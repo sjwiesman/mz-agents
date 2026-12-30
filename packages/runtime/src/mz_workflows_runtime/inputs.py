@@ -65,14 +65,6 @@ class Greeting:
 
 
 @dataclass(frozen=True)
-class Authorize:
-    """Ask whether the offer still stands, and name the operation in case it does."""
-
-    id: AssignmentId
-    operation: str
-
-
-@dataclass(frozen=True)
 class Completion:
     id: AssignmentId
     count: int
@@ -128,7 +120,7 @@ class Question(NamedTuple):
     args: str
 
 
-type WorkerEvent = Slot | Greeting | Authorize | Completion | Lost | Settlement
+type WorkerEvent = Slot | Greeting | Completion | Lost | Settlement
 
 
 def source_change(
@@ -160,7 +152,7 @@ def source_change(
     return channel, Update((source, key), value, diff)
 
 
-def changes(event: Slot | Authorize | Completion | Lost | Settlement, ticket: int, epoch: int):
+def changes(event: Slot | Completion | Lost | Settlement, ticket: int, epoch: int):
     match event:
         case Slot(number, build, process, is_open):
             yield "workers", Update(number, (build, process), 1 if is_open else -1)
@@ -168,8 +160,6 @@ def changes(event: Slot | Authorize | Completion | Lost | Settlement, ticket: in
             yield from pulse("lost", key, (int(fate is not None), reason), epoch)
             if fate is not None:
                 yield from pulse("fates", key, fate, epoch)
-        case Authorize(key, operation):
-            yield from pulse("authorize", key, operation, epoch)
         case Completion(key, count):
             yield from pulse("finish", key, (ticket, count), epoch)
             yield from pulse("fates", key, ANSWERED, epoch)
