@@ -110,28 +110,29 @@ input codes : ((Text, Text), Text);
 --
 --   runtimes    session -> slots for each build
 --   progress    session -> (last input, cut of this row, activation)
---   slots       session -> (slot, process, build) while the worker is connected
---   processes   session -> (process, number of its slots)
+--   slots       (session, slot) -> (process, build) while the worker is connected
+--   processes   (session, process) -> number of its slots
 --
 -- All engines of a runtime are one session, and only its rows are in these tables. So
 -- the column has the same text in every row, and is there because the other engine has
--- several sessions. published_through tells
+-- several sessions. The rest of a key spreads the rows over the threads, since one
+-- thread writes all rows with the same key. published_through tells
 -- whether one is running. A worker that leaves is gone from slots at once. After a
 -- crash the slots stay until the next engine starts.
 output runtimes = engine | map((_, (_, slots, _, _, _)) -> ("runtime", slots));
 output progress = engine | map((_, (_, _, received, published, n)) -> ("runtime", (received, published, n)));
-output slots = connected | map((slot, (build, process, _)) -> ("runtime", (slot, process, build)));
-output processes = connected | map((_, (_, process, _)) -> process) | count | map((process, n) -> ("runtime", (process, n)));
+output slots = connected | map((slot, (build, process, _)) -> (("runtime", slot), (process, build)));
+output processes = connected | map((_, (_, process, _)) -> process) | count | map((process, n) -> (("runtime", process), n));
 
---   running   session -> (slot, start, job, workflow, key, resource, handler,
+--   running   (session, slot) -> (start, job, workflow, key, resource, handler,
 --             verb, operation, end of the lease)
---   leases    session -> (slot, start, end of the lease)
+--   leases    (session, slot) -> (start, end of the lease)
 --
 -- What a job does not have is None, which is NULL in SQL. Kinds count from 0, and -1 means that there is
 -- none, so the names start with an empty one.
 output running = open_jobs | map(((slot, start), (job, fn, key, r, name, kind, op, due)) ->
         let verb = ((kind, 1) add, ",observe,maintain,commit,promote,undo,sample,lookup" split ",") get in
-        ("runtime", (slot, start, job,
+        (("runtime", slot), (start, job,
             (fn, (fn, "") ne) branch Option map_variant None (_ -> ()),
             (key, (fn, "") ne) branch Option map_variant None (_ -> ()),
             (r, (r, "") ne) branch Option map_variant None (_ -> ()),
@@ -140,19 +141,19 @@ output running = open_jobs | map(((slot, start), (job, fn, key, r, name, kind, o
             (op, (op, "") ne) branch Option map_variant None (_ -> ()),
             (due, (due, 0) ne) branch Option map_variant None (_ -> ()))));
 output leases = open_jobs | filter((_, (_, _, _, _, _, _, _, due)) -> (due, 0) ne)
-    | map(((slot, start), (_, _, _, _, _, _, _, due)) -> ("runtime", (slot, start, due)));
+    | map(((slot, start), (_, _, _, _, _, _, _, due)) -> (("runtime", slot), (start, due)));
 
---   evaluation_queue   session -> (workflow, key, since, alone, function)
---   service_queue      session -> (resource, since, alone, workflow, key, handler, verb)
---   isolation          session -> (process, phase)
+--   evaluation_queue   (session, workflow, key) -> (since, alone, function)
+--   service_queue      (session, resource) -> (since, alone, workflow, key, handler, verb)
+--   isolation          (session, process) -> phase
 output evaluation_queue = queued_evaluations | map((o : Owner, (since, lone, fn)) ->
-        ("runtime", (o.workflow, o.key, since, lone, fn)));
+        (("runtime", o.workflow, o.key), (since, lone, fn)));
 output service_queue = queued_services | map((r, (since, lone, fn, key, name, kind)) ->
-        ("runtime", (r, since, lone,
+        (("runtime", r), (since, lone,
             (fn, (fn, "") ne) branch Option map_variant None (_ -> ()),
             (key, (fn, "") ne) branch Option map_variant None (_ -> ()), name,
             ((kind, 1) add, ",observe,maintain,commit,promote,undo,sample,lookup" split ",") get)));
-output isolation = isolated | map((process, phase) -> ("runtime", (process, phase)));
+output isolation = isolated | map((process, phase) -> (("runtime", process), phase));
 
 -- Place in the program
 --   sources.py                     adds the rows of Materialize after this file
