@@ -79,6 +79,12 @@ def switch(conn: psycopg.Connection, fingerprint: str, patience: float, force: b
     activate(conn, fingerprint, force=force)
 
 
+def first(error: BaseException) -> BaseException:
+    while isinstance(error, BaseExceptionGroup):
+        error = error.exceptions[0]
+    return error
+
+
 async def cleanup(url: str, limit: int) -> None:
     async with await connect(url) as db:
         await can_retract(db)
@@ -161,7 +167,7 @@ def main() -> None:
             try:
                 asyncio.run(run(opts.url, opts.port, opts.workers, opts.allow_repeats, opts.journal, limit))
             except* SessionError as group:
-                sys.exit(str(group.exceptions[0]))
+                sys.exit(str(first(group)))
         case "replay":
             asyncio.run(rerun(opts.journal, opts.dataflow_workers))
         case "maintain":
