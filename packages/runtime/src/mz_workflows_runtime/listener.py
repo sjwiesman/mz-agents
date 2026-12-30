@@ -22,7 +22,7 @@ from websockets.typing import Subprotocol
 from mz_workflows_contracts.protocol.session import SUBPROTOCOL
 
 from .bridge import cuts, insert
-from .connections import Connection
+from .connections import Connection, Socket
 from .deployment import installed
 from .engine import INPUTS, PROGRAM, Claim, Close, Effect, Engine, Fence, Publish, Send, Settled
 from .inbox import Inbox
@@ -212,7 +212,7 @@ async def listen(
             return
         links.add(socket)
         try:
-            await Connection(socket, inbox, next(processes), numbers, connections, links, timeout).run()
+            await Connection(cast(Socket, socket), inbox, next(processes), numbers, connections, links, timeout).run()
         finally:
             links.sockets.discard(socket)
 
@@ -233,6 +233,7 @@ async def listen(
             handler,
             host,
             port,
+            create_connection=Socket,
             max_size=MESSAGE,
             # Compressing a frame of 8 MiB takes a quarter of a second, and every process would wait for that.
             compression=None,

@@ -41,6 +41,8 @@ MESSAGE = PIECE + 1024
 # What a worker may have on its way when it begins a frame. Each piece costs its size and OVERHEAD.
 WINDOW = 1 << 20
 OVERHEAD = 64
+# A worker hears of credit in lumps. It never waits for less, because it has the rest.
+LUMP = WINDOW // 4
 # The most workers of one process that are not over.
 WORKERS = 1024
 
@@ -86,6 +88,8 @@ class Lane:
     # Nothing that it still says counts.
     deaf: bool = False
     ending: bool = False
+    # Whether it is in turns.
+    queued: bool = False
 
 
 class Packets:
@@ -139,7 +143,9 @@ class Packets:
         return arrived
 
     def ready(self, number: int):
-        if number not in self.turns:
+        lane = self.lanes[number]
+        if not lane.queued:
+            lane.queued = True
             self.turns.append(number)
 
     def consumed(self, event: Arrived):
@@ -147,7 +153,8 @@ class Packets:
         if event.cost and (lane := self.lanes.get(event.worker)) and not lane.ending:
             lane.credit += event.cost
             lane.returned += event.cost
-            self.ready(event.worker)
+            if lane.returned >= LUMP:
+                self.ready(event.worker)
 
     def send(self, number: int, frame: bytes):
         if (lane := self.lanes.get(number)) and not lane.ending:
@@ -173,7 +180,7 @@ class Packets:
         number = self.turns.popleft()
         lane = self.lanes[number]
         packet = Packet(worker=number)
-        if lane.returned:
+        if lane.returned >= LUMP:
             # A worker that waits for credit can have nothing better to do.
             packet.credit, lane.returned = lane.returned, 0
         elif isinstance(first := lane.out[0], Ended):
@@ -187,6 +194,7 @@ class Packets:
             lane.sent = end if packet.data.more else 0
             if not packet.data.more:
                 lane.out.popleft()
+        lane.queued = bool(lane.out)
         if lane.out:
             self.turns.append(number)
         return number, packet.SerializeToString()

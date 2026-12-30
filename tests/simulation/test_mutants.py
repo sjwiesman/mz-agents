@@ -119,6 +119,10 @@ class Polite:
         finally:
             self.idle.set()
 
+    async def send_all(self, messages):
+        for message in messages:
+            await self.send(message)
+
     async def recv(self):
         await self.idle.wait()
         return await self.socket.recv()
@@ -346,7 +350,7 @@ LATE = upgrade("claim", 40)
 
 # Eight workers behind one slow connection, and more work than it can carry at once.
 NARROW = Schedule(
-    (price(3), *(order(f"o{i}", "hold", at=300) for i in range(12)), stock(12)),
+    (price(3), *(order(f"o{i}", "hold", at=300) for i in range(16)), stock(16)),
     workers=tuple(Worker(process=1) for _ in range(8)),
     slots=8,
     rate=2,
@@ -698,7 +702,7 @@ MUTANTS = {
         requires=("a person reported no effect", "an idempotent action went out again"),
     ),
     "free a letter while its repeat is out": Mutant(
-        program((" * !under_way(op, _) |-", " |-")), explore(1, "settlements"), "right then"
+        program((" * !under_way(op, _) |-", " |-")), explore(2, "settlements"), "right then"
     ),
     "count an answer that a person took back": Mutant(
         program(

@@ -142,6 +142,12 @@ class End:
             raise closed()
         # Otherwise the runtime has not heard yet, and sends into the void.
 
+    async def send_all(self, messages: list[bytes]):
+        for message in messages[:-1]:
+            if self.wire.open and not self.inward.ended:
+                self.outward.put(message)
+        await self.send(messages[-1])
+
     async def _room(self):
         """Wait like a socket whose buffer is full, until this side hears that the connection is over."""
         if not self.outward.room.is_set():
