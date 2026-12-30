@@ -61,8 +61,8 @@ async def run(runtime: AbstractAsyncContextManager[str]) -> None:
 async def rerun(path: Path, workers: int) -> None:
     fingerprint = Fingerprint()
 
-    def see(effect: Effect):
-        fingerprint.see(effect)
+    def see(effect: Effect, sender: int | None):
+        fingerprint.see(effect, sender)
         print(effect)
 
     try:
@@ -157,6 +157,13 @@ def main() -> None:
         "--workers", type=int, default=WORKERS, help="Maximum worker connections of each build (default: %(default)s)"
     )
     command.add_argument(
+        "--shards",
+        type=int,
+        default=1,
+        help="Split the workers among this many processes, each of which can use a core. Only in a container USING "
+        "DDIR RUNTIME (default: %(default)s)",
+    )
+    command.add_argument(
         "--allow-repeats",
         action="store_true",
         help="Run on a database that an earlier session has used. Actions that it completed can happen again",
@@ -210,8 +217,17 @@ def main() -> None:
                     parser.error("a DDIR runtime keeps its own log and repeats nothing: --journal and --allow-repeats")
                 if opts.artifact is None or not Path(opts.artifact).is_file():
                     parser.error("a DDIR runtime needs the application: --artifact or $MZ_WORKFLOWS_ARTIFACT")
-                runtime = resume(Path(opts.artifact).read_bytes(), opts.host, opts.port, workers=opts.workers)
+                runtime = resume(
+                    Path(opts.artifact).read_bytes(),
+                    opts.host,
+                    opts.port,
+                    workers=opts.workers,
+                    shards=opts.shards,
+                    apart=opts.shards > 1,
+                )
             else:
+                if opts.shards != 1:
+                    parser.error("--shards needs a DDIR runtime")
                 runtime = listen(
                     opts.url,
                     opts.host,

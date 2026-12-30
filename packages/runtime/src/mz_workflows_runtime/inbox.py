@@ -1,10 +1,26 @@
-"""The queue in front of the engine. Its order is the only order there is."""
+"""The queue in front of the engine or of a shard. Its order is the only order that this one sees."""
 
 import asyncio
 from collections.abc import Callable
+from typing import Protocol
 
-from .engine import Engine
-from .journal import Entry
+from .journal import Entry, Flush, Received
+
+
+class Part(Protocol):
+    """The engine, or a shard."""
+
+    @property
+    def due(self) -> bool: ...
+
+    @property
+    def full(self) -> bool: ...
+
+    async def start(self) -> None: ...
+
+    async def steps(self, entries: list[Received]) -> None: ...
+
+    async def step(self, entry: Entry) -> None: ...
 
 
 class Inbox:
@@ -37,16 +53,39 @@ class Inbox:
             if not offer.done():
                 offer.set_result(False)
 
-    async def drive(self, engine: Engine, record: Callable[[Entry], None] | None):
+    async def drive(self, engine: Part, record: Callable[[Entry], None] | None):
         try:
             await engine.start()
+            following = None
             while True:
-                entry, done = await self.entries.get()
+                run = [following or await self.entries.get()]
+                following = None
+                peers = set()
+                while isinstance(entry := run[-1][0], Received) and entry.peer not in peers:
+                    peers.add(entry.peer)
+                    if self.entries.empty():
+                        break
+                    run.append(self.entries.get_nowait())
+                else:
+                    if len(run) > 1:
+                        following = run.pop()
+                entries = [entry for entry, _ in run]
                 if record is not None:
-                    # An entry that stops the engine is the last one in the journal.
-                    record(entry)
-                await engine.step(entry)
-                if done is not None and not done.done():
-                    done.set_result(True)
+                    # Entries that stop the engine are the last ones in the journal.
+                    for entry in entries:
+                        record(entry)
+                frames = [entry for entry in entries if isinstance(entry, Received)]
+                if frames:
+                    await engine.steps(frames)
+                else:
+                    await engine.step(entries[0])
+                for _, done in run:
+                    if done is not None and not done.done():
+                        done.set_result(True)
+                # Each batch costs the engine a fence, so the replies of entries that already wait go together.
+                if engine.full or (engine.due and following is None and self.entries.empty()):
+                    if record is not None:
+                        record(Flush())
+                    await engine.step(Flush())
         finally:
             self.close()

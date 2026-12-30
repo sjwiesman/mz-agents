@@ -219,23 +219,29 @@ class Runtime:
 
     async def commit(self, request: web.Request) -> web.Response:
         body = await request.json()
-        assert body.keys() <= {"at", "after", "wait", "events"}
+        assert body.keys() <= {"at", "after", "wait", "hold", "events"}
         async with self.lock:
             assert self.manifest
             if body.get("after") not in (None, self.committed):
                 return web.Response(status=409, text=f"the last commit is at {self.committed}")
+            if (hold := body.get("hold")) is not None:
+                if hold < self.held:
+                    return web.Response(status=410, text=f"the earliest available time is {self.held}")
+                self.held = hold
             self.commits += 1
             number = self.commits
             self.fault(number, "before")
             time = max(body.get("at", 0), self.committed + 1)
             rows = []
             for event in body["events"]:
-                row = Update(parse(event["key"]), parse(event["val"]), event["diff"], time)
+                at = event.get("at", time)
+                assert self.committed < at <= time
+                row = Update(parse(event["key"]), parse(event["val"]), event["diff"], at)
                 rows.append((event["input"], row))
                 if self.manifest["events"][event["input"]] == "pulse":
                     assert event["diff"] > 0
-                    # It ends with the next commit, which is at the next moment or later.
-                    rows.append((event["input"], Update(row.key, row.value, -event["diff"], time + 1)))
+                    # A later commit is at the next moment or later.
+                    rows.append((event["input"], Update(row.key, row.value, -event["diff"], at + 1)))
                 else:
                     self.kept[event["input"], event["key"], event["val"]] += event["diff"]
                     assert self.kept[event["input"], event["key"], event["val"]] >= 0, event
@@ -274,14 +280,17 @@ class Runtime:
             collections.followers.remove(follower)
 
     async def lookup(self, request: web.Request) -> web.Response:
-        body = await request.json()
-        assert self.manifest and body["output"] in self.manifest["lookups"]
-        if body["at"] > self.committed:
-            return web.Response(status=425, text="the outputs have not reached that time")
-        if body["at"] < self.held:
-            return web.Response(status=410, text=f"the earliest available time is {self.held}")
-        rows = await self.db.peek(body["output"], body["at"], parse(body["key"]))
-        return web.json_response([dict(val=term(row.value), diff=row.diff) for row in rows])
+        assert self.manifest
+        found = []
+        for body in await request.json():
+            assert body["output"] in self.manifest["lookups"]
+            if body["at"] > self.committed:
+                return web.Response(status=425, text="the outputs have not reached that time")
+            if body["at"] < self.held:
+                return web.Response(status=410, text=f"the earliest available time is {self.held}")
+            rows = await self.db.peek(body["output"], body["at"], parse(body["key"]))
+            found.append([dict(val=term(row.value), diff=row.diff) for row in rows])
+        return web.json_response(found)
 
     async def hold(self, request: web.Request) -> web.Response:
         at = (await request.json())["at"]

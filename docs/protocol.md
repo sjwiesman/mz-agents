@@ -26,7 +26,7 @@ The process connects to `/connect` with the WebSocket subprotocol `mz-workflows.
 The rest of this document speaks of the frames of one worker. The pieces of a frame keep their order, and the workers do not notice each other:
 
 - **Turns.** Workers that have something to send take turns, one piece at a time, in both directions. A frame of 8 MiB delays the others by one piece.
-- **Credit.** A worker starts with 1 MiB. Each piece costs its size and 64 bytes. A worker can begin a frame while it has any credit left, and finishes it even if that costs more. The runtime gives the credit back once the engine is done with the frame. A limit within a frame would wait forever, because the engine takes only whole frames.
+- **Credit.** A worker starts with 1 MiB. Each piece costs its size and 64 bytes. A worker can begin a frame while it has any credit left, and finishes it even if that costs more. The runtime gives the credit back once the engine is done with the frame. It does so in lumps of at least 256 KiB, so a worker with small frames seldom hears of it. A limit within a frame would wait forever, because the engine takes only whole frames.
 - **Nothing is compressed.** That would take the runtime a quarter of a second for a frame of 8 MiB, and every process would wait for it.
 - **Reading never waits**, neither for the engine nor for a write. The next frame of a worker reaches the engine once the answers to its last one have left, so a worker that asks without reading fills no memory.
 - **The runtime ends each worker exactly once**, and says nothing more about it. It also answers the `end` of a process that way, behind the last frame of the worker. Another worker can take the place only then.
@@ -46,7 +46,7 @@ The runtime closes a connection without the subprotocol with code 1008, and the 
 
 ## How a worker leaves
 
-A worker that wants to stop sends `Leave`, at any time after its `Hello` and also in the middle of a job. The runtime closes its slot and gives it no other job. The job that it has goes on, with every reply and permission that it needs, and its answer counts. A job can cross the `Leave` on the wire. It belongs to the worker as well. When the worker has nothing left the runtime ends it with the cause `LEFT`. A leaving worker does not count towards `--workers`, so its replacement can start at once. If the worker or its connection ends earlier, it is lost like any other.
+A worker that wants to stop sends `Leave`, at any time after its `Hello` and also in the middle of a job. The runtime closes its slot and gives it no other job. The job that it has goes on, with every reply that it needs, and its answer counts. A job can cross the `Leave` on the wire. It belongs to the worker as well. When the worker has nothing left the runtime ends it with the cause `LEFT`. A leaving worker does not count towards `--workers`, so its replacement can start at once. If the worker or its connection ends earlier, it is lost like any other.
 
 ## Sessions
 
@@ -185,15 +185,14 @@ A sampled pool uses a provider count with a pinned start. DDIR discards a count 
 
 ## Provider requests and settlement
 
-DDIR reserves the offer and usage bound when assigning service. The runtime requests authorization at a fresh source fence. [Delivery](../packages/runtime/src/mz_workflows_runtime/ddp/program/delivery.ddp) compares the reserved offer with current authority and emits one [disposition](../packages/runtime/src/mz_workflows_runtime/ddp/program/dispatch.ddp) keyed by assignment.
+DDIR gives a service job its worker and permission to send in one cut. [Delivery](../packages/runtime/src/mz_workflows_runtime/ddp/program/delivery.ddp) takes the offer as it stands there, with its usage bound, and emits one [disposition](../packages/runtime/src/mz_workflows_runtime/ddp/program/dispatch.ddp) keyed by assignment.
 
 | Disposition | Runtime action |
 | --- | --- |
 | `send` | Dispatch the supplied command with its stable operation ID and registered handler arguments. |
-| `skip` | Acknowledge the withdrawn request without a provider call or delivery record. |
 | `transfer` | Acknowledge promotion without a provider call. DDIR carries forward the original receipt and operation identity. |
 
-All three require a separately fenced settlement. Withdrawal after a send cannot erase the obligation to settle it. For external calls the worker echoes the operation ID and assignment. The runtime validates the receipt or definitive refusal and any reported usage. Omitted usage keeps the estimate. Explicit zero releases the reservation. Only an [idempotent](#when-a-worker-or-its-code-fails) action is ever sent again.
+Both require a separately fenced settlement. A withdrawal counts if it is in the cut of the assignment or before it. After that the call goes out. The obligation to settle it stays, and a hold that nobody wants any more is undone. For external calls the worker echoes the operation ID and assignment. The runtime validates the receipt or definitive refusal and any reported usage. Omitted usage keeps the estimate. Explicit zero releases the reservation. Only an [idempotent](#when-a-worker-or-its-code-fails) action is ever sent again.
 
 `Outcome.unknown` says that an action may have happened, and why nobody knows. It frees the worker like any reply, and [doubts.ddp](../packages/runtime/src/mz_workflows_runtime/ddp/program/doubts.ddp) keeps the resource closed. Its evidence is the operation ID with the suffix `:unknown`, so settling the operation under its own ID reruns the reader. `Frame.inquire` carries the original `Act` to a lookup handler. A row in `mw.settlements` has the same effect. The first answer wins, and a person goes before a lookup in the same cut. A refusal by a person does not count while a repeat of an [idempotent](#when-a-worker-or-its-code-fails) action is under way, because the repeat can still take effect. Deleting that row takes the answer back.
 

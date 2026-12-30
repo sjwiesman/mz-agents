@@ -1,5 +1,6 @@
 """Encode signed source rows and worker events in DDP declaration order."""
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Literal, NamedTuple
 
@@ -65,14 +66,6 @@ class Greeting:
 
 
 @dataclass(frozen=True)
-class Authorize:
-    """Ask whether the offer still stands, and name the operation in case it does."""
-
-    id: AssignmentId
-    operation: str
-
-
-@dataclass(frozen=True)
 class Completion:
     id: AssignmentId
     count: int
@@ -128,7 +121,7 @@ class Question(NamedTuple):
     args: str
 
 
-type WorkerEvent = Slot | Greeting | Authorize | Completion | Lost | Settlement
+type WorkerEvent = Slot | Greeting | Completion | Lost | Settlement
 
 
 def source_change(
@@ -163,27 +156,37 @@ def source_change(
     return channel, Update((source, key), value, diff)
 
 
-def changes(event: Slot | Authorize | Completion | Lost | Settlement, ticket: int, epoch: int):
+def worker(slot: Slot) -> Change:
+    return "workers", Update(slot.number, (slot.build, slot.process), 1 if slot.open else -1)
+
+
+def outcome(event: Completion | Lost | Settlement) -> Iterator[Change]:
+    """How a job ended. These rows count only at the time of the cut that takes the event."""
     match event:
-        case Slot(number, build, process, is_open):
-            yield "workers", Update(number, (build, process), 1 if is_open else -1)
         case Lost(key, fate, reason):
-            yield from pulse("lost", key, (int(fate is not None), reason), epoch)
+            yield "lost", Update(key, (int(fate is not None), reason))
             if fate is not None:
-                yield from pulse("fates", key, fate, epoch)
-        case Authorize(key, operation):
-            yield from pulse("authorize", key, operation, epoch)
-        case Completion(key, count):
-            yield from pulse("finish", key, (ticket, count), epoch)
-            yield from pulse("fates", key, ANSWERED, epoch)
-        case Settlement(key, outcome, fate):
+                yield "fates", Update(key, fate)
+        case Completion(key):
+            yield "fates", Update(key, ANSWERED)
+        case Settlement(key, result, fate):
             if fate is not None:
-                yield from pulse("fates", key, fate, epoch)
-            yield from pulse("service_done", key, (), epoch)
-            if isinstance(outcome, int):
-                yield from pulse("reports", key, outcome, epoch)
-            elif outcome is not None:
-                yield from pulse("settlements", key, outcome, epoch)
+                yield "fates", Update(key, fate)
+            yield "service_done", Update(key)
+            if isinstance(result, int):
+                yield "reports", Update(key, result)
+            elif result is not None:
+                yield "settlements", Update(key, result)
+
+
+def changes(event: Slot | Completion | Lost | Settlement, ticket: int, epoch: int) -> Iterator[Change]:
+    if isinstance(event, Slot):
+        yield worker(event)
+        return
+    if isinstance(event, Completion):
+        yield from pulse("finish", event.id, (ticket, event.count), epoch)
+    for name, row in outcome(event):
+        yield from pulse(name, row.key, row.value, epoch)
 
 
 class Review(NamedTuple):

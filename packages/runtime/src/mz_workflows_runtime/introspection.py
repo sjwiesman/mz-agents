@@ -118,7 +118,7 @@ class Introspection:
                 else:
                     add("finishes", *assignment, stamp, checked(str, row.value))
 
-        for disposition in ("send", "skip", "transfer"):
+        for disposition in ("send", "transfer"):
             for row in delta.get(disposition, []):
                 if row.diff < 0:
                     continue

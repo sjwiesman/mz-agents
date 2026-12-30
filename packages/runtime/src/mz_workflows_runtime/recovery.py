@@ -14,9 +14,8 @@ to the next one. How a job ends depends on what may have happened:
 
     the job                          what the engine records
     an evaluation                    lost, and nobody is to blame. It runs again
-    a call without permission        nothing. The offer stands
-    a promotion with permission      done. It needs no worker
-    any other call with permission   no answer. A question is asked again. An action has an unknown outcome
+    a promotion                      done. It needs no worker
+    any other call                   no answer. A question is asked again. An action has an unknown outcome
 
 A worker of the old engine can still be at such a call. That is also so for a worker that lost its connection, and
 doubts.ddp covers both.
@@ -78,8 +77,6 @@ def ending(row: Update) -> Lost | Settlement:
     job, workflow, key, _, name, kind, operation, _ = checked(OPEN_JOB, row.value)
     if job == "evaluation":
         return Lost(id, None, RESTART)
-    if not operation:
-        return Settlement(id)
     if kind == PROMOTE:
         return Settlement(id, disposition="transferred")
     command = Command(operation, (workflow, key), kind, name, "", "", "", "", "", -1)
@@ -135,18 +132,16 @@ class DurableEngine(Engine):
         self.fits: dict[Change, Change | tuple[()]] = {}
         self.replies.closed = db.epoch
 
-    async def start(self):
-        await super().start()
-        self.tails["in_doubt"] = await self.db.tail("in_doubt")
+    names = ("allocations", "bindings", "in_doubt", "invalid")
 
-    async def dispatch(self, stamp: int, delta: dict[str, list[Update]]):
+    def read(self, delta: dict[str, list[Update]]):
         for row in sorted(delta.pop("in_doubt", ()), key=lambda row: row.diff):
             operation = checked(str, row.key)
             if row.diff > 0:
                 self.doubts[operation] = checked(IN_DOUBT, row.value)
             else:
                 self.doubts.pop(operation, None)
-        await super().dispatch(stamp, delta)
+        super().read(delta)
 
     def rows(self, cut: Cut) -> Iterator[Change]:
         for name, row in cut.rows:

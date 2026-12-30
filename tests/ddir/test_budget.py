@@ -4,9 +4,10 @@ import asyncio
 
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_runtime.codec import Update, checked
-from mz_workflows_runtime.engine import ASSIGNMENT, EVALUATION, INPUTS, PROGRAM
+from mz_workflows_runtime.engine import INPUTS, PROGRAM
 from mz_workflows_runtime.registration import registration
 from mz_workflows_runtime.server import pulse, server
+from mz_workflows_runtime.shard import ASSIGNMENT, EVALUATION
 from scripts.measure_stream import DEPLOYED, OWNER, app, record
 from tests.protocol.relay import Relay
 

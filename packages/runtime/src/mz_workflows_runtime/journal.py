@@ -4,16 +4,23 @@ The engine is a function of its program and this log. Whatever happens in the wo
 one entry first, and the engine reacts to the entry. The same log therefore gives the same frames and the
 same mirror rows, on any machine and with any number of dataflow threads.
 
-One JSON array per line:
+One JSON array per line. It begins with the shard that took the entry, or null for the engine:
 
-    ["Boot", 3, "4f1c...", 2, 30.0]
-    ["Cut", 1800000000000, [["builds", ["9c2e...", ""], "CgZxdW90...", 1, 0], ["active", ["9c2e...", ""], [], 1, 0]]]
-    ["Cut", 1800000000100, [["rows", ["app.orders", "A17"], "{\\"boxes\\":3}", 1, 0]]]
-    ["Connected", 1, 1]
-    ["Received", 1, "CAUS..."]
-    ["Fenced", 1, 1800000000040]
-    ["Disconnected", 1]
-    ["Gone", 1]
+    [null, "Boot", 7, "4f1c...", 2, 30.0, 2, 1]
+    [null, "Cut", 1800000000000, [["builds", ["9c2e...", ""], "CgZx...", 1, 0], ["active", ["9c2e...", ""], [], 1, 0]]]
+    [0, "Told", null]
+    [null, "Cut", 1800000000100, [["rows", ["app.orders", "A17"], "{\\"boxes\\":3}", 1, 0]]]
+    [0, "Connected", 1, 1]
+    [0, "Received", 1, "CAUS..."]
+    [null, "Told", 0]
+    [null, "Fenced", 1, 1800000000040]
+    [null, "Results", 1800000000100]
+    [0, "Flush"]
+    [0, "Disconnected", 1]
+    [0, "Gone", 1]
+
+A message between the engine and a shard follows from the entries before it, so the log says only when it came and
+who sent it. Two messages with the same sender and the same receiver arrive in the order they were sent.
 
 The entries hold application rows and provider answers. Treat the file like the database.
 """
@@ -28,9 +35,10 @@ from typing import Any
 
 from .bridge import Cut
 from .codec import Items, Term, Update
+from .messages import Message
 
 log = logging.getLogger(__name__)
-FORMAT = 5
+FORMAT = 7
 
 
 @dataclass(frozen=True)
@@ -38,9 +46,11 @@ class Boot:
     """The first entry. session is the only random value that the runtime ever uses."""
 
     session: str
-    # The most workers of one build, and how many seconds a run may take.
+    # The most workers of one build, how many seconds a run may take, and how many cuts can wait for their results.
     workers: int
     timeout: float
+    ahead: int
+    shards: int
 
 
 @dataclass(frozen=True)
@@ -80,14 +90,36 @@ class Fenced:
 
 
 @dataclass(frozen=True)
+class Results:
+    """The outputs are complete through this time. The commits before it determine what they hold."""
+
+    time: int
+
+
+@dataclass(frozen=True)
 class Idle:
     """Somebody wants to know when nothing is left to do."""
 
     token: int
 
 
-type Entry = Boot | Cut | Connected | Received | Disconnected | Gone | Fenced | Idle
-KINDS = {kind.__name__: kind for kind in (Boot, Connected, Received, Disconnected, Gone, Fenced, Idle)}
+@dataclass(frozen=True)
+class Told:
+    """A message from a shard, or from the engine to one. A log does not have what it says."""
+
+    sender: int | None
+    message: Message | None = None
+
+
+@dataclass(frozen=True)
+class Flush:
+    """The shard has nothing else to do, or enough to say."""
+
+
+type Entry = Boot | Cut | Connected | Received | Disconnected | Gone | Fenced | Results | Idle | Told | Flush
+KINDS = {
+    kind.__name__: kind for kind in (Boot, Connected, Received, Disconnected, Gone, Fenced, Results, Idle, Told, Flush)
+}
 
 
 def _plain(value: Term) -> Term:
@@ -101,7 +133,7 @@ def _term(value: Any) -> Term:
     return tuple(map(_term, value)) if isinstance(value, list) else value
 
 
-def encode(entry: Entry) -> str:
+def encode(entry: Entry, shard: int | None = None) -> str:
     fields: tuple[Any, ...]
     match entry:
         case Cut(time, rows):
@@ -110,13 +142,19 @@ def encode(entry: Entry) -> str:
             fields = FORMAT, *astuple(entry)
         case Received(peer, data):
             fields = peer, base64.b64encode(data).decode()
+        case Told(sender):
+            fields = (sender,)
         case _:
             fields = astuple(entry)
-    return json.dumps([type(entry).__name__, *fields], separators=(",", ":"))
+    return json.dumps([shard, type(entry).__name__, *fields], separators=(",", ":"))
 
 
-def decode(line: str) -> Entry:
-    kind, *fields = json.loads(line)
+def decode(line: str) -> tuple[int | None, Entry]:
+    shard, kind, *fields = json.loads(line)
+    return shard, _entry(kind, fields)
+
+
+def _entry(kind: str, fields: list[Any]) -> Entry:
     match kind:
         case "Cut":
             time, rows = fields
@@ -132,7 +170,8 @@ def decode(line: str) -> Entry:
             return KINDS[kind](*fields)
 
 
-def read(path: Path) -> Iterator[Entry]:
+def read(path: Path) -> Iterator[tuple[int | None, Entry]]:
+    """Each entry, with the shard that took it."""
     with path.open(encoding="utf-8") as lines:
         for line in lines:
             # A process that was killed can leave half a line at the end.
@@ -140,18 +179,18 @@ def read(path: Path) -> Iterator[Entry]:
                 yield decode(line)
 
 
-def writer(path: Path, limit: int) -> Callable[[Entry], None]:
+def writer(path: Path, limit: int) -> Callable[..., None]:
     """Record entries until the file has limit bytes. Any prefix of a log can be replayed, but no suffix can."""
     # Only the owner may read it, and an earlier recording is never overwritten.
     path.touch(mode=0o600, exist_ok=False)
     file = path.open("w", encoding="utf-8")
     size = 0
 
-    def write(entry: Entry):
+    def write(entry: Entry, shard: int | None = None):
         nonlocal size
         if file.closed:
             return
-        line = encode(entry) + "\n"
+        line = encode(entry, shard) + "\n"
         size += len(line)
         if size > limit:
             log.warning("The journal %s reached its limit and stops here. The runtime continues.", path)

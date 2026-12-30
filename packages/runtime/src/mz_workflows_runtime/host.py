@@ -40,7 +40,7 @@ log = logging.getLogger(__name__)
 # Rows of these count at one time only. The runtime withdraws them by itself.
 PULSES = frozenset(
     {
-        *("authorize", "fates", "finish", "lost", "reports", "service_done", "settlements"),
+        *("fates", "finish", "lost", "reports", "service_done", "settlements"),
         # What a stream stages.
         *("branch", "end", "hidden", "hit", "intent", "item", "link", "observation", "proposal"),
         *("read", "reread", "reverse", "rule", "stock", "use"),
@@ -76,8 +76,6 @@ OUTPUTS = {
         "release_labels": "admission text, label text, value text",
         "send": f"{SLOT}, operation text, owner jsonb, verb bigint, action text, action_key text, target text, "
         "previous text, receipt text, prior text, usage_limit bigint",
-        "service": f"{SLOT}, resource text",
-        "skip": SLOT,
         "standing": f"{ENTRY}, value text",
         "transfer": SLOT,
         "waiting": f"request text, part text, {OWNER}, action text, action_key text, reason text, name text, "
@@ -98,13 +96,6 @@ OUTPUTS = {
         "slots": "session text, slot bigint, process bigint, fingerprint text",
     },
 }
-# The engine reacts to these. The others are for SQL.
-FOLLOWED = frozenset(
-    {
-        *("allocations", "bindings", "evaluate", "in_doubt", "invalid"),
-        *("overdue", "send", "service", "skip", "transfer"),
-    }
-)
 
 
 class Starting(ServerError):
@@ -176,22 +167,31 @@ def manifest(deployed: Deployed, inputs: Iterable[str]) -> dict[str, Any]:
     }
 
 
-class Host(Server):
-    """The runtime as the engine sees it, with the methods of a private server."""
+JSON = {"Content-Type": "application/json"}
 
-    def __init__(self, http: aiohttp.ClientSession, inputs: tuple[str, ...], deployed: Deployed):
-        self.http, self.inputs, self.deployed = http, inputs, deployed
-        # The last cut, which is also the time of the last commit.
-        self.epoch = 0
-        self.staged: list[Change] = []
+
+def event(name: str, row: Update) -> dict[str, Any]:
+    return {"input": name, "key": term(row.key), "val": term(row.value), "diff": row.diff}
+
+
+class Window(Server):
+    """What the outputs of the runtime hold. It has a stream of changes of its own, and commits nothing."""
+
+    def __init__(self, http: aiohttp.ClientSession, since: int, index: int = 0, shards: int = 1):
+        self.http, self.since, self.index, self.shards = http, since, index, shards
+        # What waits for the next request of lookups, by output, epoch and key.
+        self.lookups: dict[tuple[str, int, str], asyncio.Future[list[dict[str, Any]]]] = {}
         self.tails: dict[str, Tail] = {}
         self.changed: AsyncGenerator[tuple[int, dict[str, list[Update]]]] | None = None
-        self.held = 0
 
     async def call(self, method: str, path: str, body: object = None) -> Any:
         """One request. An answer that is lost leaves open whether it was carried out, so the engine has to end."""
         try:
-            async with self.http.request(method, path, json=body) as response:
+            raw = isinstance(body, bytes)
+            data, headers = (body, JSON) if raw else (None, None)
+            async with self.http.request(
+                method, path, data=data, json=None if raw else body, headers=headers
+            ) as response:
                 data = await response.read()
         except aiohttp.ClientConnectorError as error:
             raise Starting(f"{method} {path}: {error}") from error
@@ -208,6 +208,104 @@ class Host(Server):
         if response.status != 200:
             raise ServerError(f"{method} {path}: {response.status} {data.decode()}")
         return json.loads(data) if data else None
+
+    async def changes(
+        self, side: str, names: Iterable[str], start: int | None = None
+    ) -> AsyncGenerator[tuple[int, dict[str, list[Update]]]]:
+        """Follow inputs or outputs from this time on, or from their present contents.
+
+        Each item closes every time before the first number.
+        """
+        params = {side: ",".join(names)} | ({} if start is None else {"from": str(start)})
+        try:
+            async with self.http.get("/changes", params=params) as response:
+                if response.status != 200:
+                    raise ServerError(f"GET /changes: {response.status} {await response.text()}")
+                async with aclosing(lines(response.content)) as received:
+                    async for line in received:
+                        cut = json.loads(line)
+                        if cut["upper"] is None:
+                            break
+                        yield (
+                            cut["upper"],
+                            {
+                                name: [
+                                    Update(parse(c["key"]), parse(c["val"]), c["diff"], c["time"])
+                                    for c in rows
+                                    if self.mine(c["key"])
+                                ]
+                                for name, rows in cut["changes"].items()
+                            },
+                        )
+        except (aiohttp.ClientError, OSError) as error:
+            raise ServerError(f"GET /changes: {error or type(error).__name__}") from error
+        raise ServerError(f"the DDIR runtime no longer sends its {side}")
+
+    async def tail(self, name: str) -> Tail:
+        """What the engine does not follow stays empty."""
+        if self.changed is not None:
+            raise ServerError("the tails are open")
+        return self.tails.setdefault(name, Tail())
+
+    def mine(self, key: str) -> bool:
+        """Every output that several shards follow has the slot first. This is cheaper than parsing the row."""
+        return self.shards == 1 or int(key[len("tuple(") : key.index(",")]) % self.shards == self.index
+
+    async def follow(self, epoch: int):
+        """Read the tails until they are complete through this commit. SQL can read the tables a little later."""
+        if self.changed is None and self.tails:
+            self.changed = self.changes("outputs", sorted(self.tails), self.since)
+        while self.changed is not None and any(tail.upper <= epoch for tail in self.tails.values()):
+            upper, delta = await anext(self.changed)
+            for name, rows in delta.items():
+                self.tails[name].pending.extend(rows)
+            for tail in self.tails.values():
+                tail.upper = upper
+
+    async def peek(self, name: str, epoch: int, key: Term | None = None) -> list[Update]:
+        if key is None:
+            raise ServerError("a lookup needs a key")
+        lookup = name, epoch, term(key)
+        if (found := self.lookups.get(lookup)) is None:
+            found = self.lookups[lookup] = asyncio.get_running_loop().create_future()
+            if len(self.lookups) == 1:
+                # This gives everybody who can run now the time to ask too, so that one request serves them all.
+                self.asking = asyncio.create_task(self.look_up())
+        return [Update(key, parse(row["val"]), row["diff"]) for row in await asyncio.shield(found)]
+
+    async def look_up(self):
+        await asyncio.sleep(0)
+        lookups, self.lookups = self.lookups, {}
+        body = [{"output": name, "key": key, "at": epoch} for name, epoch, key in lookups]
+        try:
+            for found, rows in zip(lookups.values(), await self.call("POST", "/lookup", body), strict=True):
+                found.set_result(rows)
+        except ServerError as error:
+            for found in lookups.values():
+                found.set_exception(error)
+        finally:
+            for found in lookups.values():
+                found.cancel()  # This does nothing to an answer.
+
+    def pack(self, rows: list[Change]) -> bytes:
+        """The runtime withdraws these rows by itself."""
+        return json.dumps([event(name, row) for name, row in rows], separators=(",", ":")).encode()[1:-1]
+
+
+class Host(Window):
+    """The runtime as the engine sees it, with the methods of a private server."""
+
+    def __init__(self, http: aiohttp.ClientSession, inputs: tuple[str, ...], deployed: Deployed):
+        super().__init__(http, 0)
+        self.inputs, self.deployed = inputs, deployed
+        # The last cut, which is also the time of the last commit.
+        self.epoch = 0
+        self.posts: dict[int, asyncio.Task[None]] = {}
+        self.held = 0
+
+    def window(self, index: int, shards: int) -> Window:
+        """Everything after the last commit."""
+        return Window(self.http, self.epoch + 1, index, shards)
 
     async def install(self):
         """Hand over the program, and wait until Materialize has made its tables."""
@@ -248,34 +346,6 @@ class Host(Server):
         """At or after every write to Materialize that was committed before this request."""
         return (await self.call("GET", "/now"))["now"]
 
-    async def changes(
-        self, side: str, names: Iterable[str], start: int | None = None
-    ) -> AsyncGenerator[tuple[int, dict[str, list[Update]]]]:
-        """Follow inputs or outputs from this time on, or from their present contents.
-
-        Each item closes every time before the first number.
-        """
-        params = {side: ",".join(names)} | ({} if start is None else {"from": str(start)})
-        try:
-            async with self.http.get("/changes", params=params) as response:
-                if response.status != 200:
-                    raise ServerError(f"GET /changes: {response.status} {await response.text()}")
-                async with aclosing(lines(response.content)) as received:
-                    async for line in received:
-                        cut = json.loads(line)
-                        if cut["upper"] is None:
-                            break
-                        yield (
-                            cut["upper"],
-                            {
-                                name: [Update(parse(c["key"]), parse(c["val"]), c["diff"], c["time"]) for c in rows]
-                                for name, rows in cut["changes"].items()
-                            },
-                        )
-        except (aiohttp.ClientError, OSError) as error:
-            raise ServerError(f"GET /changes: {error or type(error).__name__}") from error
-        raise ServerError(f"the DDIR runtime no longer sends its {side}")
-
     async def contents(self, *names: str) -> dict[str, list[Update]]:
         """What these outputs hold after the last cut."""
         found: dict[str, Counter[tuple[Term, Term]]] = {name: Counter() for name in names}
@@ -289,75 +359,59 @@ class Host(Server):
         return {name: [Update(k, v, n) for (k, v), n in rows.items() if n] for name, rows in found.items()}
 
     async def tail(self, name: str) -> Tail:
-        """What the engine does not follow stays empty."""
-        if self.changed is not None:
-            raise ServerError("the tails are open")
-        return self.tails.setdefault(name, Tail())
+        self.since = self.epoch + 1
+        return await super().tail(name)
 
     async def follow(self, epoch: int):
-        """Read the tails until they are complete through this epoch. By then everything is in the tables too."""
-        assert self.changed is not None
-        while any(tail.upper <= epoch for tail in self.tails.values()):
-            upper, delta = await anext(self.changed)
-            for name, rows in delta.items():
-                self.tails[name].pending.extend(rows)
-            for tail in self.tails.values():
-                tail.upper = upper
+        await self.posts[epoch]
+        del self.posts[epoch]
+        await super().follow(epoch)
+        self.complete = epoch
 
-    async def peek(self, name: str, epoch: int, key: Term | None = None) -> list[Update]:
-        if key is None:
-            raise ServerError("a lookup needs a key")
-        found = await self.call("POST", "/lookup", {"output": name, "key": term(key), "at": epoch})
-        return [Update(key, parse(row["val"]), row["diff"]) for row in found]
+    async def commit(self, rows: Iterable[Change] = (), through: int | None = None, packs: Iterable[bytes] = ()) -> int:
+        """Send a cut. follow raises whatever goes wrong.
 
-    async def stage(self, rows: Iterable[Change]):
-        """Nothing reads these before the next cut, so they need not be durable before it either."""
-        time = self.epoch + 1
-        self.staged.extend((name, Update(row.key, row.value, 1, time)) for name, row in rows)
-
-    async def advance(self, rows: Iterable[Change] = (), through: int | None = None) -> int:
-        """Commit a cut and wait for what the program makes of it.
-
-        A cut has a time of its own, and staged facts have the one right after the last cut. So there can be two
-        commits. An engine that ends between them leaves facts of a stream without its finish. recovery.py ends
-        that run, and the program then drops the facts.
+        Nothing leaves the engine because of a cut before its results are there, so nobody has to know when it is
+        durable.
         """
         epoch = self.epoch + 1 if through is None else through
         if epoch <= self.epoch:
             raise ValueError("cannot reopen a closed timestamp")
-        if self.changed is None:
-            followed = sorted(FOLLOWED & self.tails.keys())
-            if followed:
-                self.changed = self.changes("outputs", followed, self.epoch + 1)
-        times: dict[int, list[dict]] = defaultdict(list)
-        times[epoch] = []
-        for channel, row in [*self.staged, *rows]:
+        events = []
+        for channel, row in rows:
             if channel not in self.inputs:
                 raise ValueError(f"unknown input {channel!r}")
-            if channel in PULSES and row.diff < 0:
-                continue
-            times[row.time or epoch].append(
-                {"input": channel, "key": term(row.key), "val": term(row.value), "diff": row.diff}
-            )
-        self.staged = []
-        for time, events in sorted(times.items()):
-            done = await self.call("POST", "/events", {"at": time, "after": self.epoch, "events": events})
-            if done["committed"] != time:
-                raise ServerError(f"the runtime has committed at {done['committed']} instead of {time}")
-            self.epoch = time
-        if self.changed is not None:
-            await self.follow(epoch)
+            if channel not in PULSES or row.diff > 0:
+                events.append(event(channel, row))
+        body = {"at": epoch, "after": self.epoch}
+        if self.held:
+            body["hold"] = self.held
+        parts = [part for part in (json.dumps(events, separators=(",", ":")).encode()[1:-1], *packs) if part]
+        data = json.dumps(body).encode()[:-1] + b', "events": [' + b",".join(parts) + b"]}"
+        self.posts[epoch] = asyncio.create_task(self.post(epoch, data, self.posts.get(self.epoch)))
+        self.epoch = epoch
         return epoch
 
+    async def post(self, epoch: int, body: bytes, before: asyncio.Task[None] | None):
+        if before is not None:
+            await asyncio.shield(before)
+        done = await self.call("POST", "/events", body)
+        if done["committed"] != epoch:
+            raise ServerError(f"the runtime has committed at {done['committed']} instead of {epoch}")
+
+    async def close(self):
+        for post in self.posts.values():
+            post.cancel()
+        await asyncio.gather(*self.posts.values(), return_exceptions=True)
+
     async def trim(self, floors: dict[str, int]):
-        """Keep the cuts that a running evaluation reads. The runtime forgets this after a minute.
+        """Keep the cuts that a running evaluation reads. The next commit tells the runtime, which forgets it after a
+        minute.
 
         It has one floor for all outputs. The engine names the floor of rows only when it moves. The other outputs
         need no history.
         """
         self.held = max(self.held, floors.get("rows", 0))
-        if self.held:
-            await self.call("POST", "/hold", {"at": self.held})
 
     async def cuts(self) -> AsyncGenerator[Cut]:
         """What the engine follows, with one cut for each time at which a relation changed.
@@ -387,7 +441,7 @@ class Host(Server):
 
 
 @asynccontextmanager
-async def runtime(deployed: Deployed, inputs: tuple[str, ...]) -> AsyncGenerator[Host]:
+async def dial() -> AsyncGenerator[aiohttp.ClientSession]:
     """Connect to the DDIR runtime that Materialize gave to this container."""
     url = os.environ["MZ_DDIR_RUNTIME_URL"]
     connector = None
@@ -399,6 +453,16 @@ async def runtime(deployed: Deployed, inputs: tuple[str, ...]) -> AsyncGenerator
         headers={"Authorization": f"Bearer {os.environ['MZ_DDIR_RUNTIME_TOKEN']}"},
         timeout=aiohttp.ClientTimeout(total=None, sock_connect=10),
     ) as http:
+        yield http
+
+
+@asynccontextmanager
+async def runtime(deployed: Deployed, inputs: tuple[str, ...]) -> AsyncGenerator[Host]:
+    """The runtime, with the program in it."""
+    async with dial() as http:
         client = Host(http, inputs, deployed)
         await client.install()
-        yield client
+        try:
+            yield client
+        finally:
+            await client.close()

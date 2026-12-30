@@ -33,13 +33,13 @@ from datetime import timedelta
 from itertools import count
 from typing import Any
 
-from websockets.asyncio.server import ServerConnection, serve
+from websockets.asyncio.server import serve
 from websockets.typing import Subprotocol
 
 from mz_workflows import App
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import SUBPROTOCOL
-from mz_workflows_runtime.connections import Connection
+from mz_workflows_runtime.connections import Connection, Socket
 from mz_workflows_runtime.engine import Send
 from mz_workflows_runtime.inbox import Inbox
 from mz_workflows_runtime.journal import Entry, Gone, Received
@@ -93,8 +93,15 @@ class Office:
         self.ready: list[int] = []
         self.lost = False
 
+    # Its answers leave at once.
+    due = full = False
+
     async def start(self):
         """The inbox starts its engine."""
+
+    async def steps(self, entries: list[Received]):
+        for entry in entries:
+            await self.step(entry)
 
     async def step(self, entry: Entry):
         match entry:
@@ -105,7 +112,7 @@ class Office:
             case Gone():
                 self.lost = True
 
-    async def accept(self, socket: ServerConnection):
+    async def accept(self, socket: Any):
         numbers, connections = self.numbers, self.connections
         await Connection(socket, self.inbox, next(self.processes), numbers, connections, self, 60).run()
 
@@ -150,7 +157,15 @@ async def measure(kind: str, shared: bool, seconds: float) -> dict[str, object]:
         drive = tasks.create_task(office.inbox.drive(engine, None))
         select = lambda _, offered: Subprotocol(SUBPROTOCOL)  # noqa: E731
         server = await stack.enter_async_context(
-            serve(office.accept, "127.0.0.1", 0, max_size=MESSAGE, select_subprotocol=select, compression=None)
+            serve(
+                office.accept,
+                "127.0.0.1",
+                0,
+                create_connection=Socket,
+                max_size=MESSAGE,
+                select_subprotocol=select,
+                compression=None,
+            )
         )
         address = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/connect"
         each = WORKERS if shared else 1

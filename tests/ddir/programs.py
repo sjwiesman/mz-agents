@@ -17,7 +17,6 @@ GUARD_INPUTS = ("checks", "edits", "replies")
 INPUTS = (
     "activated",
     "alone",
-    "authorize",
     "bindings",
     "blocked_sources",
     "branches",

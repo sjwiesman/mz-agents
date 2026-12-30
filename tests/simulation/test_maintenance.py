@@ -83,12 +83,13 @@ class Mirror:
         assert retired > 0 and len(self.rows) == len(self.heads)
 
 
-@pytest.mark.parametrize("seed", range(8))
+# Some seeds, such as 0, replace no answer, and then nothing can retire.
+@pytest.mark.parametrize("seed", [*range(1, 8), 16])
 def test_retention(seed):
     family = ("timers", "graph", "accounting", "decisions")[seed % 4]
     plan = explore(seed, family)
     floors = dict.fromkeys(LOOKUPS, 0)
-    close, request = Engine.close, Direct.request
+    finish, request = Engine.finish, Direct.request
 
     async def traced(db, command, **kwargs):
         result = await request(db, command, **kwargs)
@@ -101,16 +102,16 @@ def test_retention(seed):
                     floors[name] = int(stamp)
         return result
 
-    async def checked(engine, cut, replies):
-        await close(engine, cut, replies)
-        pinned = [s.epoch for s in engine.slots.values() if s.epoch is not None]
+    async def checked(engine, cut, reports):
+        await finish(engine, cut, reports)
+        pinned = [report.oldest for report in reports if report.oldest is not None]
         # A trim beyond a live pin loses its snapshot. A floor that fails to
         # advance after release keeps unnecessary versions indefinitely.
         assert set(floors.values()) == {min(pinned, default=cut.time)}
 
     async def simulate():
         world = World(plan, None)
-        with patch.object(Engine, "close", checked), patch.object(Direct, "request", traced):
+        with patch.object(Engine, "finish", checked), patch.object(Direct, "request", traced):
             result = await world.run()
         assert not result.broken, result.broken
         assert all(floors.values())

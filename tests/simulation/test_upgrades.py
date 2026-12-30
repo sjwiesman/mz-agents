@@ -81,6 +81,8 @@ class Catalog:
             return Rows([(self.active,)])
         if "mw.confirmed" in query:
             return Rows(self.pending)
+        if "information_schema.tables" in query:
+            return Rows([(1,)])
         if query.startswith("SELECT workers"):
             return Rows([(self.workers,)])
         if query.startswith("INSERT INTO deployment"):

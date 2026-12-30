@@ -68,7 +68,7 @@ class Direct(Server):
 
     def __init__(self, process: subprocess.Popen[bytes], inputs: tuple[str, ...]):
         self.process = process
-        self.epoch = 0
+        self.epoch = self.complete = 0
         self.inputs = inputs
         self.sent = 0
         self.following: dict[str, Tail] = {}

@@ -14,7 +14,7 @@ from mz_workflows.sdk.app import App
 from mz_workflows_contracts.protocol.packet_pb2 import Cause
 from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_runtime.codec import Update
-from mz_workflows_runtime.engine import Close, Engine, Fence, Send, Worker
+from mz_workflows_runtime.engine import Close, Send
 from mz_workflows_runtime.inputs import (
     COMMIT,
     MAINTAIN,
@@ -22,7 +22,6 @@ from mz_workflows_runtime.inputs import (
     OBSERVE,
     SILENT,
     AssignmentId,
-    Authorize,
     DeclarationInput,
     Intent,
     Lost,
@@ -37,6 +36,7 @@ from mz_workflows_runtime.journal import Gone
 from mz_workflows_runtime.providers import History
 from mz_workflows_runtime.registry import load
 from mz_workflows_runtime.server import pulse, server
+from mz_workflows_runtime.shard import Shard, Worker
 from tests.ddir.programs import INPUTS, PROGRAM
 from tests.rules import call_policy
 from tests.simulation.line import places
@@ -98,17 +98,16 @@ def test_the_log_names_the_jobs_of_a_dead_process(caplog):
         async def ask(zone: str) -> str:
             return zone
 
-        engine, deployed = Engine(AsyncMock(), "session", 3, 30, AsyncMock()), load(app.build_artifact())
+        shard, deployed = Shard(AsyncMock(), "session", 0, 1, True, AsyncMock()), load(app.build_artifact())
         for number, process in ((1, 5), (2, 5), (3, 6)):
-            engine.processes[number] = process
-            engine.peers[number] = engine.slots[number] = Worker(number, number, process, deployed)
+            shard.processes[number] = process
+            shard.peers[number] = shard.slots[number] = Worker(number, number, process, deployed)
         command = ("op", ("quote", "a"), OBSERVE, "ask", "", '["West"]', "", "", "", -1)
-        await engine.dispatch(4, {"service": [Update((1, 4), "r")]})
-        await engine.dispatch(5, {"send": [Update((1, 4), command)]})
-        await engine.step(Gone(5))
-        assert set(engine.peers) == {3}
+        await shard.dispatch(4, {"send": [Update((1, 4), command)]})
+        await shard.step(Gone(5))
+        assert set(shard.peers) == {3}
         # A process without a job is nothing to worry about.
-        await engine.step(Gone(6))
+        await shard.step(Gone(6))
 
     asyncio.run(run())
     assert caplog.messages == ["Worker process 5 is gone, with these jobs: ask for quote:a"]
@@ -127,59 +126,49 @@ def test_exact_completion():
         async def emit(effect):
             effects.append(effect)
 
-        engine = Engine(AsyncMock(), "session", 1, 30, emit)
+        shard = Shard(AsyncMock(), "session", 0, 1, True, emit)
         deployed = load(app.build_artifact())
-        engine.processes[7] = 7
-        worker = engine.peers[7] = engine.slots[1] = Worker(1, 7, 7, deployed)
+        shard.processes[7] = 7
+        worker = shard.peers[7] = shard.slots[1] = Worker(1, 7, 7, deployed)
         assigned = {"evaluate": [Update((1, 3), (("quote", "a"), ("price", "4")))]}
         with pytest.raises(ProtocolError):
-            await engine.dispatch(4, assigned.copy())
+            await shard.dispatch(4, assigned.copy())
         command = Update((1, 4), ("op", ("quote", "a"), OBSERVE, "ask", "", '["West"]', "", "", "", -1))
-        await engine.dispatch(4, {"service": [Update((1, 4), "r")]})
-        assert worker.epoch == 4 and effects == [Fence(1)]
-        [asked] = engine.replies.waiting
-        assert isinstance(asked.event, Authorize) and asked.event.id == AssignmentId(1, 4)
+        await shard.dispatch(4, {"send": [command]})
+        # The call leaves at once. It asks for no fence.
+        [sent] = effects
+        assert isinstance(sent, Send) and sent.peer == 7 and worker.epoch == 4
         for wrong in (
-            {"service": [Update((1, 5), "r")]},
-            {"skip": [Update((1, 2))]},
+            {"send": [command]},
+            {"send": [replace(command, key=(1, 5))]},
             {"send": [replace(command, key=(1, 2))]},
-            {"skip": [Update((2, 4))]},
+            {"transfer": [Update((1, 5))]},
+            {"transfer": [Update((2, 5))]},
         ):
             with pytest.raises(ProtocolError):
-                await engine.dispatch(5, wrong)
-        await engine.dispatch(5, {"send": [command]})
-        assert isinstance(effects[-1], Send) and effects[-1].peer == 7
-        # One authorization leads to one request.
-        with pytest.raises(ProtocolError):
-            await engine.dispatch(5, {"send": [command]})
-        for epoch, disposition in ((6, "skip"), (7, "transfer")):
-            worker.epoch = worker.exchange = None
-            await engine.dispatch(epoch, {"service": [Update((1, epoch), "r")]})
-            await engine.dispatch(epoch + 1, {disposition: [Update((1, epoch))]})
-            assert engine.replies.waiting[-1].event == Settlement(
-                AssignmentId(1, epoch), disposition={"skip": "skipped", "transfer": "transferred"}[disposition]
-            )
+                await shard.dispatch(5, wrong)
+        assert effects == [sent]
+        worker.epoch = worker.exchange = None
+        await shard.dispatch(7, {"transfer": [Update((1, 7))]})
+        assert shard.events[-1] == Settlement(AssignmentId(1, 7), disposition="transferred")
         # The answer to a call that is overdue no longer counts. One that is already in line does.
         worker.epoch = None
-        await engine.dispatch(9, {"service": [Update((1, 9), "r")]})
-        await engine.dispatch(10, {"send": [replace(command, key=(1, 9))]})
-        await engine.dispatch(11, {"overdue": [Update((1, 8))]})
+        await shard.dispatch(9, {"send": [replace(command, key=(1, 9))]})
+        await shard.dispatch(11, {"overdue": [Update((1, 8))]})
         assert not worker.closed
-        await engine.dispatch(11, {"overdue": [Update((1, 9))]})
-        assert effects[-2:] == [Close(7, Cause.CAUSE_EXPIRED, "no answer in time"), Fence(engine.replies.asked)]
+        await shard.dispatch(11, {"overdue": [Update((1, 9))]})
+        assert effects[-1] == Close(7, Cause.CAUSE_EXPIRED, "no answer in time")
         silent = ProviderReply(NOTHING, "no answer in time", -1)
-        assert [w.event for w in engine.replies.waiting[-2:]] == [
-            Slot(1, deployed.fingerprint, 7, open=False),
-            Settlement(AssignmentId(1, 9), silent, SILENT),
-        ]
-        await engine.dispatch(12, {"overdue": [Update((1, 9))]})
+        assert shard.closed == [Slot(1, deployed.fingerprint, 7, open=False)]
+        assert shard.events[-1] == Settlement(AssignmentId(1, 9), silent, SILENT)
+        await shard.dispatch(12, {"overdue": [Update((1, 9))]})
         # The dataflow can assign work to a worker that has just left. The job comes back.
         worker.epoch = None
-        await engine.dispatch(13, {"service": [Update((1, 13), "r")]})
-        assert engine.replies.waiting[-1].event == Settlement(AssignmentId(1, 13))
+        await shard.dispatch(13, {"send": [replace(command, key=(1, 13))]})
+        assert shard.events[-1] == Settlement(AssignmentId(1, 13))
         worker.epoch = None
-        await engine.dispatch(14, {"evaluate": [Update((1, 14), (("quote", "a"), ("price", "4")))]})
-        assert engine.replies.waiting[-1].event == Lost(AssignmentId(1, 14), None, "the worker left before it started")
+        await shard.dispatch(14, {"evaluate": [Update((1, 14), (("quote", "a"), ("price", "4")))]})
+        assert shard.events[-1] == Lost(AssignmentId(1, 14), None, "the worker left before it started")
 
     asyncio.run(run())
 
@@ -384,20 +373,20 @@ def test_transfer_after_replacement():
                 [
                     ("bindings", Update("orders", ("quote", "@quote"))),
                     ("rows", Update(("orders", "Z"), "42")),
+                    ("nonce", Update((), ("run", ""))),
                     ("capabilities", Update((0, "hold"), (1, -1))),
                     ("slots", Update(1, 1)),
                     *decide("42", 1),
                 ]
             )
-            for start, op in [(1, "first"), (5, "second")]:
+            for start, op in [(1, "run-1-1"), (5, "run-1-5")]:
                 if start == 5:
                     await db.advance(
                         [("rows", Update(("orders", "Z"), "42", -1)), ("rows", Update(("orders", "Z"), "99"))], 4
                     )
                     await db.advance(decide("99", 5), 5)
                 key = (1, start)
-                await db.advance(pulse("authorize", key, op, start + 1), start + 1)
-                [cmd] = await db.peek("delivery", start + 1, key)
+                [cmd] = await db.peek("delivery", start, key)
                 assert isinstance(cmd.value, tuple) and cmd.value[:2] == (op, "stock")
                 await db.advance(settle("stock", start, ProviderReply(1, "null", -1), start + 2), start + 2)
                 [row] = await db.peek("history", start + 2)
@@ -405,14 +394,13 @@ def test_transfer_after_replacement():
             await db.advance([], 13)
             service = ("", "stock")
             assert await db.peek("assigned_now", 13) == [Update((1, 13), (service, service))]
-            await db.advance(pulse("authorize", (1, 13), "copy", 14), 14)
-            assert not await db.peek("delivery", 14)
+            assert not await db.peek("delivery", 13)
             await db.advance(pulse("done", (1, 13), (), 15), 15)
             assert await db.peek("history", 15) == [
-                Update("stock", History("copy", owner, "promote", "hold", "Z", "99", "99", "null", "result", 13))
+                Update("stock", History("run-1-13", owner, "promote", "hold", "Z", "99", "99", "null", "result", 13))
             ]
             key = ("stock", "99", COMMIT, ("", ""))
-            expected = [Update(key, ("second", 1, "null", ("", "")))]
+            expected = [Update(key, ("run-1-5", 1, "null", ("", "")))]
             assert await db.peek("receipts", 15, key) == expected
             await db.advance(settle("stock", 5, ProviderReply(0, "late", 0), 17), 17)
             assert not await db.peek("history", 17)
@@ -442,6 +430,7 @@ def test_reserved_usage(usage, charged):
                 ("bindings", Update("orders", ("quote", "@quote"))),
                 ("rows", Update(("orders", "Z"), "42")),
                 ("slots", Update(1, 1)),
+                ("nonce", Update((), ("run", ""))),
                 ("capabilities", Update((0, "hold"), (0, -1))),
                 *pulse("done", (1, 0), (), 1),
                 *pulse("replies", 1, ("quote", "Z"), 1),
@@ -451,8 +440,7 @@ def test_reserved_usage(usage, charged):
             assert policy
             rows.extend(pulse("rules", 1, (q, RuleInput.of("stock", MAINTAIN, "42", policy)), 1))
             await db.advance(rows)
-            await db.advance(pulse("authorize", (1, 1), "send", 2))
-            [cmd] = await db.peek("delivery", 2)
+            [cmd] = await db.peek("delivery", 1)
             assert isinstance(cmd.value, tuple) and cmd.value[-1] == 5
             await db.advance(settle("stock", 1, ProviderReply(1, "null", usage), 7), 27)
             for name, amount in [("fixed", 5), ("metered", charged)]:
@@ -472,9 +460,11 @@ def test_exact_saga_acquisition():
             owner = ("trip", "A")
             root = Question("trip", "")
             forward = DeclarationInput(COMMIT, "book", "seat", "42", -1)
+            booked = "run-1-1"
             await db.advance(
                 [
                     ("bindings", Update("trips", ("trip", "@trip"))),
+                    ("nonce", Update((), ("run", ""))),
                     ("sagas", Update("trip")),
                     ("rows", Update(("trips", "A"), "1")),
                     ("capabilities", Update((0, "book"), (0, -1))),
@@ -487,12 +477,11 @@ def test_exact_saga_acquisition():
                     *pulse("intents", 1, (root, Intent(0, "seat", forward, 1, "")), 1),
                 ]
             )
-            await db.advance(pulse("authorize", (1, 1), "booked", 2))
-            assert await db.peek("delivery", 2)
-            await db.advance(settle("seat", 1, ProviderReply(1, "null", -1), 3))
-            inverse = DeclarationInput(COMMIT, "cancel", "booked", "{}", -1)
+            assert await db.peek("delivery", 1)
+            await db.advance(settle("seat", 1, ProviderReply(1, "null", -1), 3), 3)
+            inverse = DeclarationInput(COMMIT, "cancel", booked, "{}", -1)
             for t, acquired in enumerate(
-                [("wrong", "42", "null"), ("booked", "43", "null"), ("booked", "42", "0"), ("booked", "42", "null")], 4
+                [("wrong", "42", "null"), (booked, "43", "null"), (booked, "42", "0"), (booked, "42", "null")], 4
             ):
                 changes = [
                     *pulse("replies", 1, owner, t),
@@ -502,7 +491,7 @@ def test_exact_saga_acquisition():
                 ]
                 if t == 4:
                     changes.extend(pulse("done", (1, 3), (), t))
-                await db.advance(changes)
+                await db.advance(changes, t)
                 service = ("", "refund")
                 assert await db.peek("assigned_now", t) == ([Update((1, t), (service, service))] if t == 7 else [])
 

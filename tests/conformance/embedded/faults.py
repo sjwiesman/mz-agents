@@ -165,7 +165,7 @@ async def rerun(journal: Path, received: list[list[bytes]]) -> None:
     """The runtime decides the same from its journal alone. A dead worker may have missed the last frames."""
     sent: dict[int, list[bytes]] = defaultdict(list)
 
-    def see(effect: Effect) -> None:
+    def see(effect: Effect, _: int | None) -> None:
         if isinstance(effect, Send):
             sent[effect.peer].append(effect.data)
 

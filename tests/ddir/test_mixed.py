@@ -808,7 +808,8 @@ def check_everything(seed, cuts):
                 raise
             for name in {desk.callers[resource] for resource in set(desk.running) - old}:
                 running[name] = t
-                desk.operations[kinds[name].resource] = f"{kinds[name].resource}@{t}"
+                slot, start = desk.running[kinds[name].resource]
+                desk.operations[kinds[name].resource] = f"run-{slot}-{start}"
             for name in model.held:
                 if name in model.later and model.later[name].kind == "sale":
                     reviews.setdefault(name, t)

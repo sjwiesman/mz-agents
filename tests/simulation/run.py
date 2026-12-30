@@ -46,12 +46,16 @@ from unittest.mock import patch
 from uuid import UUID
 
 from mz_workflows.sdk import process
-from mz_workflows_runtime import connections, engine as runtime, listener
+from mz_workflows_runtime import connections, engine as runtime, listener, sides
 from mz_workflows_runtime.bridge import Cut
 from mz_workflows_runtime.engine import Engine
-from mz_workflows_runtime.inputs import ANSWERED, Completion, Greeting, Lost, Settlement, Slot
+from mz_workflows_runtime.inbox import Inbox
+from mz_workflows_runtime.inputs import ANSWERED, Completion, Lost, Settlement, Slot
+from mz_workflows_runtime.journal import Told
+from mz_workflows_runtime.messages import Answers, Joining, Message, Rejected
 from mz_workflows_runtime.registry import load
 from mz_workflows_runtime.replay import Fingerprint
+from mz_workflows_runtime.shard import Shard, Worker as Member
 
 from . import checks, copies, needs, programs, supplies
 from .builds import Builds, Refusal
@@ -215,6 +219,7 @@ class World:
         for fault in schedule.faults:
             self.reach(f"scheduled {fault.action} at {fault.event}")
         self.engine: Engine
+        self.shards: list[Shard] = []
         self.fingerprint = Fingerprint()
         self.line = Line(self.result.broke, self.reach)
         self.publication = Publication(self)
@@ -222,6 +227,9 @@ class World:
         self.frozen = needs.Watch(self)
         self.programs = programs.Watch(self)
         self.builds = Builds(self)
+
+    def slots(self) -> dict[int, Member]:
+        return {number: worker for shard in self.shards for number, worker in shard.slots.items()}
 
     def reach(self, what: str):
         self.result.reached[what] += 1
@@ -238,7 +246,7 @@ class World:
             case Slot(number, open=False):
                 self.left = True
                 self.builds.left(number)
-                if (slot := self.engine.slots[number]).leaving:
+                if (slot := self.slots()[number]).leaving:
                     self.reach("a worker left " + ("without a job" if slot.epoch is None else "during a job"))
             case Lost(fate=None):
                 self.reach("a run was assigned to a worker that had left")
@@ -523,7 +531,7 @@ class World:
             self.numbers[fingerprint] = build
             self.builds.deploy(fingerprint)
             if activates and fingerprint != self.db.active:
-                if any(worker.epoch is not None for worker in self.engine.slots.values()):
+                if any(worker.epoch is not None for worker in self.slots().values()):
                     self.reach("another build took over during a job")
                     if any(active == fingerprint for _, _, active in self.past):
                         self.reach("an earlier build came back during a job")
@@ -568,22 +576,37 @@ class World:
 
     async def session(self):
         drain = listener.Drain()
-        start = Engine.__init__
+        start, split = Engine.__init__, Shard.__init__
 
-        def watched(engine: Engine, *args):
+        def watched(part: Engine | Shard, *args):
             *args, emit = args
 
             async def seen(effect):
                 nonlocal refusal
                 if isinstance(effect, runtime.Publish):
                     self.line.publication(effect.diagnostics)
-                self.fingerprint.see(effect)
-                if isinstance(effect, runtime.Close):
-                    refusal = Refusal(effect.cause, effect.reason)
+                if not isinstance(effect, runtime.Tell):
+                    self.fingerprint.see(effect, part.index if isinstance(part, Shard) else None)
+                if isinstance(effect, runtime.Tell) and isinstance(effect.message, Rejected):
+                    refusal = Refusal(effect.message.cause, effect.message.reason)
                 await emit(effect)
 
-            self.engine = engine
-            start(engine, *args, seen)
+            if isinstance(part, Shard):
+                self.shards.append(part)
+                split(part, *args, seen)
+            else:
+                self.engine = part
+                start(part, *args, seen)
+
+        # When each message arrives that is on its way, by sender and receiver.
+        arrivals: dict[tuple[int | None, int | None], float] = defaultdict(float)
+
+        def deliver(sender: int | None, to: int | None, inbox: Inbox, message: Message):
+            loop = asyncio.get_running_loop()
+            wait = self.jitter.ms("messages", 0, 40) if self.schedule.jitter % 3 else 0
+            # Two of them never overtake each other.
+            at = arrivals[sender, to] = max(arrivals[sender, to] + 1e-6, loop.time() + wait / 1000)
+            loop.call_at(at, inbox.put, Told(sender, message))
 
         @asynccontextmanager
         async def followed(program: str, *args):
@@ -594,57 +617,73 @@ class World:
                 await self.line.follow(db)
                 await self.proposals.follow(db)
                 await watch.follow(db)
-                advance = db.advance
+                commit, complete = db.commit, db.follow
 
-                async def advanced(*args) -> int:
-                    epoch = await advance(*args)
+                async def committed(*args) -> int:
+                    epoch = await commit(*args)
                     self.line.check(epoch)
+                    self.line.remember(epoch)
                     self.proposals.check(epoch)
                     watch.check(epoch)
                     return epoch
 
-                with patch.object(db, "advance", advanced):
+                async def results(epoch: int):
+                    # The engine hears of the results at any time after the commit.
+                    await sleep(self.jitter.ms("results", 0, 60))
+                    await complete(epoch)
+
+                with patch.multiple(db, commit=committed, follow=results):
                     yield db
 
-        step, queue, admit, batches = Engine.step, Engine.queue, Engine.admit, runtime.output_batches
+        step, admit, batches, queue = Engine.step, Engine.admit, runtime.output_batches, Shard.queue
+        told = Engine.told
 
-        hear, receive, close = Engine.hear, Engine.receive, Engine.close
+        hear, receive, close, finish = Shard.hear, Shard.receive, Engine.close, Engine.finish
         reading: Frame | None = None
         refusal: Refusal | None = None
 
-        async def received(engine: Engine, peer: int, data: bytes):
+        async def received(shard: Shard, peer: int, data: bytes):
             nonlocal reading
             reading = self.network.chairs[peer].heard(data)
             self.builds.hello(peer)
-            await receive(engine, peer, data)
+            await receive(shard, peer, data)
 
         async def closed(engine: Engine, cut: Cut, replies: list):
             for name, row in cut.rows:
                 if name == "active" and row.diff > 0:
                     assert isinstance(row.key, tuple) and isinstance(row.key[0], str)
                     self.line.build = row.key[0]
-            self.proposals.close(cut.time, replies)
+            self.proposals.close(cut.time, [e for reply in replies if isinstance(reply, Answers) for e in reply.events])
             await close(engine, cut, replies)
+
+        async def finished(engine: Engine, cut: runtime.Closed, reports: list):
+            await finish(engine, cut, reports)
             self.line.check_publication(cut.time)
 
-        async def heard(engine: Engine, worker: runtime.Worker, data: bytes):
+        async def heard(shard: Shard, worker: Member, data: bytes):
             assert reading is not None and reading.data == data
             if reading.change:
                 self.reach("received an altered frame")
-            await self.proposals.hear(worker, reading, lambda: hear(engine, worker, data))
+            await self.proposals.hear(worker, reading, lambda: hear(shard, worker, data))
 
         async def stepped(engine: Engine, entry: Any):
             self.watch(entry)
             await step(engine, entry)
 
-        async def queued(engine: Engine, event: Any):
+        def queued(shard: Shard, event: Any):
             self.watch(event)
-            await queue(engine, event)
+            queue(shard, event)
 
-        async def admitted(engine: Engine, greeting: Greeting):
+        async def informed(engine: Engine, message: Message):
+            if isinstance(message, Answers):
+                for slot in message.closed:
+                    self.watch(slot)
+            await told(engine, message)
+
+        async def admitted(engine: Engine, joining: Joining):
             nonlocal refusal
-            refusal = None
-            slot = await admit(engine, greeting)
+            greeting, refusal = joining.greeting, None
+            slot = await admit(engine, joining)
             self.builds.admit(greeting, slot, refusal)
             if slot:
                 self.line.homes[slot.number] = self.network.homes[greeting.peer]
@@ -656,11 +695,12 @@ class World:
                 listener,
                 connect=self.db.connect,
                 insert=self.db.insert,
-                serve=self.network.serve,
                 server=followed,
                 uuid4=lambda: name,
+                deliver=deliver,
             ),
             patch.object(connections, "Connected", self.network.connected),
+            patch.object(sides, "serve", self.network.serve),
             patch.multiple(
                 process,
                 connect=self.network.connect,
@@ -670,12 +710,18 @@ class World:
             ),
             patch.object(runtime, "output_batches", lambda *args: self.publication.follow(batches(*args))),
             patch.object(Engine, "__init__", watched),
-            patch.multiple(
-                Engine, step=stepped, queue=queued, admit=admitted, hear=heard, receive=received, close=closed
-            ),
+            patch.object(Shard, "__init__", watched),
+            patch.multiple(Engine, step=stepped, told=informed, admit=admitted, close=closed, finish=finished),
+            patch.multiple(Shard, queue=queued, hear=heard, receive=received),
         ):
             async with listener.listen(
-                "sim", workers=self.schedule.slots, timeout=LEASE / 1000, drain=drain, journal=self.journal
+                "sim",
+                workers=self.schedule.slots,
+                ahead=1 + self.schedule.jitter % 4,
+                shards=1 + self.schedule.jitter // 4 % 4,
+                timeout=LEASE / 1000,
+                drain=drain,
+                journal=self.journal,
             ):
                 running = [asyncio.create_task(part) for part in (self.play(), self.join(), self.deploy())]
                 self.tasks += running
@@ -755,7 +801,7 @@ class World:
         return any(not task.done() for task in self.provider.strays)
 
     def open(self) -> str:
-        jobs = {n: type(w.exchange).__name__ for n, w in self.engine.slots.items() if w.epoch is not None}
+        jobs = {n: type(w.exchange).__name__ for n, w in self.slots().items() if w.epoch is not None}
         return f"slots {jobs}, refused {sorted(set(self.network.refusals))}"
 
     # What is true at the end
@@ -780,11 +826,11 @@ class World:
             if peer.stop.is_set() and peer.chair:
                 self.result.broke("clean leave", f"worker {peer.number} was asked to leave and still runs")
         # A worker that is gone counts too, because the dataflow has to hear of its job.
-        jobs = [n for n, w in self.engine.slots.items() if w.epoch is not None]
+        jobs = [n for n, w in self.slots().items() if w.epoch is not None]
         if jobs:
             self.result.broke("no leaks", f"slots {jobs} have a job")
         for fingerprint, build in self.numbers.items():
-            slots = [w for w in self.engine.slots.values() if w.deployed.fingerprint == fingerprint and not w.closed]
+            slots = [w for w in self.slots().values() if w.deployed.fingerprint == fingerprint and not w.closed]
             if len(slots) < (wanted := min(self.schedule.slots, len(self.builds.fit(fingerprint)))):
                 self.result.broke(
                     "no leaks", f"{len(slots)} of {wanted} workers of build {build} have a slot. {self.open()}"

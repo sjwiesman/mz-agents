@@ -120,6 +120,8 @@ class Line:
         self.published_queue: dict[Job, tuple[int, bool]] = {}
         self.published_jobs: dict[tuple[int, int], Job] = {}
         self.after_match: dict[int, Job] = {}
+        # What the publication for each commit should show. The engine can commit again before it publishes.
+        self.owed: dict[int, tuple[dict[Job, tuple[int, bool]], dict[int, Job], set[int], str]] = {}
         self.admitted: dict[int, str] = {}
         self.build = ""
         # Who runs alone according to the dataflow, and what it should know about that.
@@ -155,12 +157,16 @@ class Line:
         else:
             self.published_queue[job] = since, alone
 
+    def remember(self, epoch: int):
+        queue = {job: (since, job in self.alone) for job, since in self.waiting.items()}
+        self.owed[epoch] = queue, dict(self.after_match), set(self.slots), self.build
+
     def check_publication(self, epoch: int):
-        want = {job: (since, job in self.alone) for job, since in self.waiting.items()}
+        want, matched, slots, current = self.owed.pop(epoch)
         running = {slot: job for (slot, _), job in self.published_jobs.items()}
-        if self.published_queue != want or running != self.after_match or len(running) != len(self.published_jobs):
+        if self.published_queue != want or running != matched or len(running) != len(self.published_jobs):
             self.broke("introspection", f"at {epoch} the published queue or occupied slots disagree with the scheduler")
-        if {s for s, build in self.admitted.items() if build == self.build} != self.slots:
+        if {s for s, build in self.admitted.items() if build == current} != slots:
             self.broke("introspection", f"at {epoch} the published slots disagree with the active build")
 
     async def follow(self, db: Server):

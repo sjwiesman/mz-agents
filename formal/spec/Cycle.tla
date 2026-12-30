@@ -14,26 +14,22 @@ Init ==
     /\ calls = [i \in Ops |-> 0]
     /\ meter = 0 /\ seen = [i \in Ops |-> 0]
 
-\* A skipped request refunds the charge, but its earlier write still
-\* invalidates any proposal pinned before the original reservation.
+\* Winning the unit and permission to send are one step. An operation that
+\* nobody wants by then takes nothing. One that is revoked later has gone out.
 Close(i) ==
     /\ state[i] = "pending"
     /\ LET win == admitted = {} \/ "capacity" \in Off
-       IN /\ state' = [state EXCEPT ![i] = IF win THEN "reserved" ELSE "lost"]
-          /\ admitted' = IF win THEN admitted \cup {i} ELSE admitted
-    /\ UNCHANGED <<live, calls, meter, seen, published>>
+           wanted == i \in live \/ "stale" \in Off
+           send == wanted /\ (win \/ "early" \in Off)
+       IN /\ state' = [state EXCEPT ![i] = IF send THEN "sent" ELSE IF wanted THEN "lost" ELSE "withdrawn"]
+          /\ admitted' = IF send /\ win THEN admitted \cup {i} ELSE admitted
+          /\ calls' = [calls EXCEPT ![i] = IF send THEN @ + 1 ELSE @]
+    /\ UNCHANGED <<live, meter, seen, published>>
 
 Revoke(i) ==
     /\ i \in live /\ live' = live \ {i}
     /\ published' = published \ {i}
     /\ UNCHANGED <<state, admitted, calls, meter, seen>>
-
-Dispatch(i) ==
-    /\ state[i] = "reserved" \/ ("early" \in Off /\ state[i] = "pending")
-    /\ LET send == i \in live \/ "stale" \in Off
-       IN /\ state' = [state EXCEPT ![i] = IF send THEN "sent" ELSE "skipped"]
-          /\ calls' = [calls EXCEPT ![i] = IF send THEN @ + 1 ELSE @]
-    /\ UNCHANGED <<live, admitted, meter, seen, published>>
 
 \* The reply remains bound to operation i. One independent provider
 \* transaction may advance the shared meter after the reply was pinned. Settlement
@@ -62,7 +58,7 @@ Publish(i) ==
     /\ published' = published \cup {i}
     /\ UNCHANGED <<state, live, admitted, calls, meter, seen>>
 
-Next == Bump \/ (\E i \in Ops : Close(i) \/ Revoke(i) \/ Dispatch(i) \/ Prepare(i) \/ Settle(i) \/ Publish(i))
+Next == Bump \/ (\E i \in Ops : Close(i) \/ Revoke(i) \/ Prepare(i) \/ Settle(i) \/ Publish(i))
 Spec == Init /\ [][Next]_vars /\ WF_vars(Next)
 
 Capacity == Cardinality(admitted) <= 1
@@ -70,5 +66,5 @@ Once == \A i \in Ops : calls[i] <= 1
 Closed == \A i \in Ops : calls[i] > 0 => i \in admitted
 Evidence == \A i \in published : i \in live /\ state[i] = "settled"
 Authorized == [][\A i \in Ops : calls'[i] > calls[i] => i \in live]_vars
-Drains == <> (\A i \in Ops : state[i] \in {"lost", "skipped", "settled"})
+Drains == <> (\A i \in Ops : state[i] \in {"lost", "withdrawn", "settled"})
 =============================================================================

@@ -19,18 +19,18 @@ from mz_workflows import Ctx, Decision
 from mz_workflows.sdk.process import Process
 from mz_workflows.sdk.worker import Lookups
 from mz_workflows_contracts import ContractError, rules
-from mz_workflows_runtime import connections, engine, listener, stream
+from mz_workflows_runtime import connections, engine, listener, shard, stream
 from mz_workflows_runtime.inputs import (
     DONE,
     NOTHING,
     OBSERVE,
     REFUSED,
     SAMPLE,
-    Greeting,
     NodeInput,
     ProviderReply,
-    Slot,
+    worker,
 )
+from mz_workflows_runtime.messages import Joining
 from mz_workflows_runtime.providers import request, settle, silence
 from mz_workflows_runtime.registration import registration
 
@@ -61,7 +61,7 @@ def silent(success: int):
             return silence(command, reason)
         return ProviderReply(success, '"nobody knows"' if success == DONE else reason, -1)
 
-    return patch.object(engine, "silence", broken)
+    return patch.object(shard, "silence", broken)
 
 
 def agreeable(deployed, command, outcome):
@@ -73,14 +73,25 @@ def agreeable(deployed, command, outcome):
 
 
 def queued(keep: Callable[[Any], bool]):
-    """Forget some of the events that the engine should tell the dataflow about."""
-    real = engine.Engine.queue
+    """Forget how some of the jobs ended."""
+    real = shard.Shard.queue
 
-    async def broken(self, event):
+    def broken(self, event):
         if keep(event):
-            await real(self, event)
+            real(self, event)
 
-    return patch.object(engine.Engine, "queue", broken)
+    return patch.object(shard.Shard, "queue", broken)
+
+
+def forgotten():
+    """Never tell the dataflow that a slot has closed."""
+    real = shard.Shard.flush
+
+    async def broken(self):
+        self.closed = []
+        await real(self)
+
+    return patch.object(shard.Shard, "flush", broken)
 
 
 ADMIT = engine.Engine.admit
@@ -90,16 +101,16 @@ async def stop(self, worker, reason):
     raise RuntimeError(reason)
 
 
-CLOSE = engine.Engine.close
+CLOSE, FINISH = engine.Engine.close, shard.Shard.finish
 
 
-async def hurry(self, *cut):
+async def hurry(self, time):
     """End the connection of a leaving worker without waiting for its job."""
-    await CLOSE(self, *cut)
-    for worker in self.slots.values():
-        if worker.leaving and worker.retired and not worker.closed:
-            await self.part(worker.peer)
-            await self.lose(worker, "it left", engine.SILENT)
+    await FINISH(self, time)
+    for member in self.slots.values():
+        if member.leaving and member.retired and not member.closed:
+            await self.part(member.peer)
+            await self.lose(member, "it left", shard.SILENT)
 
 
 class Polite:
@@ -118,6 +129,10 @@ class Polite:
             await self.socket.send(data)
         finally:
             self.idle.set()
+
+    async def send_all(self, messages):
+        for message in messages:
+            await self.send(message)
 
     async def recv(self):
         await self.idle.wait()
@@ -213,14 +228,14 @@ def early(self, cut):
     return [c for c in FIRST(self, cut) if not (started and c[0] == "facts" and c[1].diff > 0)]
 
 
-async def believe(self, greeting: Greeting):
-    return await ADMIT(self, replace(greeting, code=""))
+async def believe(self, joining: Joining):
+    return await ADMIT(self, replace(joining, greeting=replace(joining.greeting, code="")))
 
 
-async def stingy(self, greeting: Greeting):
+async def stingy(self, joining: Joining):
     """Keep one place free for nobody."""
     with patch.object(self, "limit", self.limit - 1):
-        return await ADMIT(self, greeting)
+        return await ADMIT(self, joining)
 
 
 async def forgetful(self, cut, replies):
@@ -342,11 +357,11 @@ SILENT = replace(
 )
 
 # The worker of the last build is just about to finish.
-LATE = upgrade("claim", 40)
+LATE = upgrade("claim", 150)
 
 # Eight workers behind one slow connection, and more work than it can carry at once.
 NARROW = Schedule(
-    (price(3), *(order(f"o{i}", "hold", at=300) for i in range(12)), stock(12)),
+    (price(3), *(order(f"o{i}", "hold", at=300) for i in range(16)), stock(16)),
     workers=tuple(Worker(process=1) for _ in range(8)),
     slots=8,
     rate=2,
@@ -496,7 +511,7 @@ def doubled(*edits: Edit) -> Schedule:
 MUTANTS = {
     "skip sleep in a generated program": Mutant(
         patch.object(Ctx, "sleep_until", return_value=None),
-        healthy_control(explore(22, "programs")),
+        healthy_control(explore(3, "programs")),
         "program",
         requires=("a generated program slept",),
     ),
@@ -510,22 +525,22 @@ MUTANTS = {
     "send a lost action again": Mutant(silent(NOTHING), once("ship", ACTED), "one effect"),
     "take a lost action for refused": Mutant(silent(REFUSED), once("ship", ACTED), "no silent call"),
     "take a refused replacement for done": Mutant(
-        patch.object(engine, "settle", agreeable),
+        patch.object(shard, "settle", agreeable),
         SHORT,
         "balanced",
         requires=("a refused replacement left what was there",),
     ),
     "forget that a slot has closed": Mutant(
-        queued(lambda event: not (isinstance(event, Slot) and not event.open)),
+        forgotten(),
         once("price", FIRST_REPLY),
         "progress",
         3_000,
     ),
     "forget a lost run": Mutant(
-        queued(lambda event: not isinstance(event, engine.Lost)), once("price", FIRST_REPLY), "progress"
+        queued(lambda event: not isinstance(event, shard.Lost)), once("price", FIRST_REPLY), "progress"
     ),
     "let the error of one worker out": Mutant(
-        patch.object(engine.Engine, "expel", stop), once("price", Fault(0, "send", 2, "garbage")), "contained"
+        patch.object(shard.Shard, "expel", stop), once("price", Fault(0, "send", 2, "garbage")), "contained"
     ),
     "never give up a row that kills workers": Mutant(
         program(("s : Strike) -> ((s.own, 3) ge, (s.deaths, 3) ge) any)", "s : Strike) -> 0)")), POISON, "progress"
@@ -689,7 +704,7 @@ MUTANTS = {
         "progress",
     ),
     "repeat a letter as a new operation": Mutant(
-        patch.object(engine, "request", anew), once("mail", ACTED, clerk=0), "one effect"
+        patch.object(shard, "request", anew), once("mail", ACTED, clerk=0), "one effect"
     ),
     "believe a person while a repeat is out": Mutant(
         program((" * !under_way(op, _) |-", " |-")),
@@ -747,7 +762,7 @@ MUTANTS = {
     "admit a worker with another digest": Mutant(patch.object(engine.Engine, "admit", believe), LONELY, "admitted"),
     "refuse a worker while there is room": Mutant(patch.object(engine.Engine, "admit", stingy), PAIRS, "admitted"),
     "leave a job open in a build without a worker": Mutant(
-        queued(lambda event: not isinstance(event, engine.Lost)), LONELY, "no leaks"
+        queued(lambda event: not isinstance(event, shard.Lost)), LONELY, "no leaks"
     ),
     "forget the digest of a build that comes back": Mutant(
         patch.object(engine.Engine, "close", forgetful), RETURN, "admitted"
@@ -880,9 +895,7 @@ MUTANTS = {
         program(("(process, (0, id.slot))", "(0, (0, id.slot))")), PAIRS, "in order"
     ),
     "take every worker for a process of its own": Mutant(
-        patch.object(
-            engine.Worker, "slot", lambda w, open=True: Slot(w.number, w.deployed.fingerprint, w.number, open)
-        ),
+        patch.object(engine, "worker", lambda slot: worker(replace(slot, process=slot.number))),
         PAIRS,
         "in order",
     ),
@@ -972,7 +985,7 @@ MUTANTS = {
         "own fault",
     ),
     "close on a leaving worker before its job ends": Mutant(
-        patch.object(engine.Engine, "close", hurry), SWAP, "clean leave", requires=("a worker left during a job",)
+        patch.object(shard.Shard, "finish", hurry), SWAP, "clean leave", requires=("a worker left during a job",)
     ),
     "read only while there is nothing to write": Mutant(politeness(), NARROW, "connected"),
     "lose a charge": Mutant(
@@ -996,9 +1009,7 @@ MUTANTS = {
     "change a clean answer after a fault": Mutant(another('"6"', '"7"'), AGAIN, "same end"),
     "publish two keys as one": Mutant(renamed(lambda key: unicodedata.normalize("NFC", key)), ALIKE, "published"),
     "replace the NUL of a key": Mutant(replacing(), FORBIDDEN, "published", 60_000),
-    "keep the slot of a leaving worker": Mutant(
-        queued(lambda event: not (isinstance(event, Slot) and not event.open)), SWAP, "clean leave", 3_000
-    ),
+    "keep the slot of a leaving worker": Mutant(forgotten(), SWAP, "clean leave", 3_000),
 }
 
 

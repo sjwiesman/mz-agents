@@ -6,8 +6,7 @@
 -- was doing.
 --
 --   time   engine                             what the runtime knows
---    12    assigns the booking of A17         open job (2,12), no operation
---    14    lets the worker send it            open job (2,12) as operation X
+--    12    gives a worker the booking of A17  open job (2,12) as operation X
 --    40    crashes                            the same
 --    55    comes back and reads open_jobs     X may have happened
 --    55    settles X as unknown               a doubt, and nobody books again
@@ -25,23 +24,19 @@
 --
 --   job          resource   handler    kind       operation
 --   evaluation      .        function    -1            .      its worker computes
---   call         booking     action     0 to 6         .      it waits for permission
 --   call         booking     action     0 to 6         X      it may have been sent
---   call         booking       .        -1             .      it got no permission
 --
 -- The vars of the other files hold what was true when a cut opened. These are
 -- their values when it closes. So a job that starts at 12 is listed at 12, and
 -- one that returns at 20 is not listed at 20.
 let evaluating_now = eval_starts + (evaluating(id, v) * !wire_done(id, _) |- (id, v));
-let calling_now = (unchecked + reserved | map((id, v) -> (id, ("", v)))) + open_orders + granted;
-let jobs_now = held + (assigned | map((id, (job, _)) -> (id, job)));
+let calling_now = open_orders + granted;
 let under_way_now = (evaluating_now | map((id, (o : Owner, q : Question)) ->
         (id, ("evaluation", o.workflow, o.key, "", q.fn, -1, ""))))
     + (calling_now | map((id, (op, v : Reservation)) ->
         let offer = v.offer in
         (id, ("call", offer.owner.workflow, offer.owner.key, v.resource, offer.request.name,
-            offer.request.kind enlist unweave .0 head, op))))
-    + (jobs_now(id, Service(r)) * !calling_now(id, _) |- (id, ("call", "", "", r, "", -1, "")));
+            offer.request.kind enlist unweave .0 head, op))));
 output open_jobs = (under_way_now(id, (job, fn, key, r, name, kind, op)) * leases_now(id, due)
         |- (id, (job, fn, key, r, name, kind, op, due)))
     + (under_way_now(id, (job, fn, key, r, name, kind, op)) * !leases_now(id, _)
@@ -134,9 +129,7 @@ output processes = connected | map((_, (_, process)) -> process) | count
 --             verb, operation, end of the lease)
 --   leases    session -> (slot, start, end of the lease)
 --
--- A call has an operation once it may have been sent. A call that got no
--- permission has no handler, and ends at the next cut. What a job does not have
--- is None, which is NULL in SQL. Kinds count from 0, and -1 means that there is
+-- What a job does not have is None, which is NULL in SQL. Kinds count from 0, and -1 means that there is
 -- none, so the names start with an empty one.
 output running = open_jobs | map(((slot, start), (job, fn, key, r, name, kind, op, due)) ->
         let verb = ((kind, 1) add, ",observe,maintain,commit,promote,undo,sample,lookup" split ",") get in

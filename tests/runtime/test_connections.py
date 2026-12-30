@@ -16,7 +16,7 @@ from websockets.asyncio import client, server
 from websockets.exceptions import ConnectionClosed
 
 from mz_workflows_contracts.protocol.packet_pb2 import Cause, Data, Ended, Packet
-from mz_workflows_runtime.connections import Connection
+from mz_workflows_runtime.connections import Connection, Socket
 from mz_workflows_runtime.engine import Close, Send
 from mz_workflows_runtime.inbox import Inbox
 from mz_workflows_runtime.journal import Connected, Disconnected, Entry, Gone, Received
@@ -41,8 +41,15 @@ class Runtime:
         self.answer: Callable[[Entry], None] = lambda entry: None
         self.address = ""
 
+    # Its answers leave at once.
+    due = full = False
+
     async def start(self):
         """The inbox starts its engine."""
+
+    async def steps(self, entries):
+        for entry in entries:
+            await self.step(entry)
 
     async def step(self, entry: Entry):
         self.log.append(entry)
@@ -53,6 +60,7 @@ class Runtime:
         self.connections[effect.peer].emit(effect)
 
     async def serve(self, socket: server.ServerConnection):
+        assert isinstance(socket, Socket)
         await Connection(
             socket, self.inbox, next(self.processes), self.numbers, self.connections, self, self.timeout
         ).run()
@@ -68,7 +76,7 @@ async def running(**options: float) -> AsyncGenerator[Runtime]:
     engine: Any = runtime
     async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
         drive = tasks.create_task(runtime.inbox.drive(engine, None))
-        async with server.serve(runtime.serve, "127.0.0.1", 0, max_size=MESSAGE) as sockets:
+        async with server.serve(runtime.serve, "127.0.0.1", 0, create_connection=Socket, max_size=MESSAGE) as sockets:
             runtime.address = f"ws://127.0.0.1:{sockets.sockets[0].getsockname()[1]}"
             yield runtime
         drive.cancel()
@@ -215,5 +223,32 @@ def test_a_message_from_nobody_ends_the_connection(message):
             assert closed.value.rcvd and closed.value.rcvd.code == 1008
             await runtime.until(Received(1, b"counts"), Gone(1))
             assert runtime.log[-1] == Gone(1)
+
+    asyncio.run(main())
+
+
+def test_answers_that_wait_leave_together():
+    """A system call for each would take more time than everything else about a small frame."""
+
+    async def main():
+        writes = []
+
+        def answer(entry: Entry):
+            if isinstance(entry, Received) and entry.data == b"all":
+                transport: Any = runtime.connections[entry.peer].socket.transport
+                write = transport.write
+                transport.write = lambda data: writes.append(len(data)) or write(data)
+                for peer in runtime.connections:
+                    runtime.emit(Send(peer, b"to %d" % peer))
+
+        async with running() as runtime, connect(runtime) as socket:
+            runtime.answer = answer
+            for number in range(1, 101):
+                await socket.send(Packet(worker=number, open=b"hello").SerializeToString())
+            await runtime.until(*(Received(n, b"hello") for n in range(1, 101)))
+            await socket.send(Packet(worker=1, data=Data(piece=b"all")).SerializeToString())
+            packets = [Packet.FromString(await socket.recv(decode=False)) for _ in range(100)]
+            assert {(p.worker, p.data.piece) for p in packets} == {(n, b"to %d" % n) for n in range(1, 101)}
+            assert len(writes) == 1
 
     asyncio.run(main())

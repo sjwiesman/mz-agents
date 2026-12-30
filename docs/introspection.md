@@ -53,8 +53,8 @@ The following tables and views are in `mw_introspection`. Every row carries `ses
 | `service_queue` | One row per resource with `eligible_at`, `alone`, selected workflow and driver_key, handler and verb. Sampling has no workflow owner. Lookups include idempotent resends |
 | `evaluation_attempts`, `service_attempts` | One immutable start with queue details for the actual choice. Both include immediate assignments, keyed by slot and assigned_at |
 | `assignments` | Union of start keys, `eligible_at` and `alone`. The pair `(slot, assigned_at)` is also the [worker pin](protocol.md) |
-| `authorizations` | Per service check, `checked_at`, disposition (send, skip, transfer) and operation for sends, including the original ID for a lookup. Permission alone cannot prove delivery |
-| `finishes` | At most one `ended_at` and `outcome` per assignment. Evaluation outcomes include accepted, raised, invalid, timed_out, lost and unsent. Acceptance includes valid suspensions. Services can return result, refusal, unknown, retryable, no_answer, sample_failed, skipped, transferred or unsent |
+| `authorizations` | Per service assignment, `checked_at`, disposition (send, transfer) and operation for sends, including the original ID for a lookup. Permission alone cannot prove delivery |
+| `finishes` | At most one `ended_at` and `outcome` per assignment. Evaluation outcomes include accepted, raised, invalid, timed_out, lost and unsent. Acceptance includes valid suspensions. Services can return result, refusal, unknown, retryable, no_answer, sample_failed, transferred or unsent |
 | `running`, `leases` | Starts without a matching finish, and active lease deadlines `lease_due_at` by assignment. A service waiting for permission holds a slot without a lease |
 
 To compare builds, join every attempt to the slot it actually used. Occupancy includes source fences and reply processing. A later manual settlement leaves that duration unchanged.

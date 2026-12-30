@@ -36,7 +36,8 @@ def registration(
 ) -> Iterator[Change]:
     """What the dataflow knows about the active build, for as long as it is active.
 
-    The nonce tells a refusal by a rule from the refusals of a provider. It differs between sessions.
+    The nonce differs between sessions. The ID of every operation begins with it, and its text tells a refusal by a
+    rule from the refusals of a provider.
 
     A hold can outlast the build that made it. Its action keeps its rows even if the active build no longer has
     the action, so an undo that no worker can carry out ends in mw.failures instead of nowhere.
@@ -82,8 +83,7 @@ def registration(
             yield "final_names", Update(fn.name)
             if fn.decision.HasField("page"):
                 yield "pages", Update(fn.name, fn.decision.page.limit)
-    if owners:
-        yield "nonce", Update((), (digest("nonce", session)[:32], "a rule failed: "))
+    yield "nonce", Update((), (digest("nonce", session)[:32], "a rule failed: "))
 
 
 def _action(build: Deployed, name: str) -> Iterator[Change]:

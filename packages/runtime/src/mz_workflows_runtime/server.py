@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from itertools import count
 from pathlib import Path
+from typing import Any
 
 from .codec import Change, Term, Update, order, term, updates
 
@@ -43,7 +44,8 @@ class Tail:
 class Server:
     def __init__(self, writer: asyncio.StreamWriter, inputs: tuple[str, ...]):
         self.writer, self.inputs = writer, inputs
-        self.epoch = 0
+        # The times of the last commit, and of the last one whose results are complete.
+        self.epoch = self.complete = 0
         self.requests = count(1)
         self.waiters: dict[str, asyncio.Future] = {}
         self.rows: dict[str, list[Update]] = {}
@@ -117,11 +119,29 @@ class Server:
         await self.request("\n".join([*self.feed(edits, time), "shut"]))
 
     async def advance(self, rows: Iterable[Change] = (), through: int | None = None) -> int:
-        """Close all times through the supplied timestamp, including idle gaps."""
+        """Commit, and wait for the results."""
+        epoch = await self.commit(rows, through)
+        await self.follow(epoch)
+        return epoch
+
+    def window(self, index: int, shards: int) -> "Server":
+        """What a shard reads from. It can leave out the jobs of other shards."""
+        return self
+
+    def pack(self, rows: list[Change]) -> Any:
+        """Prepare rows for commit. It is empty if there are none."""
+        return rows
+
+    async def commit(self, rows: Iterable[Change] = (), through: int | None = None, packs: Iterable[Any] = ()) -> int:
+        """Close all times through the supplied timestamp, including idle gaps. The results can come later.
+
+        The rows of packs count only at this time.
+        """
         epoch = self.epoch + 1 if through is None else through
         if epoch <= self.epoch:
             raise ValueError("cannot reopen a closed timestamp")
-        commands = self.feed(rows, epoch)
+        pulses = (change for pack in packs for name, row in pack for change in pulse(name, row.key, row.value, epoch))
+        commands = self.feed([*rows, *pulses], epoch)
         # Closing every input promises that no more changes through this epoch can arrive. A
         # channel with no updates must make the same promise.
         commands.extend(f"seal mw {i} {epoch + 1}" for i in self.inputs)
@@ -130,6 +150,10 @@ class Server:
         await self.request("\n".join(commands))
         self.epoch = epoch
         return epoch
+
+    async def follow(self, epoch: int):
+        """Wait until the tails are complete through this commit. The reply to a commit already says so."""
+        self.complete = epoch
 
     async def trim(self, floors: dict[str, int]):
         """Forget the history of these outputs before these epochs."""

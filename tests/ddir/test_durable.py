@@ -6,6 +6,9 @@ too, as with the real one. Each engine is a new one that knows nothing of the la
 
 import asyncio
 import json
+import os
+import signal
+import subprocess
 import tempfile
 from collections import Counter
 from collections.abc import AsyncIterator
@@ -67,6 +70,11 @@ class Shop:
             self.booked.setdefault(ctx.id, f"{order.id}x{order.boxes}")
             await self.pause()
             return self.booked[ctx.id]
+
+        @book.update
+        async def change(ctx: ActionCtx, receipt: str, order: Order) -> str:
+            await self.pause()
+            return self.booked.setdefault(ctx.id, f"{order.id}x{order.boxes}")
 
         @book.undo
         async def release(ctx: ActionCtx, receipt: str) -> None:
@@ -151,7 +159,9 @@ class Demo:
         """One engine with its workers, which end with it like containers do."""
         self.engines += 1
         app = self.world.app()
-        async with resume(app.build_artifact(), workers=workers, timeout=40) as address:
+        async with resume(
+            app.build_artifact(), workers=workers, shards=3, apart=self.engines % 2 == 1, timeout=40
+        ) as address:
             work = [asyncio.create_task(serve(app, address)) for _ in range(workers)]
             try:
                 yield
@@ -308,6 +318,31 @@ def test_the_second_engine_ends_the_first(mz):
                 with pytest.raises(BaseExceptionGroup) as raised:
                     await task
                 assert raised.group_contains(Superseded, depth=None)
+            assert Counter(key for _, key in demo.world.told) == {"A": 1, "B": 1}
+
+    asyncio.run(run())
+
+
+def test_no_process_goes_on_without_the_others(mz):
+    async def run():
+        async with durable(mz, {"A": 1}) as demo, asyncio.timeout(60):
+
+            def children() -> list[int]:
+                found = subprocess.run(["pgrep", "-P", str(os.getpid()), "-f", "processes import run"], stdout=-1)
+                return [int(line) for line in found.stdout.split()]
+
+            with pytest.raises(BaseExceptionGroup) as raised:
+                async with demo.engine():
+                    await demo.until(ANSWERS, [answer("A", 1)])
+                    victim, *others = children()
+                    assert len(others) == 2
+                    os.kill(victim, signal.SIGKILL)
+                    await asyncio.Event().wait()
+            assert raised.group_contains(RuntimeError, match="has ended", depth=None)
+            assert not children()
+            demo.db.execute("INSERT INTO app.orders VALUES ('B', 2)")
+            async with demo.engine():
+                await demo.until(ANSWERS, [answer("A", 1), answer("B", 2)])
             assert Counter(key for _, key in demo.world.told) == {"A": 1, "B": 1}
 
     asyncio.run(run())

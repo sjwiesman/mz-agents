@@ -24,9 +24,9 @@ from mz_workflows_contracts import ContractError
 from mz_workflows_contracts.protocol import runtime_pb2 as pb
 from mz_workflows_contracts.protocol.session import ProtocolError
 from mz_workflows_contracts.rules_pb2 import Rules
-from mz_workflows_runtime.engine import Stream, Worker
 from mz_workflows_runtime.inputs import Completion
 from mz_workflows_runtime.server import Server, Tail
+from mz_workflows_runtime.shard import Stream, Worker
 
 from .clock import START
 from .copies import twice
@@ -187,9 +187,8 @@ class Proposals:
                 self.world.reach("dropped a changed proposal")
 
     def close(self, epoch: int, replies: list):
-        for ticket, event in enumerate(replies, 1):
-            if isinstance(event, Completion):
-                self.tickets[epoch, ticket] = self.ended.pop((event.id.slot, event.id.epoch))
+        for ticket, event in enumerate((e for e in replies if isinstance(e, Completion)), 1):
+            self.tickets[epoch, ticket] = self.ended.pop((event.id.slot, event.id.epoch))
 
     def check(self, epoch: int):
         """See which replies were still current when the dataflow took them."""
