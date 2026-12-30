@@ -21,5 +21,5 @@ def test_a_lost_session_is_explained(monkeypatch, depth):
     monkeypatch.setattr(cli, "run", run)
     monkeypatch.setattr(cli, "allow_connections", lambda workers: None)
     monkeypatch.setattr(sys, "argv", ["mz-workflows", "run", "--url", "postgresql://nowhere"])
-    with pytest.raises(SystemExit, match="^An earlier session has used this database"):
+    with pytest.raises(SystemExit, match=r"^An earlier session has used this database"):
         cli.main()
