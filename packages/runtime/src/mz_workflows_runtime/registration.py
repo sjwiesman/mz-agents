@@ -5,7 +5,6 @@ from collections.abc import Iterable, Iterator
 from dataclasses import replace
 
 from mz_workflows_contracts.protocol.session import ProtocolError
-from mz_workflows_contracts.values import digest
 
 from .codec import Change, Update
 from .registry import Deployed, driver, load
@@ -31,13 +30,8 @@ def transition(before: Iterable[Change], after: Iterable[Change]) -> Iterator[Ch
                 yield channel, replace(row, diff=diff)
 
 
-def registration(
-    deployed: Deployed, session: str, timeout: float, earlier: Iterable[Deployed] = ()
-) -> Iterator[Change]:
+def registration(deployed: Deployed, timeout: float, earlier: Iterable[Deployed] = ()) -> Iterator[Change]:
     """What the dataflow knows about the active build, for as long as it is active.
-
-    The nonce differs between sessions. The ID of every operation begins with it, and its text tells a refusal by a
-    rule from the refusals of a provider.
 
     A hold can outlast the build that made it. Its action keeps its rows even if the active build no longer has
     the action, so an undo that no worker can carry out ends in mw.failures instead of nowhere.
@@ -55,6 +49,8 @@ def registration(
     for name, build in sorted(owners.items()):
         leases[name] = build.leases(timeout)[name]
         yield from _action(build, name)
+    for name in sorted({*owners, *(fn.name for fn in app.functions), *(obs.name for obs in app.observables)}):
+        yield "code_builds", Update(name, deployed.fingerprint)
     for fn in app.functions:
         if over := driver(fn):
             yield "bindings", Update(over, (fn.name, "@" + fn.name))
@@ -83,7 +79,6 @@ def registration(
             yield "final_names", Update(fn.name)
             if fn.decision.HasField("page"):
                 yield "pages", Update(fn.name, fn.decision.page.limit)
-    yield "nonce", Update((), (digest("nonce", session)[:32], "a rule failed: "))
 
 
 def _action(build: Deployed, name: str) -> Iterator[Change]:

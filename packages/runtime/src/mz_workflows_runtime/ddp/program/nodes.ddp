@@ -174,11 +174,13 @@ set links = current_links;
 --   recorded    NodeKey -> epoch of the accepted replacement
 --   witnesses   source -> (key, reader, epoch)
 --
--- A reply at 10 for a worker pinned at 7 stamps touched nodes with 10.
+-- A reply at 10 for a worker pinned at 7 stamps touched nodes with 10. The
+-- ticket of the reply finds that time.
 -- Unchanged readers retain their earlier versions. Detaching a node also
 -- removes its version and every corresponding witness.
 var versions : (NodeKey, Epoch);
-let fresh_versions = touched | map((n, _) -> ((), n)) | join(reply_time, (_, (n, e)) -> (n, e));
+let fresh_versions = owners | join(returns, (t, (owner, (q, _))) -> (t, (owner, q)))
+    | join(ticket_times, (_, (n, e)) -> (n, e));
 
 -- fresh_versions dates replacements. all_versions is the matching
 -- candidate set before pruning. Reading the helper twice at 10 does not

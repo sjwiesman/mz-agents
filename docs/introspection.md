@@ -38,7 +38,7 @@ FROM mw_introspection.capacity;
 
 `capacity` counts only open slots on the applied active build. `admitted` counts against the per-build limit. `busy` and `free` exclude processes reserved for or running isolated jobs. `queued` counts ordinary unassigned evaluations and services after matching. `oldest_wait_ms` is their maximum continuous eligible age, NULL when none are queued. `isolated_queue` counts jobs that need an entire process. Running jobs, policy waits and sleeping drivers add no jobs to these queues. Competing applicants for the same service resource contribute at most one job.
 
-The following tables and views are in `mw_introspection`. Every row carries `session`. Include it in every join. Times and IDs for slots and processes are bigint. Session IDs, fingerprints, business keys, handler names and cause codes are text. The [DDL](../packages/runtime/src/mz_workflows_runtime/introspection.sql) defines all columns.
+The following tables and views are in `mw_introspection`. Every row carries `session`. Include it in every join. A DDIR runtime is a single session, so every row there has the same text `runtime` in it. Times and IDs for slots and processes are bigint. Session IDs, fingerprints, business keys, handler names and cause codes are text. The [DDL](../packages/runtime/src/mz_workflows_runtime/introspection.sql) defines all columns.
 
 | Relation | Grain and contents |
 | --- | --- |

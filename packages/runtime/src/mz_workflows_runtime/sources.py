@@ -159,10 +159,12 @@ class Adapter:
             *(f"input {name} : {source.shape};" for name, source in sources(deployed).items() if name != "retries"),
             "",
             "-- Only a running engine says what is constant. Before that nobody asks whether a source is ready.",
-            'let engine_known = constants | filter((name, _) -> (name, "") eq) | map((_, _) -> ((), ())) | distinct;',
         ]
-        for relation in sorted({view.readiness for view in deployed.views.values()} - {""}):
-            self.ready(label("ready", relation))
+        relations = [
+            label("ready", name) for name in sorted({view.readiness for view in deployed.views.values()} - {""})
+        ]
+        for name in relations:
+            self.ready(name)
         for view in sorted(deployed.views.values(), key=lambda view: view.name):
             self.view(view)
 
@@ -173,14 +175,18 @@ class Adapter:
 
     def ready(self, name: str):
         """A source is ready if this relation has exactly one row, and that row says so."""
-        self.let(f"{name}_count", f"{name} | map((_, _) -> ()) | count")
+        self.let(f"{name}_count", f'{name} | map((_, _) -> "{name}") | count')
         self.let(
             f"{name}_yes",
             f"{name} | filter((ready, _) -> ready match (None (_ -> 0), Some (v -> v)))"
-            " | map((_, _) -> ((), ())) | distinct",
+            f' | map((_, _) -> ("{name}", ())) | distinct',
         )
-        self.let(f"{name}_ready", f"{name}_count(u, 1) * {name}_yes(u, _) |- (u, ())")
-        self.let(f"{name}_missing", f"engine_known(u, _) * !{name}_ready(u, _) |- (u, ())")
+        self.let(f"{name}_ready", f"{name}_count(source, 1) * {name}_yes(source, _) |- (source, ())")
+        self.let(
+            f"{name}_asked",
+            f'constants | filter((name, _) -> (name, "") eq) | map((_, _) -> ("{name}", ())) | distinct',
+        )
+        self.let(f"{name}_missing", f"{name}_asked(source, _) * !{name}_ready(source, _) |- (source, ())")
 
     def view(self, view):
         name, source, names = label("view", view.name), _literal(view.name), fields(view)

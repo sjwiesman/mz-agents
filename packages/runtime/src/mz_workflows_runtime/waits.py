@@ -65,7 +65,7 @@ async def query(
         feeds = []
         size = count = 0
         for q in questions:
-            line = f"feed {name} members {count} val={term(q)} time={pin}"
+            line = f"feed {name} members {assignment.slot} val={term((count, q))} time={pin}"
             if feeds and size + len(line) > FEED_BYTES:
                 await request("\n".join(["open", *feeds, "shut"]))
                 feeds.clear()

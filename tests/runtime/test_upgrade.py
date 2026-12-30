@@ -120,14 +120,19 @@ def test_every_earlier_build_counts():
 
 def test_a_transition_keeps_what_does_not_change():
     one, two = build(), build("two", also=True)
-    old = list(registration(one, "s", 30))
-    new = list(registration(two, "s", 30, [one]))
+    old = list(registration(one, 30))
+    new = list(registration(two, 30, [one]))
     changes = list(transition(old, new))
     kinds = {name for name, _ in changes}
     assert "active" in kinds and "bindings" not in kinds
-    # Only the code rows and the active build go away.
+    # Only the code rows, the active build and its names go away.
     gone = {(name, update.key) for name, update in changes if update.diff < 0}
-    assert gone == {("active", ()), ("rows", ("@code", "price")), ("rows", ("@code", "ship"))}
+    assert {key for name, key in gone if name == "code_builds"} == {"ask", "book", "price", "ship"}
+    assert {(name, key) for name, key in gone if name != "code_builds"} == {
+        ("active", ()),
+        ("rows", ("@code", "price")),
+        ("rows", ("@code", "ship")),
+    }
     assert not list(transition(new, new))
 
 

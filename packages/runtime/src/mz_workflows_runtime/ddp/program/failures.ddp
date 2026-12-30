@@ -30,7 +30,7 @@
 --
 --   lost_jobs    (slot, start) -> (whether it started, what happened)
 --   lost_runs    evaluations among them -> ()
---   struck       owner -> (question, its fate as in blame.ddp, what happened)
+--   struck_now   owner -> (question, its fate as in blame.ddp, what happened, when)
 --
 -- A run can be assigned to a connection that has just closed. Nothing ran then,
 -- and nobody counts it. A reply whose facts contradict each other is as
@@ -40,8 +40,10 @@
 -- read by then is still in the inbox at this cut.
 input lost as lost_jobs : (AssignmentId, (int, Text));
 let lost_runs = lost_jobs(id, _) * evaluating(id, _) |- (id, ());
-let struck = (lost_jobs(id, (1, why)) * evaluating(id, (o, q)) * fates(id, fate) |- (o, (q, fate, why)))
-    + (closing(_, (t, _, o, q)) * invalid_stream(t, _) |- (o, (q, 0, "the reply contradicts itself")));
+let useless = closing(id, (ticket, _, o, q)) * return_times(id, t) |- (ticket, (o, q, t));
+let struck_now = (lost_jobs(id, (1, why)) * evaluating(id, (o, q)) * fates(id, fate) * return_times(id, t)
+        |- (o, (q, fate, why, t)))
+    + (useless(ticket, (o, q, t)) * invalid_stream(ticket, _) |- (o, (q, 0, "the reply contradicts itself", t)));
 
 -- 2. How often did the same question fail?
 --
@@ -67,8 +69,6 @@ let struck = (lost_jobs(id, (1, why)) * evaluating(id, (o, q)) * fates(id, fate)
 -- after each one that follows.
 struct Strike = { question: Question, own: int, deaths: int, at: Epoch, why: Text };
 var strikes : (Owner, Strike);
-let struck_now = struck | map((o, v) -> ((), (o, v)))
-    | join(reply_time, (_, ((o, (q, fate, why)), t)) -> (o, (q, fate, why, t)));
 let struck_before = (struck_now | join(strikes, (o, ((q, fate, why, t), s : Strike)) ->
         (o, (q, fate, why, t, ((s.question, q) eq, (s.own, s.deaths), (0, 0)) select))))
     + (struck_now(o, (q, fate, why, t)) * !strikes(o, _) |- (o, (q, fate, why, t, (0, 0))));
@@ -129,8 +129,9 @@ let resting = (strikes_now(o, _) * !rested(o, _) |- (o, ())) + parked_runs | dis
 -- answer or a request that nobody makes any more ends the count.
 struct CallStrike = { owner: Owner, name: Text, target: Text, own: int, deaths: int, at: Epoch, why: Text };
 var call_strikes : (Text, CallStrike);
-let unanswered = returned_answers(id, (_, r, offer, (3, why, _))) * fates(id, fate) |- ((), (r, offer, fate, why))
-    | join(reply_time, (_, ((r, offer : Offer, fate, why), t)) ->
+let unanswered = returned_answers(id, (_, r, offer, (3, why, _))) * fates(id, fate) * return_times(id, t)
+    |- (r, (offer, fate, why, t))
+    | map((r, (offer : Offer, fate, why, t)) ->
         (r, (offer.owner, offer.request.name, offer.request.target, fate, why, t)));
 let unanswered_before = (unanswered | join(call_strikes, (r, ((owner, name, target, fate, why, t), s : CallStrike)) ->
         (r, (owner, name, target, fate, why, t, ((s.target, target) eq, (s.own, s.deaths), (0, 0)) select))))
@@ -163,25 +164,27 @@ let resting_calls = call_strikes_now(r, _) * !rested_calls(r, _) |- (r, ());
 --
 -- A failure that is older than the request is forgotten. A later one stands
 -- until somebody asks once more, so an old request never repeats itself. Only
--- a new row counts. One that leaves the table is in this cut as well, with a
--- count of -1, and distinct would keep it. So the reduce looks at the sign.
+-- a new row counts, and not one that leaves the table.
 --
 -- An activation is a request for every owner at once. A call that raised an
 -- error needs none, because the row of its code changes.
 input retries : (Owner, ());
 let retries_at = retries | lift;
-let retries_new = retries_at - (retries_at | delay((_, (_, (t))) -> ((t, 1) add)))
-    | reduce((_, rows) -> rows map ((row, n) -> ((n, 0) gt, (row, 1))) filter)
-    | map((o, (_, (t))) -> (o, t));
+let dated_retries = call appeared {
+    changes = retries_at - (retries_at | delay((_, (_, (t))) -> ((t, 1) add)))
+};
+let retries_new = dated_retries::rows | map((o, (_, (t))) -> (o, t));
 var retry_times : (Owner, Epoch);
 let retry_times_now = retries_new + (retry_times(o, t) * !retries_new(o, _) |- (o, t));
 set retry_times = retry_times_now;
 let retried_strikes = (still_asked | join(retry_times_now, (o, (s : Strike, t)) -> ((s.at, t) lt, o)))
-        + (still_asked | map((o, s : Strike) -> ((), (o, s.at))) | join(activation, (_, ((o, at), t)) -> ((at, t) lt, o)))
+        + (still_asked | map((o, s : Strike) -> (s.question.fn, (o, s.at)))
+            | join(activation, (_, ((o, at), t)) -> ((at, t) lt, o)))
     | filter((later, _) -> later) | map((_, o) -> (o, ())) | distinct;
 let retried_calls = (call_strikes | map((r, s : CallStrike) -> (s.owner, (r, s.at)))
         | join(retry_times_now, (_, ((r, at), t)) -> ((at, t) lt, r)))
-        + (call_strikes | map((r, s : CallStrike) -> ((), (r, s.at))) | join(activation, (_, ((r, at), t)) -> ((at, t) lt, r)))
+        + (call_strikes | map((r, s : CallStrike) -> (s.name, (r, s.at)))
+            | join(activation, (_, ((r, at), t)) -> ((at, t) lt, r)))
     | filter((later, _) -> later) | map((_, r) -> (r, ())) | distinct;
 
 --   failed_nodes   saved call that raised an error -> what it was
@@ -360,9 +363,11 @@ let kept_holds = undo | join(refused_records, (r, (a : Offer, v : Record)) ->
         (r, (a.owner, a.request.name, a.old, outcome match (Success (v -> v), Refusal (v -> v), Unfit (v -> v), Unknown (v -> v)))));
 var refused_undos : (Text, ((Owner, Text, Text, Text), Epoch));
 let known_undos = refused_undos(r, (v, t)) * kept_holds(r, v) |- (r, (v, t));
-let new_undos = kept_holds - (known_undos | map((r, (v, _)) -> (r, v)))
-    | map((r, v) -> ((), (r, v))) | join(settle_time, (_, ((r, v), t)) -> (r, (v, t)));
-let refused_undos_now = known_undos + new_undos;
+let new_undos_at = kept_holds - (known_undos | map((r, (v, _)) -> (r, v))) | lift;
+let new_undos = call appeared {
+    changes = new_undos_at - (new_undos_at | delay((_, (_, (t))) -> ((t, 1) add)))
+};
+let refused_undos_now = known_undos + (new_undos::rows | map((r, (v, (t))) -> (r, (v, t))));
 set refused_undos = refused_undos_now;
 let undo_failures = refused_undos_now | map((r, ((owner, name, target, why), t)) -> ((r, name),
     Failure { kind = "refused", owner, name, args = target, why, since = t }));

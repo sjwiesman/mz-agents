@@ -20,20 +20,17 @@
 -- on the matching assignment, independently of what the resolver accepts.
 let done = wire_done | distinct;
 
--- At 10 lift carries the change time alongside the assignment. Subtract
--- the same change at 11 before projecting away the ID. Several completions
--- at 10 give just one ((), 10) for stamping replies in this cut.
---
---   returned_slots   (2,7) -> ((), (10)) for the positive change
+--   return_times    (2, 7) -> 10, at 10 only
 --
 -- When a worker finishes an operation for an external service, recording
--- the definitive outcome is called settlement.
---
--- The pin and change time occur in the same lifted row. Using 7 to stamp
--- a settlement here would backdate it to assignment.
-let returned_slots = done | lift;
-let reply_time = returned_slots - (returned_slots | delay((_, (_, (t))) -> ((t, 1) add)))
-    | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
+-- the definitive outcome is called settlement. It happens at 10. Using the pin
+-- would backdate it to assignment. Every reply finds its time under its own
+-- assignment, and no other job ever has the same one.
+let returned_at = done | lift;
+let returned = call appeared {
+    changes = returned_at - (returned_at | delay((_, (_, (t))) -> ((t, 1) add)))
+};
+let return_times = returned::rows | map((id, (_, (t))) -> (id, t));
 
 -- The external service is a provider. Its job occupies a resource, such
 -- as one reservation. Running workflow code is an evaluation. It occupies
@@ -49,6 +46,9 @@ enum Job = Service Text | Evaluate Owner;
 -- allow an old completion to release its successor.
 var busy : (AssignmentId, Job);
 let held = busy(id, job) * !done(id, _) |- (id, job);
+
+--   job_returns   Job -> 10, if its worker returned at 10
+let job_returns = busy(id, job) * return_times(id, t) |- (job, t);
 
 -- 2. Can a worker read this key?
 --
@@ -119,6 +119,6 @@ let blocked_drivers = drivers
 --   deployment and the pump   workflow bindings, rows and readiness
 --   intake                    wire_done names the assignment that returned
 --   assignment                reads held and writes the next busy relation
---   samples and delivery      use busy and reply_time for settlement
+--   samples and delivery      use busy and return_times for settlement
 --   guards, admission, graph  use the source indexes and driver status
 --   failures                  reports the ambiguous rows that stop somebody

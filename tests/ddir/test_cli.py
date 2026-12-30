@@ -29,7 +29,7 @@ from pathlib import Path
 from mz_workflows_runtime.registration import registration
 from mz_workflows_runtime.registry import load
 deployed = load(Path(sys.argv[1]).read_bytes())
-assert list(registration(deployed, "test", 30))
+assert list(registration(deployed, 30))
 print(deployed.fingerprint, *deployed.functions)
 """
 

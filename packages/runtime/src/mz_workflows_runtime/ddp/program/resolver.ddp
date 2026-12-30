@@ -22,6 +22,15 @@
 -- therefore be scheduled again immediately.
 let replies = wire_replies;
 
+--   ticket_times   ticket -> the time of its reply
+--
+-- Each reply has a ticket of its own.
+let dated_replies_at = replies | lift;
+let dated_replies = call appeared {
+    changes = dated_replies_at - (dated_replies_at | delay((_, (_, (t))) -> ((t, 1) add)))
+};
+let ticket_times = dated_replies::rows | map((ticket, (_, (t))) -> (ticket, t));
+
 -- 2. Remember edits, including deletions.
 --
 --   time   edit to West    revisions on entry    latest at this time

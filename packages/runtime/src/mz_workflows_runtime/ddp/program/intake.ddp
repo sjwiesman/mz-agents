@@ -57,12 +57,13 @@ let closing = finishes(id, (t, n)) * evaluating(id, (o, q)) |- (id, (t, n, o, q)
 let wire_done = settled_slots + (closing | map((id, _) -> (id, ()))) + lost_runs;
 set evaluating = eval_starts + (evaluating(id, v) * !wire_done(id, _) |- (id, v));
 
---   run_by    (2,7) -> v1, the build that was active when the job was assigned
+--   run_by    (2,7) -> v1, the build of the worker
 --
--- Only a worker of the active build gets a job, so this is also the code that it
--- runs. The active build can be another one before the worker is done.
+-- Only a worker of the active build gets a job. The active build can be another
+-- one before the worker is done, and the worker can be gone.
 var run_by : (AssignmentId, Text);
-let run_starts = eval_starts | map((id, _) -> ((), id)) | join(current_build, (_, (id, build)) -> (id, build));
+let run_starts = eval_starts | map((id : AssignmentId, _) -> (id.slot, id))
+    | join(connected, (_, (id, (build, _, _))) -> (id, build));
 let ran = closing(id, (t, _, _, _)) * run_by(id, build) |- (t, build);
 set run_by = run_starts + (run_by(id, build) * !wire_done(id, _) |- (id, build));
 

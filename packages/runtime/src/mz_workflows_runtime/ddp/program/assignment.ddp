@@ -48,40 +48,17 @@ let still_waiting = queued | join(ready_jobs, (job, (age, _)) -> (job, age));
 let needed = ready_jobs | map((job, _) -> (job, ()));
 let arrivals = needed - (needed(job, ()) * still_waiting(job, _) |- (job, ()));
 
--- How do we know the time without broadcasting every idle millisecond?
--- A new pairing needs a change in eligibility, a connection or a return.
--- Keep each change at its own time by subtracting its delayed copy. Even a
--- retraction can be a witness. distinct coalesces simultaneous causes.
+-- When did a job arrive? If it was not in demand a moment ago, its row is new. If it
+-- was, then it had a worker, and that worker has just returned.
 --
---   candidates_at  job -> (payload, (time))
---   changes_at     () -> time of an eligibility change
---   slots_at       slot -> (process, (time))
---   connections    () -> time a worker came or left
---
--- At 12 A17 can return and immediately need another turn. Even if the free
--- set and demand are unchanged, reply_time gives us a time to stamp the
--- next assignment. A deadline can create changes_at between source batches.
---
--- A worker that leaves is in connections too, with a count of -1, and distinct
--- turns that into 1 before the slots are forgotten. Otherwise one that leaves
--- would cancel one that joins at 9, and the jobs matched at 9 would get no time.
--- Its time is needed as well. With fewer processes fewer are kept free in
--- section 5, and that can make a pairing possible.
-let candidates_at = ready_jobs | lift;
-let changes_at = candidates_at - (candidates_at | delay((_, (_, (t))) -> ((t, 1) add)))
-    | distinct | map((_, (_, (t))) -> ((), t));
-let slots_at = open_slots | lift;
-let connections = slots_at - (slots_at | delay((_, (_, (t))) -> ((t, 1) add)))
-    | distinct | map((_, (_, (t))) -> ((), t));
-
---   dispatch_time   () -> 9 when slot 2 joins
---   entering        fresh Job -> 9
---   line            A17 -> 6, B9 -> 7
---
--- A connection need not coincide with a new arrival. The existing queue
--- can use the slot immediately.
-let dispatch_time = changes_at + connections + reply_time | distinct;
-let entering = arrivals | map((job, _) -> ((), job)) | join(dispatch_time, (_, (job, e)) -> (job, e));
+--   entering   fresh Job -> 9
+--   line       A17 -> 6, B9 -> 7
+let dated_arrivals_at = arrivals | lift;
+let dated_arrivals = call appeared {
+    changes = dated_arrivals_at - (dated_arrivals_at | delay((_, (_, (t))) -> ((t, 1) add)))
+};
+let entering = (dated_arrivals::rows | map((job, (_, (t))) -> (job, t))) + (arrivals(job, _) * job_returns(job, t) |- (job, t))
+    | distinct;
 let line = still_waiting + entering;
 
 --   apart      Job -> since when it waits, if it has to run alone
@@ -105,42 +82,24 @@ let together = line(job, age) * !alone(job, _) |- (job, age);
 --
 -- Each job works out its own spot, so there is no counter to share or to
 -- keep. The spot stays the same for as long as the job waits. Two jobs can
--- share a spot. Section 7 tells them apart.
-let spots = together | map((job, age) ->
-    let kind = job match (Service (_ -> 0), Evaluate (_ -> 1)) in
-    let turn = ((age, 2) mul, kind) add in
-    (((turn, 32768) mul, (job hash, 32767) and) add, job));
+-- share a spot.
+func take_spots {
+    input waiting : (Job, Epoch);
+
+    output spots = waiting | map((job, age) ->
+        let kind = job match (Service (_ -> 0), Evaluate (_ -> 1)) in
+        let turn = ((age, 2) mul, kind) add in
+        (((turn, 32768) mul, (job hash, 32767) and) add, job));
+}
+let others = call take_spots { waiting = together };
+let spots = others::spots;
 
 -- 4. Count the jobs in each range of spots.
 --
 -- Reading the whole line to find its oldest job would cost more the longer
--- the line gets. The index is a tree instead. Its leaves are spots. Each
--- block covers 256 blocks of the level below and knows how many jobs wait in
--- every one of them. Say that a block covers 10, and that the spots are 103,
--- 107, 112 and 128.
---
---   index   (level, block) -> [(block below, jobs in it)]
---
---     (2, 1)    [(10, 2), (11, 1), (12, 1)]
---     (1, 10)   [(103, 1), (107, 1)]
---     (1, 11)   [(112, 1)]
---     (1, 12)   [(128, 1)]
---
--- A job that comes or goes changes one list on each level. A list has only
--- the blocks that hold a job, and at most 256 of them. The top is the
--- exception. Its blocks span five hours each, so it gains one for every five
--- hours between the oldest job and the newest.
---
--- The sum of the copies in a block is its count, and reduce delivers that
--- sum with each value. The pairs below are a level and the spots that one of
--- its blocks covers. The top level has a single block 0.
-let index = spots
-    | flatmap((spot, _) ->
-        (spot, [(0, 1), (1, 256), (2, 65536), (3, 16777216), (4, 4294967296), (5, 1099511627776)]) cap_list
-        map ((spot, (level, width)) ->
-            let block = (spot, width) div in
-            (((level, 1) add, ((level, 5) lt, (block, 256) div, 0) select), block)))
-    | reduce((_, blocks) -> (blocks, 1) enlist);
+-- the line gets. functions/line.ddp keeps counts instead, and finds the first
+-- ones with them. The other lines below use the same two functions.
+let jobs = call count_line { line = spots };
 
 -- 5. Which processes are kept for a job that runs alone?
 --
@@ -169,51 +128,51 @@ let rooms = crew(process, v) * open_rooms(process, _) * !lone_rooms(process, _) 
         let ((_, slot), _) = (0, workers) get in
         ((running, slot), 1) enlist);
 
---   lone_line   () -> how many jobs wait to run alone
---   room_line   () -> (position, place, jobs that run in it, process, slot, how many processes there are)
---   others      () -> () if another job waits
+--   room_spots    spot -> (process, jobs that run in it, its first slot)
+--   lone_spots    spot -> Job that has to run alone
+--   lone_places   the top block -> how many processes may be kept
 --
---     room_line   (0, -1, -1, 6, 0, 3), (1, 0, 1, 4, 4, 3), (2, 1, 2, 1, 1, 3)
+--     room_spots   1 * 2^32 + 4 -> (4, 1, 4), 2 * 2^32 + 1 -> (1, 2, 1)
 --
--- The processes that already run a job alone come first and have a negative
--- place. Then comes the emptiest one, because it will be idle first. It gets no
--- new job from then on, so its turn comes for certain.
+-- The emptiest process comes first, because it will be idle first. It gets no
+-- new job from then on, so its turn comes for certain. Those that already run a job
+-- alone are not in this line, but they count.
 --
 -- If other jobs wait, at most a quarter of the processes run or wait for such
 -- jobs, and at least one. After a crash of the whole cluster there can be
 -- hundreds of them. Without other jobs they may use every process.
 --
--- All of this is empty as long as no job has to run alone.
-let lone_line = apart | map((_, _) -> ()) | count;
-let all_rooms = (rooms | map((process, (running, slot)) -> ((), (running, process, slot))))
-    + (lone_rooms | map((process, _) -> ((), ((0, 1) sub, process, 0))));
-let room_line = all_rooms(k, v) * lone_line(k, _) |- (k, v)
-    | reduce((_, rows) ->
-        let taken = rows map (((running, _, _), _) -> (running, 0) lt) fold_add in
-        let size = rows len in
-        ((taken, size), ((0, size) range, rows) zip) cap_list
-            map (((taken, size), (n, ((running, process, slot), _))) ->
-                ((n, (n, taken) sub, running, process, slot, size), 1)));
-let others = index((6, 0), _) |- ((), ());
+-- The reduce sees four numbers at most. Without a job that has to run alone
+-- lone_places is empty, and so is the rest of this section.
+let room_spots = rooms | map((process, (running, slot)) ->
+    (((running, 4294967296) mul, process) add, (process, running, slot)));
+let solitary = call take_spots { waiting = apart };
+let lone_spots = solitary::spots;
+let room_line = call count_line { line = room_spots };
+let lone_line = call count_line { line = lone_spots };
+let taken_rooms = lone_rooms | map((_, _) -> (6, 0)) | count;
+let lone_places = (lone_line::size | map((top, n) -> (top, (0, n)))) + (room_line::size | map((top, n) -> (top, (1, n))))
+    + (taken_rooms | map((top, n) -> (top, (2, n)))) + (jobs::size | map((top, n) -> (top, (3, n))))
+    | reduce((_, numbers) ->
+        let waiting = numbers map (((what, n), _) -> ((what, 0) eq, n, 0) select) fold_add in
+        let open = numbers map (((what, n), _) -> ((what, 1) eq, n, 0) select) fold_add in
+        let taken = numbers map (((what, n), _) -> ((what, 2) eq, n, 0) select) fold_add in
+        let others = numbers map (((what, n), _) -> ((what, 3) eq, n, 0) select) fold_add in
+        let all = (open, taken) add in
+        let limit = ((others, 0) gt, ((all, 3) add, 4) div, all) select in
+        (((limit, taken) sub, waiting) min, 1) enlist)
+    | filter((_, n) -> (n, 0) gt);
 
---   limited    () -> (how many processes may run such jobs, position, place, ...)
 --   kept       process -> (place, jobs that run in it, slot) for each one that takes no other job
 --   queue      place -> Job, the one that has waited longest first
 --   secluded   Job -> slot
 --
 -- Idle processes have the first places, without a gap. These jobs have had two
 -- attempts, so they do not go behind the whole line again.
-let limited = (room_line(k, v) * others(k, _) |- (k, v)
-        | map((_, (n, place, running, process, slot, size)) -> ((), (((size, 3) add, 4) div, n, place, running, process, slot))))
-    + (room_line(k, v) * !others(k, _) |- (k, v)
-        | map((_, (n, place, running, process, slot, size)) -> ((), (size, n, place, running, process, slot))));
-let kept = limited | join(lone_line, (_, ((limit, n, place, running, process, slot), waiting)) ->
-        (((n, limit) lt, (place, 0) ge, (place, waiting) lt) all, (process, (place, running, slot))))
-    | filter((keep, _) -> keep) | map((_, row) -> row);
-let queue = apart | map((job, age) -> ((), (age, job)))
-    | reduce((_, jobs) -> ((0, jobs len) range, jobs) zip map ((n, ((_, job), _)) -> ((n, job), 1)))
-    | map((_, row) -> row);
-let secluded = kept(_, (place, 0, slot)) * queue(place, job) |- (job, slot);
+let kept_rooms = call first_in_line { line = room_spots, blocks = room_line::blocks, wanted = lone_places };
+let kept = kept_rooms::ranks | map((place, (process, running, slot)) -> (process, (place, running, slot)));
+let queue = call first_in_line { line = lone_spots, blocks = lone_line::blocks, wanted = lone_places };
+let secluded = kept(_, (place, 0, slot)) * queue::ranks(place, job) |- (job, slot);
 
 -- 6. Which free worker goes first?
 --
@@ -222,69 +181,44 @@ let secluded = kept(_, (place, 0, slot)) * queue(place, job) |- (job, slot);
 -- dies takes few jobs along. Say that process 1 has slots 1 to 3, process 4
 -- has slots 4 and 5, and only slot 1 is busy.
 --
---   closed   process -> () if it runs a job alone or is kept for one
---   turns    process -> (how many jobs run there before this one, 1, slot)
---   ranks    rank -> slot
+--   closed         process -> () if it runs a job alone or is kept for one
+--   turns          process -> (how many jobs run there before this one, 1, slot)
+--   worker_spots   spot -> slot
 --
---     crew    1 -> (0, 1), (1, 2), (1, 3)     4 -> (1, 4), (1, 5)
---     turns   1 -> (1, 1, 2), (2, 1, 3)       4 -> (0, 1, 4), (1, 1, 5)
---     ranks   0 -> 4, 1 -> 2, 2 -> 5, 3 -> 3
+--     crew           1 -> (0, 1), (1, 2), (1, 3)     4 -> (1, 4), (1, 5)
+--     turns          1 -> (1, 1, 2), (2, 1, 3)       4 -> (0, 1, 4), (1, 1, 5)
+--     worker_spots   4 -> 4, 2^32 + 2 -> 2, 2^32 + 5 -> 5, 2 * 2^32 + 3 -> 3
 --
 -- The list of a crew is sorted, so the busy workers come first and the place of
 -- a free one counts them. The second free worker of a process waits behind its
 -- first one too. With one worker in each process every place is 0, and the
 -- lowest slot goes first.
---
--- Only the free workers are ranked across the processes. There are many of
--- them only if the line is short, since otherwise they would have work.
 let closed = lone_rooms + (kept | map((process, _) -> (process, ())));
 let turns = crew(process, v) * !closed(process, _) |- (process, v)
     | reduce((_, workers) -> ((0, workers len) range, workers) zip
         map ((place, ((idle, slot), _)) -> ((place, idle, slot), 1)))
     | filter((_, (_, idle, _)) -> (idle, 1) eq);
-let ranks = turns | map((_, (place, _, slot)) -> ((), (place, slot)))
-    | reduce((_, slots) -> ((0, slots len) range, slots) zip
-        map ((rank, ((_, slot), _)) -> ((rank, slot), 1)))
-    | map((_, pair) -> pair);
+let worker_spots = turns | map((_, (place, _, slot)) -> (((place, 4294967296) mul, slot) add, slot));
+let workers = call count_line { line = worker_spots };
 
--- 7. Walk each free worker down to its job.
+-- 7. Bring the two lines together.
 --
---   at      (level, block) -> (jobs to skip, slot)
+--   openings         the top block -> how many get a job now
+--   first_jobs       rank -> Job
+--   first_workers    rank -> slot
+--   matched          Job -> slot
 --
--- The worker with rank 0 takes the oldest job, rank 1 the next. So a rank is
--- the number of jobs to skip. The worker with rank 2 starts at the top. Block
--- 10 has two jobs, so it skips both and goes to block 11 with nothing left to
--- skip. There it finds spot 112.
---
---   (2, 1)     skip 2
---   (1, 11)    skip 0
---   (0, 112)   skip 0
---
--- A rank past the end of the line finds no block and its worker stays idle.
--- Different ranks reach different jobs because every count is exact. A job
--- that is withdrawn has left the counts by now, so nobody lands on it.
-let descent = loop {
-    var below : ((int, int), (int, int));
-    let at = (ranks | map((rank, slot) -> ((6, 0), (rank, slot)))) + below;
-    set below = at | join(index, ((level, _), ((skip, slot), blocks)) ->
-        let ends = blocks map ((_, jobs) -> jobs) scan_add in
-        let i = (skip, ends) cap_list map ((skip, end) -> (end, skip) le) fold_add in
-        let (block, jobs) = (i, blocks) get in
-        let before = ((i, ends) get, jobs) sub in
-        ((i, blocks len) lt, (((level, 1) sub, block), ((skip, before) sub, slot))))
-        | filter((found, _) -> found) | map((_, next) -> next);
-};
-
--- Level 0 is a spot. If jobs share one, what is left to skip picks among them.
---
---   sharing   spot -> (0, first job), (1, second job)
---   matched   Job -> slot
+-- The first free worker takes the oldest job, the second the next. The shorter
+-- line decides how many of each to look for. Only its length passes through
+-- one place.
 --
 -- When A17 needs work again at 12 it gets a new spot behind B9. Slot 2
--- therefore takes B9.
-let sharing = spots | reduce((_, jobs) -> ((0, jobs len) range, jobs) zip
-        map ((n, (job, _)) -> ((n, job), 1)));
-let matched = secluded + (descent::at((0, spot), (n, slot)) * sharing(spot, (n, job)) |- (job, slot));
+-- therefore takes B9. A job that is withdrawn has left the counts by now, so
+-- nobody gets it.
+let openings = jobs::size(top, n) * workers::size(top, m) |- (top, (n, m) min);
+let first_jobs = call first_in_line { line = spots, blocks = jobs::blocks, wanted = openings };
+let first_workers = call first_in_line { line = worker_spots, blocks = workers::blocks, wanted = openings };
+let matched = secluded + (first_jobs::ranks(rank, job) * first_workers::ranks(rank, slot) |- (job, slot));
 set queued = line - (line(job, age) * matched(job, _) |- (job, age));
 
 -- 8. What exactly will the worker run?
@@ -299,15 +233,24 @@ set queued = line - (line(job, age) * matched(job, _) |- (job, age));
 -- Even after West changes at 10, this worker reads at 9. busy needs just
 -- the job identity to exclude concurrent work. The consumer of assigned
 -- keeps the payload needed to authenticate the reply.
-let selected = matched | map((job, slot) -> ((), (job, slot)))
-    | join(dispatch_time, (_, ((job, slot), epoch)) -> (job, AssignmentId { slot, epoch }));
+--
+-- The time is that of the match. The same pair can match twice in a row only if
+-- the worker has just returned, which gives the time as well.
+let matches_at = matched | lift;
+let matches = call appeared {
+    changes = matches_at - (matches_at | delay((_, (_, (t))) -> ((t, 1) add)))
+};
+let slot_returns = return_times | map((id : AssignmentId, t) -> (id.slot, t));
+let selected = (matches::rows | map((job, (slot, (t))) -> (job, (slot, t)))) + (matched | map((job, slot) -> (slot, job))
+        | join(slot_returns, (slot, (job, t)) -> (job, (slot, t))))
+    | distinct | map((job, (slot, epoch)) -> (job, AssignmentId { slot, epoch }));
 let assigned = selected | join(ready_jobs, (job, (id, v)) -> (id, (job, v)));
 set busy = held + (assigned | map((id, (job, _)) -> (id, job)));
 set placed = hosted + (assigned | map((id : AssignmentId, _) -> (id.slot, id))
     | join(open_slots, (_, (id, process)) -> (id, process)));
 
 -- Place in the program
---   inputs      open_slots, held and reply_time describe the worker pool
+--   inputs      open_slots, held and return_times describe the worker pool
 --   graph, providers and calls supply demand
 --   intake and delivery retain the question or offer selected here
 --   dispatch routes the two kinds of assignment to the pump

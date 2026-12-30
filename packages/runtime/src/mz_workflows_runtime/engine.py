@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 
 from mz_workflows_contracts.protocol.packet_pb2 import Cause
 from mz_workflows_contracts.protocol.session import ProtocolError
+from mz_workflows_contracts.values import digest
 
 from .bridge import Cut, mirror_rows
 from .codec import Change, Term, Update, checked
@@ -65,6 +66,7 @@ INPUTS = (
     "branch",
     "by_hand",
     "capabilities",
+    "code_builds",
     "constants",
     "end",
     "facts",
@@ -84,7 +86,6 @@ INPUTS = (
     "lookups",
     "lost",
     "members",
-    "nonce",
     "observation",
     "pages",
     "pools",
@@ -330,6 +331,8 @@ class Engine:
         emit: Callable[[Effect], Awaitable[None]],
     ):
         self.db, self.session, self.limit, self.timeout = db, session, workers, timeout
+        # It differs between sessions, so no two operations that a provider sees have the same ID.
+        self.prefix = digest("nonce", session)[:32]
         self.ahead, self.shards, self.emit = ahead, range(shards), emit
         self.builds: dict[str, Deployed] = {}
         # Builds that the shards do not know yet.
@@ -487,7 +490,7 @@ class Engine:
                     active = fingerprint
         if active is not None:
             # Whatever both builds declare stays as it is. The rows for the code always change.
-            after = list(registration(self.builds[active], self.session, self.timeout, self.builds.values()))
+            after = list(registration(self.builds[active], self.timeout, self.builds.values()))
             yield from transition(self.registered, after)
             self.registered = after
         for change in cut.rows:
@@ -524,7 +527,7 @@ class Engine:
             if isinstance(event, Slot):
                 closed[event.number % len(self.shards)] += not event.open
                 events.append(event)
-                pending.append(worker(event))
+                pending.append(worker(event, self.prefix))
             else:
                 batches[event.shard] += 1
                 self.jobs -= event.ended

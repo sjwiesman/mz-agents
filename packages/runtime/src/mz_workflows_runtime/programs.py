@@ -8,6 +8,7 @@ DEFINITIONS = (
     "functions/decide",
     "functions/rules",
     "functions/facts",
+    "functions/line",
     "functions/traversal",
     "functions/validation",
 )

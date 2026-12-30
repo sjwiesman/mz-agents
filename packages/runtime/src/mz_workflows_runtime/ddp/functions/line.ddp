@@ -1,0 +1,78 @@
+-- Who is among the first n in a line?
+--
+-- Each entry has a spot, which is a number, and a smaller spot comes first. Six
+-- entries wait at the spots 103, 107, 107, 112, 128 and 700, and there is room
+-- for four.
+--
+-- A sorted list of everybody would have to be in one place and change with each
+-- arrival. So the line is a tree instead. Its leaves are spots. Each block covers
+-- 256 blocks of the level below and knows how many wait in every one of them. Say
+-- that a block covers 10.
+--
+--   blocks   (level, block) -> [(block below, entries in it)]
+--
+--     (2, 1)    [(10, 3), (11, 1), (12, 1)]
+--     (1, 10)   [(103, 1), (107, 2)]
+--     (1, 11)   [(112, 1)]
+--     (1, 12)   [(128, 1)]
+--
+-- An entry that comes or goes changes one list on each level. A list has only
+-- the blocks that hold an entry, and at most 256 of them. The top is the
+-- exception. It has a single block, and each block below it covers 2^40 spots.
+--
+-- The sum of the copies in a block is its count, and reduce delivers that
+-- sum with each value. The pairs below are a level and the spots that one of
+-- its blocks covers.
+func count_line<V> {
+    input line : (int, V);
+
+    output blocks = line
+        | flatmap((spot, _) ->
+            (spot, [(0, 1), (1, 256), (2, 65536), (3, 16777216), (4, 4294967296), (5, 1099511627776)]) cap_list
+            map ((spot, (level, width)) ->
+                let block = (spot, width) div in
+                (((level, 1) add, ((level, 5) lt, (block, 256) div, 0) select), block)))
+        | reduce((_, below) -> (below, 1) enlist);
+
+    --   size   the top block -> how many wait, and nothing if nobody does
+    output size = blocks((6, 0), below) |- ((6, 0), below) | map((top, below) -> (top, below map ((_, n) -> n) fold_add));
+}
+
+--   wanted   the top block -> how many have room
+--   ranks    0 -> the entry at the first spot, 1 -> the next one, and so on
+--
+-- Walk down from the top. A block gets the rank of its first entry and the number of
+-- its entries that have room, and splits both among the blocks below. Those that
+-- get no room are never visited, so a long line costs no more than a short one.
+--
+--   at   (2, 1)     from 0, room for 4
+--        (1, 10)    from 0, room for 3        (1, 11)    from 3, room for 1
+--        (0, 103)   from 0, room for 1        (0, 112)   from 3, room for 1
+--        (0, 107)   from 1, room for 2
+--
+-- One row stands for a whole block, however many have room in it. So nothing
+-- passes through the top but the numbers of the few blocks below it. Two lines meet
+-- with a join of their ranks.
+func first_in_line<V> {
+    input line : (int, V);
+    input blocks : ((int, int), List((int, int)));
+    input wanted : ((int, int), int);
+
+    let descent = loop {
+        var below : ((int, int), (int, int));
+        let at = (wanted | map((top, room) -> (top, (0, room)))) + below;
+        set below = at | join(blocks, ((level, _), ((rank, room), blocks)) -> ((level, rank, room), blocks))
+            | flatmap(((level, rank, room), blocks) ->
+                let ends = blocks map ((_, n) -> n) scan_add in
+                ((level, rank, room), (ends, blocks) zip) cap_list map (((level, rank, room), (end, (block, n))) ->
+                    let before = (end, n) sub in
+                    (((level, 1) sub, block), ((rank, before) add, (n, (room, before) sub) min))))
+            | filter((_, (_, room)) -> (room, 0) gt);
+    };
+
+    -- Entries can share a spot. Their order decides then.
+    let sharing = line | reduce((_, entries) -> ((0, entries len) range, entries) zip
+        map ((i, (entry, _)) -> ((i, entry), 1)));
+    output ranks = descent::at((0, spot), (rank, room)) * sharing(spot, (i, entry)) |- ((i, room), (rank, i, entry))
+        | filter(((i, room), _) -> (i, room) lt) | map((_, (rank, i, entry)) -> ((rank, i) add, entry));
+}

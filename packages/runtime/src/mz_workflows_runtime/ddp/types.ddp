@@ -359,3 +359,27 @@ struct AssignmentId = { slot: int, epoch: Epoch };
 --
 -- Other readers can use these outputs too. For instance, witnesses in
 -- nodes.ddp lets a diagnostic query trace a source row to saved reads.
+
+-- When did this row appear?
+--
+--   rows      (2, 7) -> done, at 10 only
+--   rows_at   (2, 7) -> (done, (10)), from then on, and the same with a count of -1 at 11
+--   changes   rows_at less the same a moment later, so the first of the two at 10 only
+--
+-- lift carries the time of each change along. A row that disappears is a change
+-- too, with a count of -1, so the reduce looks at the sign. The caller writes
+--
+--   let rows_at = rows | lift;
+--   let dated = call appeared { changes = rows_at - (rows_at | delay((_, (_, (t))) -> ((t, 1) add))) };
+--
+-- because lift and delay cannot be in a function.
+--
+-- Everything happens under the key of the row. A clock for the whole cut would
+-- have to meet all the rows in one place. A row that is still there a moment later
+-- has no new time. So whoever dates events must have keys or values that do not
+-- come back at once, or a second sign of the time.
+func appeared<K, V, T> {
+    input changes : (K, (V, T));
+
+    output rows = changes | reduce((_, rows) -> rows map ((row, n) -> ((n, 0) gt, (row, 1))) filter);
+}

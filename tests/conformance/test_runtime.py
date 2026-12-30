@@ -1,7 +1,6 @@
 """Check what the runtime makes of an artifact and of the rules that a worker sends."""
 
 import json
-import re
 from typing import Any
 
 import pytest
@@ -22,14 +21,9 @@ DEPLOYED = load(bytes.fromhex(ARTIFACT["bytes"]))
 def test_registration():
     assert DEPLOYED.fingerprint == ARTIFACT["id"]
     rows: list[Any] = []
-    for name, update in registration(DEPLOYED, "test", 30):
+    for name, update in registration(DEPLOYED, 30):
         assert (update.diff, update.time) == (1, 0)
         value: Any = update.value
-        if name == "nonce":
-            # Each installation draws its own.
-            [nonce, prefix] = value
-            assert re.fullmatch("[0-9a-f]{32}", nonce)
-            value = ["$nonce", prefix]
         rows.append([name, update.key, value])
     # All rows arrive at one timestamp, so their order means nothing.
     assert sorted(map(json.dumps, rows)) == sorted(map(json.dumps, fixture("registration")))

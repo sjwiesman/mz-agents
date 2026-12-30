@@ -156,8 +156,9 @@ def source_change(
     return channel, Update((source, key), value, diff)
 
 
-def worker(slot: Slot) -> Change:
-    return "workers", Update(slot.number, (slot.build, slot.process), 1 if slot.open else -1)
+def worker(slot: Slot, prefix: str) -> Change:
+    """The ID of each operation that this worker carries out begins with the prefix."""
+    return "workers", Update(slot.number, (slot.build, slot.process, prefix), 1 if slot.open else -1)
 
 
 def outcome(event: Completion | Lost | Settlement) -> Iterator[Change]:
@@ -179,10 +180,7 @@ def outcome(event: Completion | Lost | Settlement) -> Iterator[Change]:
                 yield "settlements", Update(key, result)
 
 
-def changes(event: Slot | Completion | Lost | Settlement, ticket: int, epoch: int) -> Iterator[Change]:
-    if isinstance(event, Slot):
-        yield worker(event)
-        return
+def changes(event: Completion | Lost | Settlement, ticket: int, epoch: int) -> Iterator[Change]:
     if isinstance(event, Completion):
         yield from pulse("finish", event.id, (ticket, event.count), epoch)
     for name, row in outcome(event):

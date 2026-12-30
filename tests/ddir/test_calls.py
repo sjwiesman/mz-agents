@@ -269,7 +269,7 @@ def test_a_rule_refuses_a_commit_for_good_and_says_why():
         assert await desk.cut() == []
         assert desk.refused == ["Y"] and await desk.settled() == ["Y"]
         await desk.cut()
-        assert await desk.answer("Y") == (0, "short: booked/L is 1 over")
+        assert await desk.answer("Y") == (0, "a rule failed: booked/L is 1 over")
         # The refusal is on record for everyone, and nobody is told that it waits.
         desk.ask("other", rules, resource="Y", commit=True)
         for _ in range(3):
@@ -291,7 +291,7 @@ def test_a_refused_hold_starts_once_the_rule_passes():
         desk.ask("X", rules)
         assert await desk.cut() == []
         await desk.cut()
-        assert await desk.answer("X") == (0, "short: app.gates.open/G is 1 short")
+        assert await desk.answer("X") == (0, "a rule failed: app.gates.open/G is 1 short")
         for _ in range(2):
             assert await desk.cut() == [] and await desk.settled() == []
         assert await desk.why() == {}
