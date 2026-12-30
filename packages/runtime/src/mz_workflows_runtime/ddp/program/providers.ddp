@@ -170,7 +170,8 @@ let earned_by = permanent(_, Record { owner, request = Request { name, target, .
 -- claims before adding back the authorized ones. Otherwise a failed check
 -- could fall through to the ordinary create path.
 let claims_by_action = unclaimed | map((r, (o, req : Request)) -> (req.name, (r, o, req)));
-let inverse_claims = claims_by_action | join(inverses, (_, ((r, o, req), (forward, _))) ->
+let claims_spread = call spread { table = claims_by_action };
+let inverse_claims = claims_spread::rows | join(inverse_copies::rows, (_, ((r, o, req), (forward, _))) ->
     (r, (o, req, forward)));
 
 --   claims_by_action   cancel -> (resource, A17, request)
@@ -255,7 +256,8 @@ let hold_owners = holds | map((_, held : Record) -> (held.owner, ())) | distinct
 -- absent_owners exposes the workflow name for a source-wide block check.
 let departed = hold_owners - (hold_owners(o, ()) * present(o, _) |- (o, ()));
 let absent_owners = departed | map(((fn, k), _) -> (fn, k));
-let clearable = absent_owners - (absent_owners(fn, k) * blocked_workflows(fn, _) |- (fn, k));
+let absent_spread = call spread { table = absent_owners };
+let clearable = absent_owners - (absent_spread::rows((b, fn), k) * blocked_workflow_copies::rows((b, fn), _) |- (fn, k));
 let cleanup = decided + (clearable | map((fn, k) -> ((fn, k), ()))) | distinct;
 let owned = holds | map((r, held : Record) ->
     (held.owner, (r, held.request, held.operation, held.outcome unwrap, held.since)))
@@ -333,11 +335,14 @@ let refused_holds = indexed(key, offer) * unfit(key, _) |- (key, offer)
 -- Each owner has one offer for a resource, because its rules are looked up by
 -- applicant.
 input local_names : (Text, ());
-let first_calls_due = open_offers(name, v) * !local_names(name, _) |- (name, v) | map((_, row) -> row);
-let call_backorders = refused_holds(name, v) * !local_names(name, _) |- (name, v) | map((_, row) -> row);
+let local_copies = call copied { table = local_names };
+let offers_spread = call spread { table = open_offers };
+let holds_spread = call spread { table = refused_holds };
+let first_calls_due = offers_spread::rows((b, name), v) * !local_copies::rows((b, name), _) |- (name, v) | map((_, row) -> row);
+let call_backorders = holds_spread::rows((b, name), v) * !local_copies::rows((b, name), _) |- (name, v) | map((_, row) -> row);
 let options = first_calls_due + call_backorders | min;
-let local_offers = open_offers(name, v) * local_names(name, _) |- (name, v) | map((_, row) -> row) | min;
-let backorders = refused_holds(name, v) * local_names(name, _) |- (name, v) | map((_, row) -> row) | min;
+let local_offers = offers_spread::rows((b, name), v) * local_copies::rows((b, name), _) |- (name, v) | map((_, row) -> row) | min;
+let backorders = holds_spread::rows((b, name), v) * local_copies::rows((b, name), _) |- (name, v) | map((_, row) -> row) | min;
 
 -- Place in the program
 --   graph and nodes   tell us which owners decided and which sites can act

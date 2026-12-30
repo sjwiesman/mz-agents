@@ -43,6 +43,7 @@ let allocation_rules = allocation_offers | map((k : Applicant, offer : Offer) ->
 -- the exact units that acquisition earned.
 var allocated : (Text, (Text, Text, int));
 input inverses : (Text, (Text, Text));
+let inverse_copies = call copied { table = inverses };
 var reversible : ((Owner, Text, Text), (Text, Text, int));
 
 --   inverses    cancel -> (book, encoded inverse result)
@@ -51,9 +52,10 @@ var reversible : ((Owner, Text, Text), (Text, Text, int));
 --
 -- The original cart may have changed. Recomputing its quantity from today's
 -- cart could return units that were never acquired.
-let reversing = local_offers | map((k : Applicant, offer : Offer) ->
-    (offer.request.name, (k.resource, k.owner, offer.request.key)))
-    | join(inverses, (_, ((r, o, op), (forward, answer))) -> (r, ((o, op, forward), answer)));
+let local_by_action = local_offers | map((k : Applicant, offer : Offer) ->
+    (offer.request.name, (k.resource, k.owner, offer.request.key)));
+let local_spread = call spread { table = local_by_action };
+let reversing = local_spread::rows | join(inverse_copies::rows, (_, ((r, o, op), (forward, answer))) -> (r, ((o, op, forward), answer)));
 let undo_legs = reversing | map((r, (key, _)) -> (key, r))
     | join(reversible, ((owner, _, _), (r, leg)) -> (Applicant { resource = r, owner }, leg));
 
@@ -233,9 +235,10 @@ let selection_times = selections::rows | map((r, (_, (t))) -> (r, t)) | distinct
 --   no_local   resource -> (offer, 0, the rules that failed)
 let ok_local = local_wins | map((r, v) -> (r, (v, 1, (0, 0) range)));
 let loss_parties = local_losses | map((r, offer : Offer) -> (offer.request.name, (r, offer)));
-let no_local = (loss_parties(name, v) * local_names(name, _) |- (name, v)
+let losses_spread = call spread { table = loss_parties };
+let no_local = (losses_spread::rows((b, name), v) * local_copies::rows((b, name), _) |- (name, v)
         | map((_, (r, offer : Offer)) -> (Applicant { resource = r, owner = offer.owner } inject Allocating, (r, offer))))
-    + (loss_parties(name, v) * !local_names(name, _) |- (name, v)
+    + (losses_spread::rows((b, name), v) * !local_copies::rows((b, name), _) |- (name, v)
         | map((_, (r, offer : Offer)) -> (Applicant { resource = r, owner = offer.owner } inject Calling, (r, offer))))
     | join(refusal_text, (_, ((r, offer), why)) -> (r, (offer, 0, why)));
 

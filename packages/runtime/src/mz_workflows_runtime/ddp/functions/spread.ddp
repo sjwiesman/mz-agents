@@ -1,0 +1,23 @@
+-- How do many rows with one name meet the row about that name?
+--
+-- A join puts all rows with the same key on one thread. Thirty thousand offers
+-- can name one action, and capabilities has a single row about it. So every offer
+-- goes to one of 256 buckets, which its own hash selects, and the row about the
+-- action has a copy in each of them.
+--
+--   spread   (bucket, name) -> value, with one bucket for each row
+--   copied   (bucket, name) -> value, for each of the 256 buckets
+--
+-- A table to copy must be small and seldom change. Its rows come from the
+-- deployment, or there is at most one for each source or workflow.
+func spread<V> {
+    input table : (Text, V);
+
+    output rows = table | map((name, v) -> ((((name, v) hash, 255) and, name), v));
+}
+func copied<V> {
+    input table : (Text, V);
+
+    output rows = table | flatmap((name, v) -> ((name, v), (0, 256) range) cap_list
+        map (((name, v), bucket) -> ((bucket, name), v)));
+}

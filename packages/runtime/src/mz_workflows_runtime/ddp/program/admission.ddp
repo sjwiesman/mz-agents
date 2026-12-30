@@ -33,6 +33,7 @@ input members as page_items : (Owner, PageItem);
 input labels : (RowKey, (Text, Json));
 input pages : (Text, int);
 input final_names : (Text, ());
+let final_name_copies = call copied { table = final_names };
 
 -- A single driver supplies its own key. For a page, compare the count of
 -- distinct nonempty IDs with the original size after checking the bound.
@@ -448,6 +449,7 @@ let asleep_final = entries(b, v) * left_bids(b, _) |- (b, v) | map((_, v : Entry
 let suppressed = bound_drivers + asleep_final | distinct;
 let eligible = driving - malformed - (driving | join(suppressed, (o, (v, _)) -> (o, v)));
 let blocked_workflows = blocked_drivers - (blocked_drivers(fn, ()) * final_names(fn, _) |- (fn, ()));
+let blocked_workflow_copies = call copied { table = blocked_workflows };
 
 -- Place in the program
 --   deployment and sources   pages, members and labels

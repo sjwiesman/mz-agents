@@ -86,7 +86,7 @@ output isolation = (alone_now | map((process, _) -> (process, "running")))
 
 -- A lease starts once, with the job. A promotion has none.
 -- A finish ends the lease. A rejected stream still releases its slot.
-output lease_starts = begun | join(time_limits, (_, ((id, t), ms)) -> (id, (t, ms) add));
+output lease_starts = begun_spread::rows | join(limit_copies::rows, (_, ((id, t), ms)) -> (id, (t, ms) add));
 let raised_tickets = raises | map(((t, _), _) -> (t, ())) | distinct;
 output evaluation_ends = (closing(id, (t, _, _, _)) * invalid_stream(t, _) |- (id, "invalid"))
     + (closing(id, (t, _, _, _)) * !invalid_stream(t, _) * raised_tickets(t, _) |- (id, "raised"))

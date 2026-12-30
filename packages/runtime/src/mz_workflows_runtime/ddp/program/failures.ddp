@@ -205,10 +205,12 @@ let revived = failed_nodes(n, _) * recorded(n, e) |- (n, e) | map(((o, q), e) ->
 -- engine.py closes the connection of an overdue worker and reports the job as
 -- lost, unless its reply is already in line.
 input leases as time_limits : (Text, Millis);
+let limit_copies = call copied { table = time_limits };
 let begun = (commands | map((id : AssignmentId, ((_, (_, offer : Offer)), _)) -> (offer.request.name, (id, id.epoch))))
     + (eval_starts | map((id : AssignmentId, _) -> ("", (id, id.epoch))));
+let begun_spread = call spread { table = begun };
 var leased : (AssignmentId, Epoch);
-let leases_now = (leased(id, t) * !done(id, _) |- (id, t)) + (begun | join(time_limits, (_, ((id, t), ms)) -> (id, (t, ms) add)));
+let leases_now = (leased(id, t) * !done(id, _) |- (id, t)) + (begun_spread::rows | join(limit_copies::rows, (_, ((id, t), ms)) -> (id, (t, ms) add)));
 set leased = leases_now;
 output overdue = leases_now | delay((_, due) -> (due)) | map((id, _) -> (id, ()));
 

@@ -60,13 +60,16 @@ let job_returns = busy(id, job) * return_times(id, t) |- (job, t);
 input rows as source_rows : (RowKey, Json);
 input blocked_sources as raw_blocked_sources : (Text, ());
 let blocked_sources = raw_blocked_sources | distinct;
+let blocked_source_copies = call copied { table = blocked_sources };
 
 -- A deployment binding such as orders -> (quote, quotes) gives two indexes.
 -- drivers finds the workflow to start. names finds the output source where a
 -- different workflow could read its result.
 input bindings as deployed : (Text, (Text, Text));
 let drivers = deployed | map((s, (fn, _)) -> (s, fn));
+let driver_copies = call copied { table = drivers };
 let names = deployed | map((_, pair) -> pair);
+let name_copies = call copied { table = names };
 
 -- Count copies before choosing a value. Two copies of the same order create
 -- the same ambiguity as two different orders under the same key. When both
@@ -107,11 +110,13 @@ let ambiguous = duplicates((s, k), _) * !blocked_sources(s, _) |- ((s, k), ());
 --   ready       same pair while orders can answer
 --   driving     (quote,A17) -> driver bytes
 let by_source = unique_rows | map(((s, k), v) -> (s, (k, v)));
-let ready = by_source(s, kv) * !blocked_sources(s, _) |- (s, kv);
-let driving = ready | join(drivers, (_, ((k, v), fn)) -> ((fn, k), v));
-let present = counts
-    | map(((s, k), _) -> (s, k))
-    | join(drivers, (_, (k, fn)) -> ((fn, k), ()));
+let source_spread = call spread { table = by_source };
+let ready_spread = source_spread::rows((b, s), kv) * !blocked_source_copies::rows((b, s), _) |- ((b, s), kv);
+let ready = ready_spread | map(((_, s), kv) -> (s, kv));
+let driving = ready_spread | join(driver_copies::rows, (_, ((k, v), fn)) -> ((fn, k), v));
+let counted_keys = counts | map(((s, k), _) -> (s, k));
+let counted_spread = call spread { table = counted_keys };
+let present = counted_spread::rows | join(driver_copies::rows, (_, (k, fn)) -> ((fn, k), ()));
 let blocked_drivers = drivers
     | join(blocked_sources, (_, (fn, ())) -> (fn, ()));
 

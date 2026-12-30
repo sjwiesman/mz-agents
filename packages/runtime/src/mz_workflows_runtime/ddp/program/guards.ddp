@@ -20,7 +20,10 @@
 -- old value has weight -1 and the new one +1. Keep the payload through lift
 -- and distinct. Projecting to West first would add the two weights to zero.
 input tracked : (Text, ());
-let watched_rows = source_rows((s, k), v) * tracked(s, _) |- ((s, k), v);
+let rows_by_source = source_rows | map(((s, k), v) -> (s, (k, v)));
+let rows_spread = call spread { table = rows_by_source };
+let tracked_copies = call copied { table = tracked };
+let watched_rows = rows_spread::rows((b, s), (k, v)) * tracked_copies::rows((b, s), _) |- ((s, k), v);
 let changes = watched_rows | lift;
 
 -- A copy delayed until 9 cancels each signed change from then on. At 8 each

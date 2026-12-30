@@ -742,7 +742,7 @@ MUTANTS = {
     "give jobs to every build": Mutant(
         program(
             (
-                "\n    | join(active_build, (_, (worker, _)) -> worker);",
+                " | join(active_copies::rows, (_, (worker, _)) -> worker);",
                 " | map((_, worker) -> worker);",
             )
         ),

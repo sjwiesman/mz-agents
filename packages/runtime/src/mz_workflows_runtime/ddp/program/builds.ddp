@@ -36,8 +36,10 @@
 input workers as connected : (int, (Text, int, Text));
 input active as current_build : ((), Text);
 let active_build = current_build | map((_, build) -> (build, ()));
-let open_slots = connected | map((slot, (build, process, _)) -> (build, (slot, process)))
-    | join(active_build, (_, (worker, _)) -> worker);
+let slots_by_build = connected | map((slot, (build, process, _)) -> (build, (slot, process)));
+let slots_spread = call spread { table = slots_by_build };
+let active_copies = call copied { table = active_build };
+let open_slots = slots_spread::rows | join(active_copies::rows, (_, (worker, _)) -> worker);
 let prefixes = connected | map((slot, (_, _, prefix)) -> (slot, prefix));
 
 -- 2. When did this build take over?

@@ -278,7 +278,10 @@ let wire_replies = accepted_stream | map((t, (o, _)) -> (t, o));
 --   driver_keys    quote -> orders
 --   driver_reads   3 -> (quote root, (-1, orders, A17, original bytes, 0))
 let driver_keys = drivers | map((s, fn) -> (fn, s));
-let driver_reads = accepted_stream(t, ((fn, k), (fn, args))) * driver_keys(fn, source) |- (t, (fn, source, k, args))
+let driver_key_copies = call copied { table = driver_keys };
+let accepted_drivers = accepted_stream(t, ((fn, k), (fn, args))) |- (fn, (t, k, args));
+let accepted_spread = call spread { table = accepted_drivers };
+let driver_reads = accepted_spread::rows((b, fn), (t, k, args)) * driver_key_copies::rows((b, fn), source) |- (t, (fn, source, k, args))
     | map((t, (fn, source, k, args)) -> (t, ((fn, (0, 0) range), (-1, source, k, args, 0))));
 
 -- Every call also read its own code. That read is at position -2, before

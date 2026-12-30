@@ -9,6 +9,7 @@ DEFINITIONS = (
     "functions/rules",
     "functions/facts",
     "functions/line",
+    "functions/spread",
     "functions/traversal",
     "functions/validation",
 )

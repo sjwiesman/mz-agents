@@ -115,10 +115,16 @@ let adopt = commitments | map((t, (q, (pos, r, (kind, name, key, target, _), wai
 --
 -- The last two lines use unanswered. A consumed action instead has a
 -- nonempty operation ID even when its returned JSON value is null.
+--
+-- Many tickets name one action, so they meet its capability in the 256 buckets
+-- of spread.ddp.
+let capability_copies = capabilities | flatmap(((observe, name), v) -> ((observe, name, v), (0, 256) range) cap_list
+    map (((observe, name, v), bucket) -> ((bucket, observe, name), v)));
 let intents = incoming - commitments + adopt
     | map((t, (q, (position, resource, (kind, name, key, target, delay), awaited, expected, observed))) ->
-        (((kind, 0) eq, name), (t, q, position, resource, kind, key, target, delay, awaited, expected, observed)))
-    | join(capabilities, ((observe, name), ((t, q, position, resource, kind, key, target, promotion, awaited, expected, observed),
+        ((((t, q, position) hash, 255) and, (kind, 0) eq, name),
+            (t, q, position, resource, kind, key, target, delay, awaited, expected, observed)))
+    | join(capability_copies, ((_, observe, name), ((t, q, position, resource, kind, key, target, promotion, awaited, expected, observed),
         (update, ttl))) ->
         let delay = (observe, ttl, promotion) select in
         let observation = ((observed, 1) eq, expected inject Success, expected inject Refusal) select in

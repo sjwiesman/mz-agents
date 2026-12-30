@@ -46,11 +46,12 @@ let completed = completed_nodes | join(publishable, ((o, _), (v, _)) -> (o, v));
 -- The first use of names promises a key. The second supplies a value.
 -- A promise can precede its first value.
 let driver_names = present | map(((fn, k), _) -> (fn, k));
-let reactive = driver_names - (driver_names(fn, k) * final_names(fn, _) |- (fn, k));
-let output_keys = reactive
-    | join(names, (fn, (k, name)) -> ((name, k), (fn, k)));
-let outputs = completed + terminal | map(((fn, k), v) -> (fn, (k, v)))
-    | join(names, (_, ((k, v), name)) -> ((name, k), v));
+let drivers_spread = call spread { table = driver_names };
+let reactive = drivers_spread::rows - (drivers_spread::rows((b, fn), k) * final_name_copies::rows((b, fn), _) |- ((b, fn), k));
+let output_keys = reactive | join(name_copies::rows, ((_, fn), (k, name)) -> ((name, k), (fn, k)));
+let values_by_workflow = completed + terminal | map(((fn, k), v) -> (fn, (k, v)));
+let values_spread = call spread { table = values_by_workflow };
+let outputs = values_spread::rows | join(name_copies::rows, (_, ((k, v), name)) -> ((name, k), v));
 
 --   producers    (quotes,A17) -> root node of quote(A17)
 --   announced    keys promised by reactive drivers
@@ -68,6 +69,7 @@ let unfinished = announced - (announced(k, ()) * outputs(k, _) |- (k, ()));
 -- or unfinished key is unusable but still occupied. Otherwise a saved read
 -- of absence could pass just because there was no unique answer.
 let blocked_views = blocked_sources + (blocked_workflows | join(names, (_, (_, name)) -> (name, ())));
+let blocked_view_copies = call copied { table = blocked_views };
 let all_rows = unique_rows + outputs;
 let unusable = duplicates + unfinished;
 
@@ -84,8 +86,10 @@ let occupied_keys = (counts | map((k, _) -> (k, ()))) + announced + (outputs | m
 -- to run again if its first read changed and takes a different branch.
 let questions = current_reads(node, Read { position, source, key, .. })
     |- ((source, key), (node, position));
+let slots_by_source = questions | map(((source, _), slot) -> (source, slot));
+let questions_spread = call spread { table = slots_by_source };
 let unavailable = (questions(row, slot) * unusable(row, _) |- (slot, ()))
-    + (questions((source, _), slot) * blocked_views(source, _) |- (slot, ())) | distinct;
+    + (questions_spread::rows((b, source), slot) * blocked_view_copies::rows((b, source), _) |- (slot, ())) | distinct;
 
 -- A saved present value needs exactly the same bytes. A saved absence
 -- needs no occupied key. A previously blocked read has neither witness.
@@ -216,7 +220,9 @@ let stale_outputs = producers | map((k, n) -> (n, k)) | join(invalid_calls, (_, 
 -- still be compared inside the graph.
 let blocked_keys = unusable + stale_outputs | distinct;
 struct RowAnswer = { blocked: int, value: Text };
-let readable = all_rows((s, k), v) * !blocked_keys((s, k), _) * !blocked_views(s, _) |- ((s, k), (0, v));
+let sound_rows = all_rows((s, k), v) * !blocked_keys((s, k), _) |- (s, (k, v));
+let sound_spread = call spread { table = sound_rows };
+let readable = sound_spread::rows((b, s), (k, v)) * !blocked_view_copies::rows((b, s), _) |- ((s, k), (0, v));
 output rows = readable + (blocked_keys | map((k, _) -> (k, RowAnswer { blocked = 1, value = "" })));
 output blocked = blocked_views | distinct;
 
