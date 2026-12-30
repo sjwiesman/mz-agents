@@ -58,7 +58,8 @@ input rules as wire_rules : (Ticket, (Question, RuleInput));
 -- builds.ddp is missing here, because one build is enough. Say directly which
 -- workers can take jobs and in which process they run, and when an activation asks to try everything again.
 input slots : (int, int);
-input activated : ((), Epoch);
+let prefixes = slots | map((slot, _) -> (slot, "run"));
+input activated : (Text, Epoch);
 
 -- blame.ddp is missing here, because it needs to know how each job ended. Say
 -- directly which jobs have to run alone.

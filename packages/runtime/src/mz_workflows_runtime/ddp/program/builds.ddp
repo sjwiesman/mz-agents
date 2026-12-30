@@ -25,30 +25,39 @@
 
 -- 1. Whom may the engine give a job?
 --
---   connected       slot -> the build and the process of its worker, for as long as it is connected
+--   connected       slot -> the build and the process of its worker, and how the operations
+--                   that it carries out begin, for as long as it is connected
 --   current_build   () -> the build that is active
 --   slots           slot -> process for the workers of that build
+--   prefixes        slot -> the start of its operation IDs, which differs between sessions
 --
 -- A worker of another build keeps its connection. It can finish what it has
 -- started, and it is ready if its build becomes active.
-input workers as connected : (int, (Text, int));
+input workers as connected : (int, (Text, int, Text));
 input active as current_build : ((), Text);
 let active_build = current_build | map((_, build) -> (build, ()));
-let slots = connected | map((slot, (build, process)) -> (build, (slot, process)))
+let slots = connected | map((slot, (build, process, _)) -> (build, (slot, process)))
     | join(active_build, (_, (worker, _)) -> worker);
+let prefixes = connected | map((slot, (_, _, prefix)) -> (slot, prefix));
 
 -- 2. When did this build take over?
 --
---   activated    () -> the time, in that cut only
---   activation   () -> the time of the last one
+--   code_builds  name of a function, an action or an observable -> the build that is active
+--   activated    name -> the time, in the cut of an activation only
+--   activation   name -> the time of the last one
 --
 -- New code may be what a failure was waiting for. failures.ddp forgets every
--- failure from before the activation, as if a person had asked for a retry.
-let active_at = current_build | lift;
-let activated = active_at - (active_at | delay((_, (_, (t))) -> ((t, 1) add)))
-    | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
-var last_activation : ((), Epoch);
-let activation = activated + (last_activation - (last_activation | join(activated, (_, (t, _)) -> ((), t))));
+-- failure from before the activation, as if a person had asked for a retry. Each
+-- failure looks for the name of what failed. An action that only an earlier build
+-- has is still here, because a hold can outlast its build.
+input code_builds : (Text, Text);
+let activations_at = code_builds | lift;
+let activations = call appeared {
+    changes = activations_at - (activations_at | delay((_, (_, (t))) -> ((t, 1) add)))
+};
+let activated = activations::rows | map((name, (_, (t))) -> (name, t)) | distinct;
+var last_activation : (Text, Epoch);
+let activation = activated + (last_activation(name, t) * !activated(name, _) |- (name, t));
 set last_activation = activation;
 
 -- Place in the program

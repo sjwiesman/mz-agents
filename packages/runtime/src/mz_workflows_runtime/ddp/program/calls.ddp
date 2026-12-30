@@ -104,11 +104,15 @@ let asked = policies(k, policy) * asking(k, _) |- (k, policy);
 let call_rules = asked | flatmap((r, p : Policy) -> (r, p.terms) cap_list) | map((r, rule) -> (r inject Calling, rule));
 var call_since : (Applicant, Millis);
 let newcomers = asking - (asking(k, ()) * call_since(k, _) |- (k, ()));
-let newcomers_at = newcomers | lift;
-let arrival_time = newcomers_at - (newcomers_at | delay((_, (_, (t))) -> ((t, 1) add)))
-    | distinct | map((_, (_, (t))) -> ((), t)) | distinct;
+let dated_newcomers_at = newcomers | lift;
+let dated_newcomers = call appeared {
+    changes = dated_newcomers_at - (dated_newcomers_at | delay((_, (_, (t))) -> ((t, 1) add)))
+};
+let arrival_times = (dated_newcomers::rows | map((k, (_, (t))) -> (k, t)))
+    + (newcomers | map((k : Applicant, _) -> (k.resource inject Service, k)) | join(job_returns, (_, (k, t)) -> (k, t)))
+    | distinct;
 let call_times = (call_since(k, t) * asking(k, _) |- (k, t))
-    + (newcomers | map((k, _) -> ((), k)) | join(arrival_time, (_, (k, t)) -> (k, t)));
+    + arrival_times;
 let call_line = asked | join(call_times, (k, (p : Policy, t)) -> (k, (t, p.defer_ms, p.reserve_ms)));
 let call_places = call_line | map((r, (t, defer, _)) -> (r inject Calling, (t, defer) add));
 let calls_due = call_line | filter((_, (_, _, after)) -> (after, 0) ge)

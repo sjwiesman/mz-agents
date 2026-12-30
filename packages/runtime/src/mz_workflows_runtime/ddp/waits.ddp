@@ -32,7 +32,7 @@ type Question = (Text, Text, int, Owner);
 type Answer = (Text, int, Text, Owner);
 
 --   visible   receipt key -> answer at the retained snapshot
---   members   position -> requested key
+--   members   wait -> (position, requested key)
 --
 -- A commit is permanent, a hold can be withdrawn and an observation
 -- is a read-only request.
@@ -41,38 +41,38 @@ type Answer = (Text, int, Text, Owner);
 -- Each position can match its own owner or the shared empty owner. Keeping
 -- the position lets two separate occurrences ask the same question.
 input receipts as visible : (Question, Answer);
-input members : (int, Question);
+input members : (int, (int, Question));
 
---   personal   (stock, West, maintain, A17) -> 1
---   public     (stock, West, maintain, empty owner) -> 1
---   matches    1 -> (hold ID, 1, receipt, empty grantee)
-let personal = members | map((i, key) -> (key, i));
+--   personal   (stock, West, maintain, A17) -> (7, 1)
+--   public     (stock, West, maintain, empty owner) -> (7, 1)
+--   matches    (7, 1) -> (hold ID, 1, receipt, empty grantee)
+--
+-- The 7 is the number of this wait.
+let personal = members | map((wait, (i, key)) -> (key, (wait, i)));
 let public = personal | map(((r, target, kind, _), i) -> ((r, target, kind, ("", "")), i));
 let matches = personal + public | join(visible, (_, (i, a)) -> (i, a));
 
 -- 2. Check cardinality before disclosing anything.
 --
---   counts   position -> number of matches
---   errors   () -> () if a matched position has unexpected multiplicity
+--   counts   (wait, position) -> number of matches
+--   errors   wait -> () if a matched position has unexpected multiplicity
 --
 -- One shared and one private match at 0 are as ambiguous as two copies of
 -- the same receipt. A missing observation at 2 must never mask this error.
-let counts = matches | map((i, _) -> i) | count;
-let errors = counts | filter((_, n) -> (n, 1) ne) | map((_, _) -> ((), ())) | distinct;
+let counts = matches | map((site, _) -> site) | count;
+let errors = counts | filter((_, n) -> (n, 1) ne) | map(((wait, _), _) -> (wait, ())) | distinct;
 
--- Absent positions have no match at all. Group them under the unit key.
+-- Absent positions have no match at all.
 -- One missing position puts a block on every candidate, including refusals.
 -- An error suppresses both the ready and missing branches.
-let absent = members(i, _) * !matches(i, _) |- ((), i);
-let blocked = absent | map((_, _) -> ((), ())) | distinct;
+let sites = members | map((wait, (i, _)) -> ((wait, i), ()));
+let absent = sites(site, _) * !matches(site, _) |- (site, ()) | map((site, _) -> site);
+let blocked = absent | map((wait, _) -> (wait, ())) | distinct;
 
---   absent       () -> 2
---   blocked      () -> ()
---   candidates   () -> (0, commit), (1, hold)
---
--- The shared unit key works because this program owns exactly one group.
--- A query answering several groups needs the group ID in its key.
-let candidates = matches | map((i, a) -> ((), (i, a)));
+--   absent       7 -> 2
+--   blocked      7 -> ()
+--   candidates   7 -> (0, commit), (1, hold)
+let candidates = matches | map(((wait, i), a) -> (wait, (i, a)));
 let ready = candidates(k, v) * !blocked(k, _) * !errors(k, _) |- (k, v);
 let missing = absent(k, i) * !errors(k, _) |- (k, i);
 

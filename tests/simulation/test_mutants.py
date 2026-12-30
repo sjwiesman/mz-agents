@@ -30,6 +30,7 @@ from mz_workflows_runtime.inputs import (
     NodeInput,
     ProviderReply,
     Slot,
+    worker,
 )
 from mz_workflows_runtime.providers import request, settle, silence
 from mz_workflows_runtime.registration import registration
@@ -96,10 +97,10 @@ CLOSE = engine.Engine.close
 async def hurry(self, *cut):
     """End the connection of a leaving worker without waiting for its job."""
     await CLOSE(self, *cut)
-    for worker in self.slots.values():
-        if worker.leaving and worker.retired and not worker.closed:
-            await self.part(worker.peer)
-            await self.lose(worker, "it left", engine.SILENT)
+    for member in self.slots.values():
+        if member.leaving and member.retired and not member.closed:
+            await self.part(member.peer)
+            await self.lose(member, "it left", engine.SILENT)
 
 
 class Polite:
@@ -703,9 +704,8 @@ MUTANTS = {
     "count an answer that a person took back": Mutant(
         program(
             (
-                "by_hand_at - (by_hand_at | delay((_, (_, (t))) -> ((t, 1) add)))\n"
-                "    | reduce((_, rows) -> rows map ((row, n) -> ((n, 0) gt, (row, 1))) filter)",
-                "by_hand_at - (by_hand_at | delay((_, (_, (t))) -> ((t, 1) add)))\n    | distinct",
+                "written_by_hand::rows",
+                "(written_by_hand_at - (written_by_hand_at | delay((_, (_, (t))) -> ((t, 1) add))) | distinct)",
             )
         ),
         REGRET,
@@ -733,7 +733,7 @@ MUTANTS = {
             )
         ),
         upgrade("price", 200),
-        "right then",
+        "progress",
     ),
     "believe the name of a build": Mutant(
         patch.object(engine.Engine, "admit", believe),
@@ -874,23 +874,21 @@ MUTANTS = {
         "in order",
     ),
     "fill one process before the next": Mutant(
-        program(("((), (place, slot)))", "((), (0, slot)))")), PAIRS, "in order"
+        program(("(((place, 4294967296) mul, slot) add, slot)", "(slot, slot)")), PAIRS, "in order"
     ),
     "forget who is busy in a process": Mutant(
         program(("(process, (0, id.slot))", "(0, (0, id.slot))")), PAIRS, "in order"
     ),
     "take every worker for a process of its own": Mutant(
-        patch.object(
-            engine.Worker, "slot", lambda w, open=True: Slot(w.number, w.deployed.fingerprint, w.number, open)
-        ),
+        patch.object(engine, "worker", lambda slot, prefix: worker(replace(slot, process=slot.number), prefix)),
         PAIRS,
         "in order",
     ),
-    "keep skipping jobs that were passed": Mutant(
-        program(("((skip, before) sub, slot)", "(skip, slot)")), CROWD, "in order"
+    "count the first entries of a block twice": Mutant(
+        program(("((rank, before) add, (n,", "((rank, end) add, (n,")), CROWD, "in order"
     ),
     "send two workers to one job": Mutant(
-        program(("map((rank, slot) -> ((6, 0), (rank, slot)))", "map((rank, slot) -> ((6, 0), (0, slot)))")),
+        program(("((rank, before) add, (n, (room, before) sub) min)", "(rank, (n, (room, before) sub) min)")),
         CROWD,
         "in order",
     ),
@@ -902,7 +900,7 @@ MUTANTS = {
     "lose the second job of a spot": Mutant(
         program(
             ("(job hash, 32767) and", "(job hash, 0) and"),
-            ("((n, job), 1)));\nlet matched", "((0, job), 1)));\nlet matched"),
+            ("map ((i, (entry, _)) -> ((i, entry), 1))", "map ((i, (entry, _)) -> ((0, entry), 1))"),
         ),
         CROWD,
         "in order",

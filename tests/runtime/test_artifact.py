@@ -50,7 +50,7 @@ LEASES = dict.fromkeys(["", "available", "charge", "charge$compensate", "purchas
 
 
 def test_registration():
-    rows = [change for change in registration(deployed(), "test", 30) if change[0] != "nonce"]
+    rows = [change for change in registration(deployed(), 30)]
     assert sorted(rows, key=repr) == sorted(
         [
             ("bindings", Update("app.orders", ("admit", "@admit"))),
@@ -69,6 +69,22 @@ def test_registration():
             ("capabilities", Update((1, "available"), (0, 30_000))),
             ("capabilities", Update((1, "model"), (0, -1))),
             ("constants", Update("", 1)),
+            *(
+                ("code_builds", Update(name, deployed().fingerprint))
+                for name in (
+                    "admit",
+                    "available",
+                    "charge",
+                    "charge$compensate",
+                    "fulfill",
+                    "model",
+                    "purchase",
+                    "quote",
+                    "reserve",
+                    "screen",
+                    "sell",
+                )
+            ),
             ("active", Update((), deployed().fingerprint)),
             *(("rows", Update(("@code", name), deployed().fingerprint)) for name in deployed().functions),
             ("tracked", Update("@code")),

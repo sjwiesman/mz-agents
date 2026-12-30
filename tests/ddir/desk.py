@@ -55,7 +55,6 @@ class Desk:
         self.pulses: list[tuple] = []
         self.pending = [
             ("constants", Update("", 1)),
-            ("nonce", Update((), ("run", "short: "))),
             ("bindings", Update("orders", ("claim", "@claim"))),
             ("bindings", Update("requests", ("book", "@book"))),
             ("final_names", Update("book")),

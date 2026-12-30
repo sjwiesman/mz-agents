@@ -374,7 +374,6 @@ def test_transfer_after_replacement():
                 [
                     ("bindings", Update("orders", ("quote", "@quote"))),
                     ("rows", Update(("orders", "Z"), "42")),
-                    ("nonce", Update((), ("run", ""))),
                     ("capabilities", Update((0, "hold"), (1, -1))),
                     ("slots", Update(1, 1)),
                     *decide("42", 1),
@@ -431,7 +430,6 @@ def test_reserved_usage(usage, charged):
                 ("bindings", Update("orders", ("quote", "@quote"))),
                 ("rows", Update(("orders", "Z"), "42")),
                 ("slots", Update(1, 1)),
-                ("nonce", Update((), ("run", ""))),
                 ("capabilities", Update((0, "hold"), (0, -1))),
                 *pulse("done", (1, 0), (), 1),
                 *pulse("replies", 1, ("quote", "Z"), 1),
@@ -465,7 +463,6 @@ def test_exact_saga_acquisition():
             await db.advance(
                 [
                     ("bindings", Update("trips", ("trip", "@trip"))),
-                    ("nonce", Update((), ("run", ""))),
                     ("sagas", Update("trip")),
                     ("rows", Update(("trips", "A"), "1")),
                     ("capabilities", Update((0, "book"), (0, -1))),

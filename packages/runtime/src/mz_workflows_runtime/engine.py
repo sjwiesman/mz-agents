@@ -55,6 +55,7 @@ from .inputs import (
     Slot,
     WorkerEvent,
     changes,
+    worker,
 )
 from .introspection import TAILS as SCHEDULER_TAILS, Batch, Introspection
 from .journal import Connected, Disconnected, Entry, Fenced, Gone, Idle, Received
@@ -77,6 +78,7 @@ INPUTS = (
     "branch",
     "by_hand",
     "capabilities",
+    "code_builds",
     "constants",
     "end",
     "facts",
@@ -96,7 +98,6 @@ INPUTS = (
     "lookups",
     "lost",
     "members",
-    "nonce",
     "observation",
     "pages",
     "pools",
@@ -336,6 +337,8 @@ class Engine:
         emit: Callable[[Effect], Awaitable[None]],
     ):
         self.db, self.session, self.limit, self.timeout = db, session, workers, timeout
+        # It differs between sessions, so no two operations that a provider sees have the same ID.
+        self.prefix = digest("nonce", session)[:32]
         self.emit = emit
         self.builds: dict[str, Deployed] = {}
         # What the dataflow knows about the active build.
@@ -566,7 +569,7 @@ class Engine:
                     active = fingerprint
         if active is not None:
             # Whatever both builds declare stays as it is. The rows for the code always change.
-            after = list(registration(self.builds[active], self.session, self.timeout, self.builds.values()))
+            after = list(registration(self.builds[active], self.timeout, self.builds.values()))
             yield from transition(self.registered, after)
             self.registered = after
         for change in cut.rows:
@@ -591,13 +594,14 @@ class Engine:
                 event = slot
             if isinstance(event, Slot):
                 self.slots[event.number].retired = not event.open
+                pending.append(worker(event, self.prefix))
             else:
-                worker = self.slots[event.id.slot]
-                if worker.epoch != event.id.epoch or event.id.epoch >= epoch:
+                member = self.slots[event.id.slot]
+                if member.epoch != event.id.epoch or event.id.epoch >= epoch:
                     raise ProtocolError("wrong assignment pin")
-                worker.epoch = None
+                member.epoch = None
+                pending.extend(changes(event, ticket, epoch))
             events.append(event)
-            pending.extend(changes(event, ticket, epoch))
         await self.db.advance(pending, epoch)
 
         # A local allocation or a new decision reaches its readers one cut later.
@@ -617,13 +621,13 @@ class Engine:
             self.diagnostics.sample(diagnostics, stamp, applied, business)
             if diagnostics:
                 await self.emit(Publish(stamp, rows, history, diagnostics))
-        for worker in self.slots.values():
+        for member in self.slots.values():
             # A job can still have reached the worker in the cut before the one that retired its slot.
-            if worker.leaving and worker.retired and worker.epoch is None and not worker.closed:
-                worker.closed = True
-                await self.part(worker.peer)
+            if member.leaving and member.retired and member.epoch is None and not member.closed:
+                member.closed = True
+                await self.part(member.peer)
         self.slots = {n: w for n, w in self.slots.items() if not w.retired or w.epoch is not None}
-        pins = [worker.epoch for worker in self.slots.values() if worker.epoch is not None]
+        pins = [member.epoch for member in self.slots.values() if member.epoch is not None]
         if not news and not pins and self.slots:
             await self.rest()
         # Tails through E are drained and every assignment is registered.

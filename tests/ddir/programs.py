@@ -38,7 +38,6 @@ INPUTS = (
     "local_names",
     "lookups",
     "members",
-    "nonce",
     "pages",
     "pools",
     "proposals",
@@ -83,6 +82,6 @@ def serving(*functions: str) -> list[Change]:
     """One worker of the only build, which has these functions. The registration of a real build says the same."""
     return [
         ("active", Update((), "v1")),
-        ("workers", Update(1, ("v1", 1))),
+        ("workers", Update(1, ("v1", 1, "run"))),
         *(("rows", Update(("@code", fn), "v1")) for fn in functions),
     ]

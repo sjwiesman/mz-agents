@@ -227,7 +227,7 @@ let outdated = (retried(o, v) * !present(o, _) |- (o, v) | map((_, row) -> row))
 let once_more = refused | filter((_, r : Record) -> (r.request.kind, () inject Undo) eq)
     | map((r, v : Record) -> (v.owner, (r, v)));
 let tried_again = (once_more | join(retries_new, (_, (row, _)) -> row))
-    + (once_more | map((_, row) -> ((), row)) | join(activated, (_, (row, _)) -> row)) | distinct;
+    + (once_more | map((_, (r, v : Record)) -> (v.request.name, (r, v))) | join(activated, (_, (row, _)) -> row)) | distinct;
 let refused_now = refused - outdated - tried_again + rejected;
 let refused_records = refused_now(r, v) * !applied(r, _) |- (r, v);
 set refused = refused_records;
