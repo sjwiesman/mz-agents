@@ -22,6 +22,14 @@ class Item(BaseModel):
     units: Live
 
 
+def busy() -> bool:
+    return True
+
+
+def idle() -> bool:
+    return False
+
+
 def test_reply_fences():
     """A reply counts in the first cut that covers its fence, in the order of arrival."""
     replies = Replies()
@@ -29,30 +37,30 @@ def test_reply_fences():
     changed = Cut(105, [("rows", Update(("price", "West"), "5"))])
     assert replies.add(slot) is None
     replies.cut(Cut(100, []))
-    assert replies.ready(busy=False) == (Cut(100, []), [slot])
+    assert replies.ready(idle) == (Cut(100, []), [slot])
     assert [replies.add(first), replies.add(second)] == [1, 2]
     for cut in (Cut(100, []), Cut(104, []), changed, Cut(120, [])):
         replies.cut(cut)
     # Every one of these cuts could cover a fence that has no answer yet.
-    assert replies.ready(busy=False) is None
+    assert replies.ready(idle) is None
     replies.fence(1, 105)
-    assert replies.ready(busy=False) is None
+    assert replies.ready(idle) is None
     replies.fence(2, 115)
-    assert replies.ready(busy=False) == (Cut(104, []), [])
     # The third reply arrives while cuts still wait. They do not wait for its fence.
     assert replies.add(third) == 3
-    assert replies.ready(busy=False) == (changed, [first])
-    assert replies.ready(busy=False) == (Cut(120, []), [second])
-    assert replies.ready(busy=False) is None
+    # Nothing happened in the cut before this one.
+    assert replies.ready(idle) == (changed, [first])
+    assert replies.ready(idle) == (Cut(120, []), [second])
+    assert replies.ready(idle) is None
     replies.fence(3, 115)
     for cut in (Cut(120, []), Cut(121, [])):
         replies.cut(cut)
-    assert replies.ready(busy=False) == (Cut(121, []), [third])
+    assert replies.ready(idle) == (Cut(121, []), [third])
     replies.cut(Cut(121, []))
-    assert replies.ready(busy=False) is None
+    assert replies.ready(idle) is None
     replies.cut(Cut(121, changed.rows))
     with pytest.raises(ProtocolError, match="closed timestamp"):
-        replies.ready(busy=False)
+        replies.ready(idle)
     for through in (3, 5):
         with pytest.raises(ProtocolError, match="fence"):
             replies.fence(through, 130)
@@ -63,23 +71,46 @@ def test_an_empty_cut_waits_for_a_busy_worker():
     replies = Replies()
     reply = Idle(1)
     replies.cut(Cut(100, []))
-    assert replies.ready(busy=True) is None
+    assert replies.ready(busy) is None
     replies.add(reply)
     replies.fence(1, 100)
-    assert replies.ready(busy=True) == (Cut(100, []), [reply])
+    assert replies.ready(busy) == (Cut(100, []), [reply])
     # A newer cut closes the one that waits. A timer in the dataflow could be due.
     replies.cut(Cut(101, []))
-    assert replies.ready(busy=True) is None
+    assert replies.ready(busy) is None
     replies.cut(Cut(102, []))
-    assert replies.ready(busy=True) == (Cut(101, []), [])
-    assert replies.ready(busy=True) is None
+    assert replies.ready(busy) == (Cut(101, []), [])
+    assert replies.ready(busy) is None
     # Nothing holds back a cut that brings rows, or one without a worker to wait for.
     changed = Cut(103, [("rows", Update(("price", "West"), "5"))])
     replies.cut(changed)
-    assert replies.ready(busy=True) == (Cut(102, []), [])
-    assert replies.ready(busy=True) == (changed, [])
+    assert replies.ready(busy) == (changed, [])
     replies.cut(Cut(104, []))
-    assert replies.ready(busy=False) == (Cut(104, []), [])
+    assert replies.ready(idle) == (Cut(104, []), [])
+
+
+def test_an_engine_that_is_behind_skips_empty_cuts():
+    replies = Replies()
+    changed = Cut(103, [("rows", Update(("price", "West"), "5"))])
+    early, late = Idle(1), Idle(2)
+    replies.add(early)
+    replies.fence(1, 101)
+    for cut in (Cut(100, []), Cut(101, []), Cut(102, []), changed, Cut(104, []), Cut(105, []), Cut(106, [])):
+        replies.cut(cut)
+    replies.add(late)
+    assert replies.ready(busy) == (changed, [early])
+    # A timer could be due, so only the last one stays open.
+    assert replies.ready(busy) == (Cut(105, []), [])
+    assert replies.ready(busy) is None
+    replies.fence(2, 106)
+    assert replies.ready(busy) == (Cut(106, []), [late])
+    # A cut that may still cover a fence without an answer is not a reason to skip.
+    replies.cut(Cut(107, []))
+    replies.add(Idle(3))
+    for cut in (Cut(108, changed.rows), Cut(109, [])):
+        replies.cut(cut)
+    assert replies.ready(busy) == (Cut(107, []), [])
+    assert replies.ready(busy) is None
 
 
 def test_one_fence_answers_several_replies():
@@ -88,8 +119,8 @@ def test_one_fence_answers_several_replies():
     replies.fence(3, 50)
     replies.cut(Cut(49, []))
     replies.cut(Cut(50, []))
-    assert replies.ready(busy=False) == (Cut(49, []), [])
-    assert replies.ready(busy=False) == (Cut(50, []), [Idle(1), Idle(2), Idle(3)])
+    assert replies.ready(idle) == (Cut(49, []), [])
+    assert replies.ready(idle) == (Cut(50, []), [Idle(1), Idle(2), Idle(3)])
 
 
 def test_deadlines_inside_a_frontier_jump():
