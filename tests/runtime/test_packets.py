@@ -310,3 +310,16 @@ def test_the_core_refuses_what_it_cannot_carry():
         worker=1, cause=pb.Over.CAUSE_FAILED, reason="why"
     )
     assert process.step(received=packet(1, end=reply)).broken
+
+
+def test_credit_returns_in_lumps():
+    runtime = opened(1)
+    frame = packet(1, data=Data(piece=bytes(1000)))
+    returned = []
+    for _ in range(3 * WINDOW // (1000 + OVERHEAD)):
+        event = runtime.receive(frame)
+        assert isinstance(event, Arrived) and event.cost, "the worker ran out of credit"
+        runtime.consumed(event)
+        while following := runtime.next():
+            returned.append(Packet.FromString(following[1]).credit)
+    assert 11 <= len(returned) <= 12 and min(returned) >= WINDOW // 4

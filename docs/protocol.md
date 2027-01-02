@@ -26,7 +26,7 @@ The process connects to `/connect` with the WebSocket subprotocol `mz-workflows.
 The rest of this document speaks of the frames of one worker. The pieces of a frame keep their order, and the workers do not notice each other:
 
 - **Turns.** Workers that have something to send take turns, one piece at a time, in both directions. A frame of 8 MiB delays the others by one piece.
-- **Credit.** A worker starts with 1 MiB. Each piece costs its size and 64 bytes. A worker can begin a frame while it has any credit left, and finishes it even if that costs more. The runtime gives the credit back once the engine is done with the frame. A limit within a frame would wait forever, because the engine takes only whole frames.
+- **Credit.** A worker starts with 1 MiB. Each piece costs its size and 64 bytes. A worker can begin a frame while it has any credit left, and finishes it even if that costs more. The runtime gives the credit back once the engine is done with the frame. It does so in lumps of at least 256 KiB, so a worker with small frames seldom hears of it. A limit within a frame would wait forever, because the engine takes only whole frames.
 - **Nothing is compressed.** That would take the runtime a quarter of a second for a frame of 8 MiB, and every process would wait for it.
 - **Reading never waits**, neither for the engine nor for a write. The next frame of a worker reaches the engine once the answers to its last one have left, so a worker that asks without reading fills no memory.
 - **The runtime ends each worker exactly once**, and says nothing more about it. It also answers the `end` of a process that way, behind the last frame of the worker. Another worker can take the place only then.

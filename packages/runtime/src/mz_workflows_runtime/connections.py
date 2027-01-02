@@ -58,6 +58,19 @@ class Member:
         return Received(self.number, event.frame) if isinstance(event, Arrived) else Disconnected(self.number)
 
 
+# How much of what waits goes to the socket at once.
+BATCH = 64 << 10
+
+
+class Socket(ServerConnection):
+    async def send_all(self, messages: list[bytes]):
+        """The same as send for each. A system call for each small message would take most of the time."""
+        async with self.send_context():
+            for message in messages:
+                self.protocol.send_binary(message)
+            self.protocol.writes = [b"".join(self.protocol.writes)]
+
+
 class Patient(Protocol):
     patience: float
 
@@ -65,7 +78,7 @@ class Patient(Protocol):
 class Connection:
     def __init__(
         self,
-        socket: ServerConnection,
+        socket: Socket,
         inbox: Inbox,
         process: int,
         numbers: Iterator[int],
@@ -152,17 +165,23 @@ class Connection:
         limit of its own."""
         try:
             while True:
-                if (following := self.packets.next()) is None:
+                locals, messages, size = set(), [], 0
+                while size < BATCH and (following := self.packets.next()):
+                    local, message = following
+                    locals.add(local)
+                    messages.append(message)
+                    size += len(message)
+                if not messages:
                     self.ready.clear()
                     await self.ready.wait()
                     continue
-                local, message = following
                 async with asyncio.timeout(self.links.patience):
-                    await self.socket.send(message)
-                if local not in self.packets.lanes:
-                    self.forget(local)
-                elif not self.packets.waits(local):
-                    self.members[local].quiet.set()
+                    await self.socket.send_all(messages)
+                for local in locals:
+                    if local not in self.packets.lanes:
+                        self.forget(local)
+                    elif not self.packets.waits(local):
+                        self.members[local].quiet.set()
         except TimeoutError:
             log.warning("Worker process %s loses its connection: it reads nothing", self.process)
             self.socket.transport.abort()
